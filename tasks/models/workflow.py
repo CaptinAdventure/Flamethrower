@@ -151,6 +151,64 @@ class DeferredTask(models.Model):
         ]
         ordering = ["position"]
 
+
+class ArchitectCheck(models.Model):
+    run = models.ForeignKey(AgentRun, on_delete=models.CASCADE, related_name="architect_checks")
+    position = models.PositiveSmallIntegerField()
+    title = models.CharField(max_length=200)
+    question = models.TextField()
+    context = models.TextField()
+    resolved = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["position"]
+        constraints = [models.UniqueConstraint(fields=["run", "position"], name="unique_architect_check_position")]
+
+
+class ArchitectCheckDecision(models.Model):
+    proposal_check = models.ForeignKey(ArchitectCheck, on_delete=models.CASCADE, related_name="decisions")
+    note = models.TextField()
+    action = models.CharField(max_length=16)
+    resolved = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class ArchitectInvestigation(models.Model):
+    proposal_check = models.ForeignKey(ArchitectCheck, null=True, on_delete=models.SET_NULL, related_name="investigations")
+    run = models.OneToOneField(AgentRun, on_delete=models.PROTECT, related_name="architect_investigation")
+    direction = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class ExternalWorkRecord(models.Model):
+    class Outcome(models.TextChoices):
+        PENDING = "pending", "Pending human confirmation"
+        ACCEPTED = "accepted", "Confirmed"
+        REJECTED = "rejected", "Rejected"
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="external_work_records")
+    task_version = models.PositiveIntegerField()
+    stage_version = models.PositiveIntegerField()
+    work_cycle = models.PositiveIntegerField()
+    source_stage = models.CharField(max_length=16)
+    source_state = models.CharField(max_length=32)
+    source_status = models.CharField(max_length=16)
+    submitted_by = models.CharField(max_length=16)
+    payload = models.JSONField()
+    outcome = models.CharField(max_length=16, choices=Outcome.choices, default=Outcome.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
 class GateDecision(models.Model):
     class Result(models.TextChoices):
         PASSED = "passed", "Passed"

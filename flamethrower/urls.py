@@ -1,15 +1,20 @@
+import re
+
 from django.contrib import admin
 from django.urls import path
 
 from tasks import local_api, views
+from .api_routes import RESOURCES
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("media/work_types/<path:path>", views.work_type_image, name="work_type_image"),
-    path("api/mcp/health/", local_api.health, name="mcp_health"),
-    path("api/mcp/create-deferred-task/", local_api.create_deferred, name="mcp_create_deferred_task"),
-    path("api/mcp/search-task/", local_api.search_task, name="mcp_search_task"),
-    path("api/mcp/task/", local_api.task_operation, name="mcp_task_operation"),
+    path("api/", local_api.discovery, name="api_discovery"),
+    path("api/health/", local_api.health, name="api_health"),
+    *[
+        path("api/" + re.sub(r"\{(\w+)\}", r"<int:\1>", route), local_api.resource, {"operations": operations}, name=f"api_{name}")
+        for name, route, operations in RESOURCES
+    ],
     path("agent/mcp", views.agent_mcp_configuration, name="agent_mcp_configuration"),
     path("agent/project/", views.project_runs, name="project_runs"),
     path("agent/project/<int:run_id>/", views.project_run_detail, name="project_run_detail"),
@@ -29,6 +34,9 @@ urlpatterns = [
     path("tasks/<int:task_id>/", views.task_detail, name="task_detail"),
     path("tasks/<int:task_id>/runs/<int:run_id>/", views.run_activity, name="run_activity"),
     path("tasks/<int:task_id>/edit/", views.task_edit, name="task_edit"),
+    path("tasks/<int:task_id>/external-work/new/", views.create_external_work, name="create_external_work"),
+    path("tasks/<int:task_id>/external-work/<int:record_id>/", views.external_work_detail, name="external_work_detail"),
+    path("tasks/<int:task_id>/external-work/<int:record_id>/decide/", views.decide_external_work_view, name="decide_external_work"),
     path("tasks/<int:task_id>/title/", views.update_task_title, name="update_task_title"),
     path("tasks/<int:task_id>/request/", views.update_task_request, name="update_task_request"),
     path("tasks/<int:task_id>/metadata/", views.set_task_metadata, name="set_task_metadata"),
@@ -47,6 +55,9 @@ urlpatterns = [
     path("tasks/<int:task_id>/use-architect-plan/", views.use_architect_plan, name="use_architect_plan"),
     path("tasks/<int:task_id>/refine-architect-plan/", views.refine_architect_plan, name="refine_architect_plan"),
     path("tasks/<int:task_id>/abandon-architect-plan/", views.abandon_architect_plan, name="abandon_architect_plan"),
+    path("tasks/<int:task_id>/architect-checks/<int:check_id>/", views.architect_check_detail, name="architect_check_detail"),
+    path("tasks/<int:task_id>/architect-checks/<int:check_id>/update/", views.update_architect_check, name="update_architect_check"),
+    path("tasks/<int:task_id>/architect-checks/<int:check_id>/investigate/", views.investigate_architect_check, name="investigate_architect_check"),
     path("tasks/<int:task_id>/advance/", views.advance_stage, name="advance_stage"),
     path("tasks/<int:task_id>/refuse-developer/", views.refuse_developer, name="refuse_developer"),
     path("tasks/<int:task_id>/gate/", views.record_gate, name="record_gate"),

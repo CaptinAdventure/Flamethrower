@@ -2,17 +2,19 @@ import hashlib
 import hmac
 
 from django.contrib import messages
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F
+from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_GET, require_POST
 
-from ..acp import AcpUnavailable, create_run
+from ..acp import AcpUnavailable, create_project_run, create_run
+from ..architect_checks import checks_plan_context, checks_snapshot, investigation_prompt, proposal_checks
 
 from ..forms import ArchitectRefinementForm, RecommendationForm, StageForm
-from ..models import AgentRun, Approval, Task, next_priority_expression
-from ..recommendations import architect_plan, final_agent_report
+from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, Task, next_priority_expression
+from ..recommendations import architect_plan, final_agent_report, structured_architect_plan
 from .api_support import action_error
 
 
@@ -29,7 +31,13 @@ def current_architect_proposal(task):
     plan = architect_plan(report)
     if not plan:
         return None
-    return {"run": run, "plan": plan, "hash": hashlib.sha256(report.encode("utf-8")).hexdigest()}
+    structured = structured_architect_plan(report)
+    checks = proposal_checks(run) if structured is not None else []
+    digest_input = report + ("\n" + checks_snapshot(checks) if structured is not None else "")
+    return {
+        "run": run, "plan": plan, "structured": structured, "checks": checks,
+        "hash": hashlib.sha256(digest_input.encode("utf-8")).hexdigest(),
+    }
 
 
 def proposal_matches(task, proposal, form):
@@ -39,6 +47,36 @@ def proposal_matches(task, proposal, form):
         and proposal["run"].pk == form.cleaned_data["run_id"]
         and hmac.compare_digest(proposal["hash"], form.cleaned_data["report_hash"])
     )
+
+
+def lock_investigation_runs(task):
+    if connection.vendor == "sqlite":
+        Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+    ids = ArchitectInvestigation.objects.filter(proposal_check__run__task=task).values_list("run_id", flat=True)
+    list(AgentRun.objects.select_for_update().filter(pk__in=ids).order_by("pk"))
+
+
+@require_GET
+def architect_check_detail(request, task_id, check_id):
+    check_record = get_object_or_404(
+        ArchitectCheck.objects.select_related("run__task"), pk=check_id, run__task_id=task_id,
+    )
+    task = check_record.run.task
+    proposal = current_architect_proposal(task)
+    current = bool(proposal and proposal["run"].pk == check_record.run_id)
+    checks = proposal["checks"] if current else proposal_checks(check_record.run)
+    check = next((item for item in checks if item["id"] == check_id), None)
+    if check is None:
+        raise Http404("Architect check not found.")
+    form = RecommendationForm(initial={
+        "version": task.version, "stage_version": task.stage_version,
+        "run_id": proposal["run"].pk, "report_hash": proposal["hash"],
+    }) if current else None
+    return render(request, "tasks/architect_check_detail.html", {
+        "task": task, "check": check, "architect_run": check_record.run,
+        "architect_form": form, "checks_read_only": not current,
+        "should_poll": any(item["status"] in AgentRun.ACTIVE for item in check["investigations"]),
+    })
 
 
 @require_POST
@@ -77,14 +115,17 @@ def use_architect_plan(request, task_id, *, actor="human"):
         return action_error(request, "Invalid proposed plan.", 400)
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        lock_investigation_runs(task)
         proposal = current_architect_proposal(task)
         if not proposal_matches(task, proposal, form):
             return action_error(request, "The proposed plan is no longer current. Reload first.", 409)
+        context = checks_plan_context(proposal["checks"])
+        approved_plan = proposal["plan"] + (f"\n\n{context}" if context else "")
         changed = Task.objects.filter(
             pk=task.pk, state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
             version=task.version, stage_version=task.stage_version,
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-            plan=proposal["plan"], state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+            plan=approved_plan, state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
             priority=next_priority_expression(Task.Stage.DEVELOPER, task.pk),
             version=F("version") + 1, stage_version=F("stage_version") + 1,
             automatic_pause_reason="", updated_at=timezone.now(),
@@ -94,7 +135,7 @@ def use_architect_plan(request, task_id, *, actor="human"):
         who = "MCP agent" if actor == "mcp" else "Human"
         Approval.objects.create(
             task=task, kind=Approval.Kind.PLAN,
-            content=f"{who} accepted Architect run #{proposal['run'].pk}.\n\nRequest: {task.title}\n\n{task.request}\n\nPlan:\n{proposal['plan']}",
+            content=f"{who} accepted Architect run #{proposal['run'].pk}.\n\nRequest: {task.title}\n\n{task.request}\n\nPlan:\n{approved_plan}",
         )
     from ..automation import continue_automatic_task
 
@@ -114,10 +155,14 @@ def refine_architect_plan(request, task_id):
         return response
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        lock_investigation_runs(task)
         proposal = current_architect_proposal(task)
         if not proposal_matches(task, proposal, form):
             return render(request, "tasks/error.html", {"message": "The proposed plan changed. Reload before refining."}, status=409)
         note = f"Human requested refinement of Architect run #{proposal['run'].pk}:\n{form.cleaned_data['feedback']}"
+        checks_context = checks_plan_context(proposal["checks"])
+        if checks_context:
+            note += f"\n\n{checks_context}"
         try:
             run = create_run(
                 task, stage=Task.Stage.ARCHITECT, task_version=task.version, work_cycle=task.work_cycle,
@@ -143,12 +188,70 @@ def refine_architect_plan(request, task_id):
 
 
 @require_POST
+def update_architect_check(request, task_id, check_id):
+    form = RecommendationForm(request.POST)
+    note = request.POST.get("note", "").strip()
+    action = request.POST.get("action", "")
+    if not form.is_valid() or action not in ("note", "resolve", "reopen") or not note or len(note) > 20000:
+        return action_error(request, "Provide a note of 1–20000 characters and a valid check action.", 400)
+    with transaction.atomic():
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        lock_investigation_runs(task)
+        proposal = current_architect_proposal(task)
+        if not proposal_matches(task, proposal, form):
+            return action_error(request, "The proposed plan or its checks changed. Reload first.", 409)
+        check = get_object_or_404(ArchitectCheck.objects.select_for_update(), pk=check_id, run=proposal["run"])
+        if action == "resolve":
+            check.resolved = True
+        elif action == "reopen":
+            check.resolved = False
+        check.save(update_fields=["resolved"])
+        ArchitectCheckDecision.objects.create(proposal_check=check, note=note, action=action, resolved=check.resolved)
+        Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version") + 1, updated_at=timezone.now())
+    return redirect("architect_check_detail", task_id=task_id, check_id=check_id)
+
+
+@require_POST
+def investigate_architect_check(request, task_id, check_id):
+    form = RecommendationForm(request.POST)
+    direction = request.POST.get("direction", "").strip()
+    if not form.is_valid() or len(direction) > 20000:
+        return action_error(request, "Invalid investigation request.", 400)
+    with transaction.atomic():
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        lock_investigation_runs(task)
+        proposal = current_architect_proposal(task)
+        if not proposal_matches(task, proposal, form):
+            return action_error(request, "The proposed plan or its checks changed. Reload first.", 409)
+        check = get_object_or_404(ArchitectCheck.objects.select_for_update(), pk=check_id, run=proposal["run"])
+        if check.investigations.filter(run__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists():
+            return action_error(request, "This check already has an active or interrupted investigation.", 409)
+        endpoint = None
+        if task.acp_selection == Task.AcpSelection.EXPLICIT:
+            endpoint = AcpEndpoint.objects.filter(pk=task.selected_acp_endpoint_id, enabled=True).first()
+            if not endpoint:
+                return action_error(request, "The selected ACP is unavailable.", 409)
+        try:
+            run = create_project_run(f"Investigate Architect check: {check.title}", endpoint)
+        except AcpUnavailable as error:
+            return action_error(request, str(error), 409)
+        run.initial_prompt = investigation_prompt(task, proposal, check, direction)
+        run.save(update_fields=["initial_prompt"])
+        ArchitectInvestigation.objects.create(proposal_check=check, run=run, direction=direction)
+        Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version") + 1, updated_at=timezone.now())
+    from ..agent_scheduler import wake_scheduler
+    wake_scheduler()
+    return redirect("architect_check_detail", task_id=task_id, check_id=check_id)
+
+
+@require_POST
 def abandon_architect_plan(request, task_id):
     form = RecommendationForm(request.POST)
     if not form.is_valid():
         return render(request, "tasks/error.html", {"message": "Invalid abandonment request."}, status=400)
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        lock_investigation_runs(task)
         proposal = current_architect_proposal(task)
         if not proposal_matches(task, proposal, form):
             return render(request, "tasks/error.html", {"message": "The proposed plan changed. Reload before abandoning."}, status=409)

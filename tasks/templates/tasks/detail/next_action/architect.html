@@ -2,12 +2,22 @@
     {% if architect_proposal %}
         <h2>
             Proposed plan
-            <span class="card-extra">run #{{ current_run.id }}</span>
+            <span class="card-extra copy-plan-controls">
+                run #{{ current_run.id }}
+                <button type="button" class="task-row-action-button" data-copy-proposal aria-label="Copy proposed plan markdown" title="Copy proposed plan markdown">
+                    <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"></path></svg>
+                </button>
+                <span data-copy-status role="status" aria-live="polite"></span>
+            </span>
         </h2>
+        {{ architect_proposal_source|json_script:"architect-proposal-source" }}
 
         {% include "tasks/components/plan.html" with plan_text=architect_proposal only %}
 
+        {% include "tasks/detail/architect_checks.html" %}
+
         <h3>Actions</h3>
+        {% if architect_unresolved %}<p role="alert">This plan has unresolved checks. Accepting it does not verify them.</p>{% endif %}
         <p>Accept approves this plan and advances to Developer; Refine requests changes; Abandon stops this task.</p>
         <p>Accept starts Developer work automatically when possible.</p>
         <p>Accept and Abandon take effect immediately.</p>

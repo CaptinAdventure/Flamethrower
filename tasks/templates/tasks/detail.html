@@ -3,6 +3,8 @@
 {% block title %}{{ task.title }} · Flamethrower{% endblock %}
 
 {% block content %}
+    <p><a href="{% url 'task_list' %}" class="hide-popover">← All tasks</a></p>
+
     {% include "tasks/detail/heading.html" %}
     {% include "tasks/detail/progress.html" %}
     {% include "tasks/detail/next_action/index.html" %}
@@ -20,6 +22,7 @@
         <aside>
             {% include "tasks/detail/history/deferred_origin.html" %}
             {% include "tasks/detail/history/runs.html" %}
+            {% include "tasks/detail/history/external_work.html" %}
             {% include "tasks/detail/history/decisions.html" %}
             {% include "tasks/detail/history/gates.html" %}
         </aside>

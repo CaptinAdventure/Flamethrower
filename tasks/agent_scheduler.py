@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from .acp import RESERVED_RUN_STATUSES
 from .agent import RECOVERY_PAUSE_REASONS, run_agent
+from .architect_checks import investigation_is_current
 from .models import AcpEndpoint, AgentQuestion, AgentRun, RunEvent, Task
 from .questions import QUESTION_PAUSE
 
@@ -74,6 +75,8 @@ def claim_next_recovery():
                 reason = "The task is paused for another reason."
             elif task is None and run.stage != AgentRun.PROJECT:
                 reason = "The run does not have a valid project scope."
+            elif task is None and not investigation_is_current(run):
+                reason = "The Architect proposal for this investigation is no longer current."
             if reason:
                 run.recovery_pending = False
                 run.save(update_fields=["recovery_pending"])
@@ -99,6 +102,13 @@ def claim_next_run():
             status=AgentRun.Status.PENDING, cancel_requested=False,
         ).select_related("task").order_by("id"):
             task = run.task
+            if task is None and run.stage == AgentRun.PROJECT and not investigation_is_current(run):
+                run.status = AgentRun.Status.CANCELLED
+                run.error = "Pending investigation was not dispatched because its Architect proposal is no longer current."
+                run.finished_at = timezone.now()
+                run.save(update_fields=["status", "error", "finished_at"])
+                RunEvent.objects.create(run=run, kind="status", content=run.error)
+                continue
             if task is not None and task.automatic_pause_reason:
                 continue
             if (

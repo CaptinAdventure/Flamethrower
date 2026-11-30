@@ -4,8 +4,8 @@ import re
 from django.db import transaction
 from django.utils import timezone
 
-from .models import AgentQuestion, AgentRun, DeferredTask, LinkType, Task, TaskLink
-from .recommendations import final_agent_report
+from .models import AgentQuestion, AgentRun, ArchitectCheck, DeferredTask, LinkType, RunEvent, Task, TaskLink
+from .recommendations import final_agent_report, structured_architect_plan
 
 START = "FLAMETHROWER_DEFERRED_TASKS"
 END = "END_FLAMETHROWER_DEFERRED_TASKS"
@@ -26,16 +26,23 @@ def validate_deferred_task(title, request):
     return title, request
 
 
-def create_deferred_task(title, request, *, source_task=None, source_run=None, position=None):
+def create_deferred_task(title, request, *, source_task=None, source_run=None, position=None, relationship="related"):
     title, request = validate_deferred_task(title, request)
+    if relationship not in ("related", "prerequisite", "follow_up"):
+        raise ValueError("Invalid deferred-task relationship.")
     if source_run:
         source_task = source_run.task
     with transaction.atomic():
         task = Task.objects.create(title=title, request=request, status=Task.Status.NON_ACCEPTED)
         DeferredTask.objects.create(source_run=source_run, source_task=source_task, task=task, position=position)
         if source_task:
-            link_type = LinkType.objects.get(name="Relates")
-            source, target = sorted((source_task, task), key=lambda item: item.pk)
+            link_type = LinkType.objects.get(name="Relates" if relationship == "related" else "Blocks")
+            if relationship == "prerequisite":
+                source, target = task, source_task
+            elif relationship == "follow_up":
+                source, target = source_task, task
+            else:
+                source, target = sorted((source_task, task), key=lambda item: item.pk)
             TaskLink.objects.create(link_type=link_type, source=source, target=target)
     return task
 
@@ -59,13 +66,73 @@ def parse_deferred_tasks(text):
         return [], "Deferred-task report exceeds the limit of 20 tasks."
     tasks = []
     for item in data["tasks"]:
-        if not isinstance(item, dict) or set(item) != {"title", "request"}:
-            return [], "Each deferred task must contain only a title and request."
+        if not isinstance(item, dict) or not {"title", "request"} <= set(item) or set(item) - {"title", "request", "relationship"}:
+            return [], "Each deferred task must contain a title, request, and optional relationship."
+        relationship = item.get("relationship", "related")
+        if relationship not in ("related", "prerequisite", "follow_up"):
+            return [], "Deferred-task relationship must be related, prerequisite, or follow_up."
         try:
-            tasks.append(validate_deferred_task(item["title"], item["request"]))
+            title, request = validate_deferred_task(item["title"], item["request"])
+            tasks.append((title, request, relationship))
         except ValueError as error:
             return [], str(error)
     return tasks, ""
+
+
+def _create_reported_tasks(run, tasks):
+    existing = list(run.deferred_tasks.values_list("position", flat=True))
+    if len(existing) + len(tasks) > 20:
+        raise ValueError("A run may create at most 20 deferred tasks.")
+    position = max((value for value in existing if value is not None), default=-1) + 1
+    return [
+        create_deferred_task(title, request, source_run=run, position=position + index, relationship=relationship)
+        for index, (title, request, relationship) in enumerate(tasks)
+    ]
+
+
+def handle_deferred_block(run_id, text):
+    lines = text.splitlines()
+    if START not in lines and END not in lines:
+        return None
+    if text.rstrip().endswith("END_FLAMETHROWER_ARCHITECT_PLAN"):
+        return None
+    mixed = any(marker in lines for marker in (
+        "FLAMETHROWER_QUESTION", "END_FLAMETHROWER_QUESTION",
+        "FLAMETHROWER_ARCHITECT_PLAN", "END_FLAMETHROWER_ARCHITECT_PLAN",
+        "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+    ))
+    # Legacy final reports are processed atomically with run completion instead.
+    if not mixed and not text.rstrip().endswith(END) and (
+        "END_FLAMETHROWER_DEVELOPER_COMPLETE" in lines
+        or "END_FLAMETHROWER_GATE_RECOMMENDATION" in lines
+    ):
+        return None
+    tasks, warning = parse_deferred_tasks(text)
+    if mixed:
+        tasks, warning = [], "Use a separate turn for deferred tasks and a question or Architect plan."
+    with transaction.atomic():
+        run = AgentRun.objects.select_for_update().get(pk=run_id)
+        if run.status != AgentRun.Status.RUNNING or run.cancel_requested or run.task_id is None:
+            raise RuntimeError("The run is no longer active; deferred tasks were not processed.")
+        task = Task.objects.select_for_update().get(pk=run.task_id)
+        if task.stage != run.stage or task.version != run.task_version or task.work_cycle != run.work_cycle or task.finished:
+            raise RuntimeError("The run is no longer current; deferred tasks were not processed.")
+        if not warning and run.deferred_tasks.count() + len(tasks) > 20:
+            warning = "A run may create at most 20 deferred tasks."
+        if warning:
+            result = {"error": warning}
+        else:
+            created = _create_reported_tasks(run, tasks)
+            result = {"tasks": [
+                {"taskId": item.pk, "relationship": spec[2]} for item, spec in zip(created, tasks)
+            ]}
+        response = json.dumps(result, ensure_ascii=False)
+        RunEvent.objects.create(run=run, kind="task protocol", content=response)
+    return (
+        f"Flamethrower deferred-task result:\n{response}\n\n"
+        "Drafts and links are saved immediately, but drafts require human approval and links do not enforce execution order. "
+        "They do not complete the approved work. Correct errors or continue using the original question or completion format."
+    )
 
 
 def complete_run(run_id, stop_reason):
@@ -78,16 +145,25 @@ def complete_run(run_id, stop_reason):
         if not changed:
             raise RuntimeError("The run was cancelled or changed before completion; inspect it before continuing.")
         run = AgentRun.objects.select_related("task").get(pk=run_id)
-        if run.stage in (Task.Stage.ARCHITECT, AgentRun.PROJECT):
+        if run.stage == Task.Stage.ARCHITECT:
+            proposal = structured_architect_plan(final_agent_report(list(run.events.all()))["text"])
+            if proposal:
+                ArchitectCheck.objects.bulk_create([
+                    ArchitectCheck(run=run, position=index, **item)
+                    for index, item in enumerate(proposal["unverified"])
+                ])
+            return
+        if run.stage == AgentRun.PROJECT:
             return
         report = final_agent_report(list(run.events.all()))
         tasks, warning = parse_deferred_tasks(report["text"])
+        if not warning and run.deferred_tasks.count() + len(tasks) > 20:
+            warning = "A run may create at most 20 deferred tasks."
         if warning:
             AgentRun.objects.filter(pk=run_id).update(deferred_tasks_warning=warning)
             Task.objects.filter(pk=run.task_id, automatic_pause_reason="").update(
                 automatic_pause_reason="Deferred-task report is invalid. Inspect the run before continuing the workflow.",
                 updated_at=timezone.now(),
             )
-        if tasks:
-            for position, (title, request) in enumerate(tasks):
-                create_deferred_task(title, request, source_run=run, position=position)
+        if tasks and not warning:
+            _create_reported_tasks(run, tasks)

@@ -1,7 +1,12 @@
 import hashlib
+import json
+import re
 import threading
 import time
-from unittest.mock import call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
+from types import SimpleNamespace
+
+from asgiref.sync import async_to_sync
 
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
@@ -242,6 +247,296 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual((self.task.stage, self.task.status, self.task.plan), (Task.Stage.ARCHITECT, Task.Status.READY, ""))
         self.assertEqual(self.task.runs.count(), 1)
         worker.assert_called_once_with()
+
+
+class StructuredArchitectTests(TestCase):
+    def setUp(self):
+        self.endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+        self.task = Task.objects.create(
+            title="Feature", request="Implement it", stage=Task.Stage.ARCHITECT,
+            state=Task.State.SCOPE_APPROVED,
+        )
+        self.run = AgentRun.objects.create(
+            task=self.task, stage=Task.Stage.ARCHITECT, task_version=0,
+            request_snapshot=self.task.request, plan_snapshot="", status=AgentRun.Status.RUNNING,
+        )
+        self.data = {
+            "summary": "Use a service", "design": "Build the service.",
+            "affected_components": ["Service"], "dependencies": ["Database"],
+            "risks": ["Concurrency"], "permissions": ["Read source"],
+            "verification": ["Run tests"], "alternatives": ["Inline logic"],
+            "diagrams": ["graph TD\n A-->B", "sequenceDiagram\n A->>B: test"],
+            "unverified": [{"title": "Locking", "question": "Is the lock safe?", "context": "No evidence yet."}],
+        }
+
+    def report(self, data=None):
+        return "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data or self.data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+
+    def finish_proposal(self):
+        from ..deferred import complete_run
+        RunEvent.objects.create(run=self.run, kind="message", content=self.report())
+        complete_run(self.run.pk, "end_turn")
+        return self.run.architect_checks.get()
+
+    def form(self):
+        return self.client.get(reverse("task_detail", args=[self.task.pk])).context["architect_form"].initial
+
+    def check_url(self, action, check):
+        return reverse(action, args=[self.task.pk, check.pk])
+
+    def test_investigation_badges_are_unique_per_check(self):
+        from ..models import ArchitectInvestigation
+
+        check = self.finish_proposal()
+        urls = [reverse("task_detail", args=[self.task.pk]), reverse("run_activity", args=[self.task.pk, self.run.pk])]
+
+        def assert_badges(running, ongoing):
+            for url in urls:
+                page = self.client.get(url)
+                self.assertContains(page, '<span class="badge">Running</span>', count=running)
+                self.assertContains(page, '<span class="badge">On-Going</span>', count=ongoing)
+
+        assert_badges(0, 0)
+        for status, answer in (("running", ""), ("running", ""), ("completed", ""),
+                               ("completed", "Evidence"), ("completed", "More evidence")):
+            analyst = AgentRun.objects.create(stage="project", task_version=0, status=status, request_snapshot="", plan_snapshot="")
+            ArchitectInvestigation.objects.create(proposal_check=check, run=analyst)
+            if answer:
+                RunEvent.objects.create(run=analyst, kind="message", content=f"FLAMETHROWER_PROJECT_ANSWER\n{answer}\nEND_FLAMETHROWER_PROJECT_ANSWER")
+        assert_badges(1, 1)
+        AgentRun.objects.filter(architect_investigation__proposal_check=check, status="running").update(status="completed")
+        assert_badges(0, 1)
+
+    def test_json_validation_and_proposal_creation(self):
+        from ..recommendations import architect_plan, structured_architect_plan
+        self.assertIn("## Affected components", architect_plan(self.report()))
+        self.assertIsNotNone(structured_architect_plan(self.report()))
+        bad = {**self.data, "verification": "not an array"}
+        self.assertEqual(architect_plan(self.report(bad)), "")
+        self.assertEqual(architect_plan("FLAMETHROWER_ARCHITECT_PLAN_JSON\n{bad}\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"), "")
+        self.assertEqual(architect_plan("FLAMETHROWER_ARCHITECT_PLAN\n{legacy text}\nEND_FLAMETHROWER_ARCHITECT_PLAN"), "{legacy text}")
+        check = self.finish_proposal()
+        self.assertEqual((check.title, check.question, check.resolved), ("Locking", "Is the lock safe?", False))
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        for text in ("Affected components", "Dependencies", "Risks", "Permissions", "Verification",
+                     "Alternatives", "Is the lock safe?", "This plan has unresolved checks"):
+            self.assertContains(page, text)
+        url = reverse("architect_check_detail", args=[self.task.pk, check.pk])
+        self.assertContains(page, f'href="{url}"')
+        self.assertNotContains(page, "Ask a sub-analyst")
+        self.assertNotIn("No evidence yet.", page.context["architect_proposal"])
+        self.assertContains(page, "<h3>Unverified checks</h3>", count=1, html=True)
+        detail = self.client.get(url)
+        self.assertContains(detail, "No evidence yet.")
+        self.assertContains(detail, "Ask a sub-analyst")
+        other = Task.objects.create(title="Other", request="Other request")
+        self.assertEqual(self.client.get(reverse("architect_check_detail", args=[other.pk, check.pk])).status_code, 404)
+
+    def test_copy_control_contains_complete_source_markdown_safely(self):
+        from ..recommendations import architect_plan
+        self.data["design"] = 'Literal </script> and "quotes".'
+        self.finish_proposal()
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, 'aria-label="Copy proposed plan markdown"')
+        match = re.search(
+            r'<script id="architect-proposal-source" type="application/json">(.*?)</script>',
+            page.content.decode(), re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        source = json.loads(match.group(1))
+        self.assertEqual(source, architect_plan(self.report()))
+        self.assertIn("## Unverified checks", source)
+        self.assertNotIn("</script>", match.group(1))
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_running_investigation_marks_check_in_current_and_historic_views(self, wake):
+        check = self.finish_proposal()
+        self.assertEqual(self.client.post(self.check_url("investigate_architect_check", check), self.form()).status_code, 302)
+        analyst = check.investigations.get().run
+        urls = [
+            reverse("task_detail", args=[self.task.pk]),
+            reverse("run_activity", args=[self.task.pk, self.run.pk]),
+        ]
+        for status, expected in ((AgentRun.Status.PENDING, False), (AgentRun.Status.RUNNING, True),
+                                 (AgentRun.Status.COMPLETED, False)):
+            AgentRun.objects.filter(pk=analyst.pk).update(status=status)
+            for url in urls:
+                page = self.client.get(url)
+                self.assertEqual(b'class="architect-check-row unresolved running"' in page.content, expected)
+            detail = self.client.get(reverse("architect_check_detail", args=[self.task.pk, check.pk]))
+            self.assertEqual(b'class="field unresolved running"' in detail.content, expected)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_investigation_human_decisions_and_approval_preserve_evidence(self, wake):
+        check = self.finish_proposal()
+        values = self.form()
+        url = self.check_url("investigate_architect_check", check)
+        response = self.client.post(url, {**values, "direction": "Inspect locking"})
+        self.assertRedirects(response, reverse("architect_check_detail", args=[self.task.pk, check.pk]))
+        investigation = check.investigations.get()
+        analyst = investigation.run
+        self.assertIsNone(analyst.task_id)
+        self.assertEqual(analyst.stage, AgentRun.PROJECT)
+        self.assertIn("Is the lock safe?", analyst.initial_prompt)
+        self.assertIn("Inspect locking", analyst.initial_prompt)
+        self.assertIn("Do not modify project files", analyst.initial_prompt)
+        self.assertEqual(self.client.post(url, values).status_code, 409)
+        pending_values = self.form()
+        self.assertEqual(self.client.post(url, pending_values).status_code, 409)
+        RunEvent.objects.create(run=analyst, kind="message", content="FLAMETHROWER_PROJECT_ANSWER\nFound lock contention.\nEND_FLAMETHROWER_PROJECT_ANSWER")
+        AgentRun.objects.filter(pk=analyst.pk).update(status=AgentRun.Status.COMPLETED)
+        self.assertEqual(self.client.post(reverse("use_architect_plan", args=[self.task.pk]), pending_values).status_code, 409)
+        check.refresh_from_db()
+        self.assertFalse(check.resolved)
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(self.client.get(reverse("architect_check_detail", args=[self.task.pk, check.pk])), "Found lock contention.")
+        values = page.context["architect_form"].initial
+        note_url = self.check_url("update_architect_check", check)
+        response = self.client.post(note_url, {**values, "action": "resolve", "note": "Accepted after review."})
+        self.assertRedirects(response, reverse("architect_check_detail", args=[self.task.pk, check.pk]))
+        self.assertEqual(self.client.post(note_url, {**values, "action": "reopen", "note": "Stale"}).status_code, 409)
+        check.refresh_from_db()
+        self.assertTrue(check.resolved)
+        values = self.form()
+        self.assertEqual(self.client.post(reverse("use_architect_plan", args=[self.task.pk]), values).status_code, 302)
+        self.task.refresh_from_db()
+        self.assertIn("Found lock contention.", self.task.plan)
+        self.assertIn("Accepted after review.", self.task.plan)
+        self.assertIn("resolved by human", self.task.plan)
+        self.assertIn("not independently verified", self.task.plan)
+        historic = self.client.get(reverse("run_activity", args=[self.task.pk, self.run.pk]))
+        self.assertContains(historic, reverse("architect_check_detail", args=[self.task.pk, check.pk]))
+        detail = self.client.get(reverse("architect_check_detail", args=[self.task.pk, check.pk]))
+        self.assertContains(detail, "Accepted after review.")
+        self.assertContains(detail, "past proposal and is read-only")
+        self.assertNotContains(detail, "Ask a sub-analyst")
+        self.assertNotContains(detail, "Add human input or change status")
+        wake.assert_called()
+
+    def test_human_can_reopen_a_resolved_check(self):
+        check = self.finish_proposal()
+        url = self.check_url("update_architect_check", check)
+        self.assertEqual(self.client.post(url, {
+            **self.form(), "action": "resolve", "note": "Reviewed.",
+        }).status_code, 302)
+        self.assertEqual(self.client.post(url, {
+            **self.form(), "action": "reopen", "note": "New evidence.",
+        }).status_code, 302)
+        check.refresh_from_db()
+        self.assertFalse(check.resolved)
+        self.assertEqual(list(check.decisions.values_list("action", flat=True)), ["resolve", "reopen"])
+        self.assertContains(self.client.get(reverse("architect_check_detail", args=[self.task.pk, check.pk])), "New evidence.")
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_refinement_receives_notes_and_unresolved_acceptance_is_allowed(self, wake):
+        check = self.finish_proposal()
+        values = self.form()
+        self.assertEqual(self.client.post(self.check_url("update_architect_check", check), {
+            **values, "action": "note", "note": "Consider interrupt safety.",
+        }).status_code, 302)
+        values = self.form()
+        self.assertEqual(self.client.post(reverse("refine_architect_plan", args=[self.task.pk]), {
+            **values, "feedback": "Revise the design.",
+        }).status_code, 302)
+        refined = self.task.runs.first()
+        self.assertIn("Consider interrupt safety.", refined.context_snapshot)
+        self.assertIn("unresolved", refined.context_snapshot)
+        self.assertEqual(self.run.architect_checks.count(), 1)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_unresolved_checks_warn_but_do_not_block_approval(self, wake):
+        self.finish_proposal()
+        values = self.form()
+        self.assertEqual(self.client.post(reverse("use_architect_plan", args=[self.task.pk]), values).status_code, 302)
+        self.task.refresh_from_db()
+        self.assertIn("Locking (unresolved)", self.task.plan)
+
+
+class ArchitectAnalystProtocolTests(TransactionTestCase):
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_investigation_runs_independently_and_retains_its_answer(self, wake):
+        from ..agent import run_agent, save_event
+        from ..agent_scheduler import claim_next_run
+        from ..deferred import complete_run
+
+        endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        architect = AgentRun.objects.create(
+            task=task, stage="architect", task_version=0, request_snapshot="Build it",
+            plan_snapshot="", status="running",
+        )
+        data = {
+            "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
+            "risks": [], "permissions": [], "verification": [], "alternatives": [],
+            "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"],
+            "unverified": [{"title": "Check", "question": "Does it work?", "context": "Unknown"}],
+        }
+        RunEvent.objects.create(run=architect, kind="message", content=(
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+        ))
+        complete_run(architect.pk, "end_turn")
+        check = architect.architect_checks.get()
+        values = self.client.get(reverse("task_detail", args=[task.pk])).context["architect_form"].initial
+        self.assertEqual(self.client.post(reverse("investigate_architect_check", args=[task.pk, check.pk]), values).status_code, 302)
+        run = claim_next_run()
+        self.assertEqual(run.pk, check.investigations.get().run_id)
+        connection = MagicMock()
+        connection.initialize = AsyncMock(return_value=SimpleNamespace(
+            protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
+        ))
+        connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="analyst-session"))
+        connection.close = AsyncMock()
+        connection.cancel = AsyncMock()
+
+        async def prompt(**kwargs):
+            await save_event(run.pk, "message", "FLAMETHROWER_PROJECT_ANSWER\nEvidence found.\nEND_FLAMETHROWER_PROJECT_ANSWER")
+            return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+        connection.prompt = AsyncMock(side_effect=prompt)
+        writer = MagicMock()
+        writer.wait_closed = AsyncMock()
+        with patch("tasks.agent.asyncio.open_connection", new=AsyncMock(return_value=(object(), writer))), \
+             patch("tasks.agent.acp.connect_to_agent", return_value=connection):
+            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage)
+        run.refresh_from_db()
+        check.refresh_from_db()
+        self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
+        self.assertFalse(check.resolved)
+        self.assertContains(self.client.get(reverse("architect_check_detail", args=[task.pk, check.pk])), "Evidence found.")
+        self.assertContains(self.client.get(reverse("project_run_detail", args=[run.pk])), "Architect investigation")
+
+
+class ArchitectInvestigationSchedulingTests(TransactionTestCase):
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_pending_investigation_is_cancelled_when_proposal_is_superseded(self, wake):
+        from ..agent_scheduler import claim_next_run
+        from ..deferred import complete_run
+
+        AcpEndpoint.objects.create(name="ACP", port=12345)
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        architect = AgentRun.objects.create(
+            task=task, stage="architect", task_version=0, request_snapshot="Build it",
+            plan_snapshot="", status="running",
+        )
+        data = {
+            "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
+            "risks": [], "permissions": [], "verification": [], "alternatives": [],
+            "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"],
+            "unverified": [{"title": "Check", "question": "Does it work?", "context": "Unknown"}],
+        }
+        RunEvent.objects.create(run=architect, kind="message", content=(
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+        ))
+        complete_run(architect.pk, "end_turn")
+        check = architect.architect_checks.get()
+        values = self.client.get(reverse("task_detail", args=[task.pk])).context["architect_form"].initial
+        self.client.post(reverse("investigate_architect_check", args=[task.pk, check.pk]), values)
+        run = check.investigations.get().run
+        Task.objects.filter(pk=task.pk).update(stage=Task.Stage.DEVELOPER)
+        self.assertIsNone(claim_next_run())
+        run.refresh_from_db()
+        self.assertEqual(run.status, AgentRun.Status.CANCELLED)
+        self.assertIn("no longer current", run.error)
 
 
 class ArchitectAcpIntegrationTests(TransactionTestCase):

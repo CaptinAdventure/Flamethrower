@@ -1,5 +1,3 @@
-<p><a href="{% url 'task_list' %}" class="hide-popover">← All tasks</a></p>
-
 <div class="heading" id="task-heading">
     <div>
         <div class="task-title-row">
@@ -21,7 +19,8 @@
                     <input type="hidden" name="stage_version" value="{{ task.stage_version }}" data-title-stage-version>
                     <div class="task-title-editor-actions">
                         <button type="submit" class="secondary" data-title-save aria-label="Save title" title="Save title"><span aria-hidden="true">✓</span></button>
-                        <button type="button" class="secondary" data-title-cancel aria-label="Cancel title edit" title="Cancel title edit"><span aria-hidden="true">×</span></button>
+                        <button type="button" class="secondary" data-title-cancel aria-label="Cancel title edit" title="Cancel title edit"><span
+                                aria-hidden="true">×</span></button>
                     </div>
                 </form>
             {% endif %}

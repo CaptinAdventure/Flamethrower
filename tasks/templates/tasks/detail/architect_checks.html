@@ -1,0 +1,26 @@
+{% if architect_checks %}
+    <h3>Unverified checks</h3>
+    <p>Analyst findings are not independently verified. Only a human can resolve or reopen a check.</p>
+
+    <ul class="architect-check-list">
+        {% for check in architect_checks %}
+            <li class="architect-check-row {% if check.resolved %}resolved{% else %}unresolved{% endif %}{% if check.investigation_running %} running{% endif %}">
+                <a class="task-row" href="{% url 'architect_check_detail' task.id check.id %}">
+                    <span><strong>{{ check.title }}</strong><br><span class="muted">{{ check.question|truncatechars:160 }}</span></span>
+
+                    <span class="badge">
+                        {% if check.investigation_running %}
+                            Running
+                        {% elif check.investigation_answered %}
+                            In&nbsp;Progress
+                        {% elif check.resolved %}
+                            Resolved
+                        {% else %}
+                            Unresolved
+                        {% endif %}
+                    </span>
+                </a>
+            </li>
+        {% endfor %}
+    </ul>
+{% endif %}

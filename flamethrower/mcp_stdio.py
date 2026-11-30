@@ -10,16 +10,18 @@ import psutil
 from mcp.server.fastmcp import FastMCP
 
 if __package__:
+    from .api_routes import operation_request
     from .launcher import read_runtime_record
 else:
+    from api_routes import operation_request
     from launcher import read_runtime_record
 
 server = FastMCP("Flamethrower")
 project_path = Path.cwd()
 
 
-def request_json(connection, endpoint, data, headers=None):
-    connection.request("POST", endpoint, body=json.dumps(data).encode("utf-8"), headers={
+def request_json(connection, endpoint, data, headers=None, *, method="POST"):
+    connection.request(method, endpoint, body=json.dumps(data).encode("utf-8") if data is not None else None, headers={
         "Content-Type": "application/json", **(headers or {}),
     })
     response = connection.getresponse()
@@ -38,7 +40,7 @@ def request_json(connection, endpoint, data, headers=None):
     return result
 
 
-def call_api(endpoint, data):
+def call_api(endpoint, data, *, method="POST"):
     storage = project_path / ".flamethrower"
     if storage.is_symlink():
         raise RuntimeError(f"Refusing symlinked project storage: {storage}")
@@ -59,7 +61,7 @@ def call_api(endpoint, data):
     connection = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=10)
     try:
         challenge = secrets.token_urlsafe(24)
-        health = request_json(connection, "/api/mcp/health/", {"challenge": challenge})
+        health = request_json(connection, "/api/health/", {"challenge": challenge})
         proof = hmac.new(
             record["token"].encode("ascii"), f"{record['pid']}:{challenge}".encode("ascii"), hashlib.sha256,
         ).hexdigest()
@@ -69,7 +71,7 @@ def call_api(endpoint, data):
             or not hmac.compare_digest(health["proof"].encode("utf-8"), proof.encode("ascii"))
         ):
             raise RuntimeError("The process at the recorded port is not the expected Flamethrower instance.")
-        return request_json(connection, endpoint, data, {"Authorization": f"Bearer {record['token']}"})
+        return request_json(connection, endpoint, data, {"Authorization": f"Bearer {record['token']}"}, method=method)
     except (OSError, http.client.HTTPException) as error:
         raise RuntimeError(
             "Cannot reach Flamethrower; the request outcome may be unknown. "
@@ -82,19 +84,36 @@ def call_api(endpoint, data):
 @server.tool()
 def create_deferred_task(title: str, request: str, source_task_id: int | None = None) -> dict:
     """Create an unapproved deferred draft. Optionally link it to an existing source task."""
-    return call_api("/api/mcp/create-deferred-task/", {
-        "title": title, "request": request, "source_task_id": source_task_id,
-    })
+    return task_operation("create_deferred_task", title=title, request=request, source_task_id=source_task_id)
 
 
 @server.tool()
 def search_task(query: str, limit: int = 20, offset: int = 0) -> dict:
     """Search task titles, requests and plans; use offset and has_more for pagination."""
-    return call_api("/api/mcp/search-task/", {"query": query, "limit": limit, "offset": offset})
+    return task_operation("search_task", query=query, limit=limit, offset=offset)
 
 
 def task_operation(operation, **values):
-    return call_api("/api/mcp/task/", {"operation": operation, **{key: value for key, value in values.items() if value is not None}})
+    method, endpoint, data = operation_request(operation, values)
+    return call_api(endpoint, data, method=method)
+
+
+@server.tool()
+def propose_external_work(
+    task_id: int, version: int, stage_version: int, events: list[dict[str, str]],
+    testing: dict[str, str], review: dict[str, str],
+) -> dict:
+    """Propose external work for human review; this never changes task state.
+
+    Events are ordered and each needs stage (planning, architect, developer, testing, review, finished,
+    or other), actor, and description; when and evidence are optional strings. Testing and review each
+    require result (passed, failed, or unverified), evidence, and waiver; waiver must be nonempty for
+    failed or unverified results. Never claim checks passed without actual evidence.
+    """
+    return task_operation(
+        "propose_external_work", task_id=task_id, version=version, stage_version=stage_version,
+        events=events, testing=testing, review=review,
+    )
 
 
 @server.tool()
@@ -122,6 +141,59 @@ def list_task_runs(task_id: int, limit: int = 20, offset: int = 0) -> dict:
 
 
 @server.tool()
+def list_task_decisions(task_id: int, limit: int = 20, offset: int = 0) -> dict:
+    """List task approval and transition history. Attribution is in the recorded content, not a separate field."""
+    return task_operation("list_task_decisions", task_id=task_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def get_task_decision_text(task_id: int, decision_id: int, limit: int = 10000, offset: int = 0) -> dict:
+    """Read an approval or transition record in character-offset pages."""
+    return task_operation("get_task_decision_text", task_id=task_id, decision_id=decision_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def list_architect_checks(task_id: int, run_id: int | None = None, limit: int = 20, offset: int = 0) -> dict:
+    """List current and historical Architect checks, optionally for one Architect run."""
+    return task_operation("list_architect_checks", task_id=task_id, run_id=run_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def get_architect_check(task_id: int, check_id: int) -> dict:
+    """Read an Architect check, including question and context previews."""
+    return task_operation("get_architect_check", task_id=task_id, check_id=check_id)
+
+
+@server.tool()
+def list_architect_check_decisions(task_id: int, check_id: int, limit: int = 20, offset: int = 0) -> dict:
+    """List human notes and resolve/reopen decisions for an Architect check."""
+    return task_operation("list_architect_check_decisions", task_id=task_id, check_id=check_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def list_architect_check_investigations(task_id: int, check_id: int, limit: int = 20, offset: int = 0) -> dict:
+    """List sub-analyst investigation runs and human directions for an Architect check."""
+    return task_operation("list_architect_check_investigations", task_id=task_id, check_id=check_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def get_architect_check_text(
+    task_id: int, check_id: int, field: str, decision_id: int | None = None,
+    run_id: int | None = None, limit: int = 10000, offset: int = 0,
+) -> dict:
+    """Read check text in character-offset pages.
+
+    field is question, context, decision_note (requires decision_id), investigation_direction,
+    or investigation_answer (both require the investigation's run_id). Analyst answers are
+    agent-reported and not independently verified. An unfinished run has no completed answer.
+    """
+    return task_operation(
+        "get_architect_check_text", task_id=task_id, check_id=check_id, field=field,
+        decision_id=decision_id, run_id=run_id, limit=limit, offset=offset,
+    )
+
+
+@server.tool()
 def list_task_gate_decisions(task_id: int, limit: int = 20, offset: int = 0) -> dict:
     """List a task's gate decisions, including attribution and evidence previews."""
     return task_operation("list_gate_decisions", task_id=task_id, limit=limit, offset=offset)
@@ -135,19 +207,19 @@ def get_gate_text(task_id: int, decision_id: int, field: str, limit: int = 10000
 
 @server.tool()
 def get_run(task_id: int, run_id: int, limit: int = 20, offset: int = 0) -> dict:
-    """Read a run and paginated event previews. Events may contain sensitive project content."""
+    """Read a task or linked Architect sub-analyst run; events may contain sensitive project content."""
     return task_operation("get_run", task_id=task_id, run_id=run_id, limit=limit, offset=offset)
 
 
 @server.tool()
 def get_run_error(task_id: int, run_id: int, limit: int = 10000, offset: int = 0) -> dict:
-    """Read a run's error text in character-offset pages."""
+    """Read a task run or linked Architect sub-analyst run's error in character-offset pages."""
     return task_operation("get_run_error", task_id=task_id, run_id=run_id, limit=limit, offset=offset)
 
 
 @server.tool()
 def get_run_event(task_id: int, run_id: int, event_id: int, limit: int = 10000, offset: int = 0) -> dict:
-    """Read an event's content in character-offset pages; it may contain sensitive project data."""
+    """Read a task run or linked sub-analyst event in pages; it may contain sensitive project data."""
     return task_operation("get_run_event", task_id=task_id, run_id=run_id, event_id=event_id, limit=limit, offset=offset)
 
 

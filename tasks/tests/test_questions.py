@@ -13,7 +13,7 @@ from ..acp import create_run
 from ..agent_scheduler import claim_next_run
 from ..automation import continue_automatic_run
 from ..deferred import complete_run, parse_deferred_tasks
-from ..models import AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RunEvent, Task
+from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
 from ..questions import QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
 
@@ -153,6 +153,33 @@ class QuestionTests(TestCase):
         self.assertIsNone(async_to_sync(wait_for_answer)(self.run.pk, question_id))
         self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.CANCELLED)
 
+    def test_fallback_shows_last_response_and_run_link_for_existing_questions(self):
+        RunEvent.objects.create(run=self.run, kind="message", content="Old response")
+        RunEvent.objects.create(run=self.run, kind="human answer", content="Previous answer")
+        RunEvent.objects.create(run=self.run, kind="message", content="The plan lacks ")
+        RunEvent.objects.create(run=self.run, kind="thought", content="Private thought")
+        RunEvent.objects.create(run=self.run, kind="message", content="an ownership contract.")
+        RunEvent.objects.create(run=self.run, kind="tool", content="Tool activity")
+        create_question(
+            self.run.pk,
+            "The agent did not provide a recognized completion or question. Review the run activity and provide guidance before it continues.",
+            TEXT_SCHEMA, "turn",
+        )
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "Latest agent response")
+        self.assertContains(response, "The plan lacks an ownership contract.")
+        self.assertContains(response, reverse("run_activity", args=[self.task.pk, self.run.pk]))
+        self.assertNotContains(response, "Private thought")
+        self.assertNotContains(response, "Old response")
+
+    def test_fallback_without_a_response_does_not_show_previous_turn(self):
+        RunEvent.objects.create(run=self.run, kind="message", content="Previous turn")
+        RunEvent.objects.create(run=self.run, kind="human answer", content="Previous answer")
+        create_question(self.run.pk, "No recognized result", TEXT_SCHEMA, "fallback")
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "No text response was recorded for this turn.")
+        self.assertNotContains(response, "Previous turn")
+
     def test_unsupported_elicitation_mode_is_rejected(self):
         from ..agent import RunClient
 
@@ -201,7 +228,7 @@ class QuestionTests(TestCase):
             'FLAMETHROWER_DEFERRED_TASKS\n{"tasks":[{"title":"Later","request":"Separate work"}]}'
             '\nEND_FLAMETHROWER_DEFERRED_TASKS\nFLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE'
         )
-        self.assertEqual(parse_deferred_tasks(report), ([("Later", "Separate work")], ""))
+        self.assertEqual(parse_deferred_tasks(report), ([("Later", "Separate work", "related")], ""))
         self.assertTrue(developer_complete(report))
 
     def test_ambiguous_completed_developer_run_does_not_advance(self):
@@ -252,6 +279,21 @@ class QuestionACPServer:
                 request = read()
                 self.prompts.append(request["params"])
                 prompt_id = request["id"]
+                if self.mode == "prerequisite":
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "question-session", "update": {
+                            "sessionUpdate": "agent_message_chunk", "content": {
+                                "type": "text",
+                                "text": 'FLAMETHROWER_DEFERRED_TASKS\n{"tasks":[{"title":"Build fix",'
+                                '"request":"Unblock the tests","relationship":"prerequisite"}]}'
+                                '\nEND_FLAMETHROWER_DEFERRED_TASKS',
+                            },
+                        },
+                    }})
+                    send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
+                    request = read()
+                    self.prompts.append(request["params"])
+                    prompt_id = request["id"]
                 if self.mode == "form":
                     send({
                         "jsonrpc": "2.0", "id": 50, "method": "elicitation/create", "params": {
@@ -298,7 +340,7 @@ class QuestionIntegrationTests(TransactionTestCase):
         from ..agent import question_result as original_question_result
         from ..agent_scheduler import start_scheduler, wake_scheduler
 
-        for index, mode in enumerate(("form", "question", "ambiguous"), start=1):
+        for index, mode in enumerate(("form", "question", "ambiguous", "prerequisite"), start=1):
             with self.subTest(mode=mode):
                 question_ready = threading.Event()
                 resume_agent = threading.Event()
@@ -318,6 +360,10 @@ class QuestionIntegrationTests(TransactionTestCase):
 
                 server = QuestionACPServer(mode)
                 server.thread.start()
+                if mode == "prerequisite":
+                    LinkType.objects.get_or_create(
+                        name="Blocks", defaults={"outward_description": "blocks", "inward_description": "is blocked by"},
+                    )
                 endpoint = AcpEndpoint.objects.create(name=mode, port=server.port)
                 task = Task.objects.create(
                     title=mode, request="r", plan="p", state="plan_approved", stage="developer",
@@ -346,6 +392,12 @@ class QuestionIntegrationTests(TransactionTestCase):
                         question = AgentQuestion.objects.get(run=run, outcome="pending")
                         if mode == "ambiguous":
                             self.assertIn("Review the run activity", question.message)
+                        if mode == "prerequisite":
+                            prerequisite = run.deferred_tasks.get().task
+                            self.assertTrue(prerequisite.outgoing_links.filter(
+                                target=task, link_type__name="Blocks",
+                            ).exists())
+                            self.assertIn(f'"taskId": {prerequisite.pk}', server.prompts[1]["prompt"][0]["text"])
                         value = {"answer-database": "postgres"} if mode == "form" else {"answer-answer": "Use PostgreSQL"}
                         self.assertEqual(self.client.post(reverse("answer_agent_question", args=[question.pk]), value).status_code, 302)
                         resume_agent.set()
@@ -362,9 +414,9 @@ class QuestionIntegrationTests(TransactionTestCase):
                             self.assertEqual(server.answer["result"], {"action": "accept", "content": {"database": "postgres"}})
                             self.assertEqual(len(server.prompts), 1)
                         else:
-                            self.assertEqual(len(server.prompts), 2)
-                            self.assertEqual(server.prompts[1]["sessionId"], "question-session")
-                            self.assertIn("Use PostgreSQL", server.prompts[1]["prompt"][0]["text"])
+                            self.assertEqual(len(server.prompts), 3 if mode == "prerequisite" else 2)
+                            self.assertEqual(server.prompts[-1]["sessionId"], "question-session")
+                            self.assertIn("Use PostgreSQL", server.prompts[-1]["prompt"][0]["text"])
                         self.assertEqual(continuation.call_count, index)
                         continuation.assert_called_with(run.pk)
                     finally:
@@ -382,4 +434,4 @@ class QuestionIntegrationTests(TransactionTestCase):
                             worker.join(timeout=10)
                         server.socket.close()
                         server.thread.join(timeout=10)
-        self.assertEqual(continuation.call_count, 3)
+        self.assertEqual(continuation.call_count, 4)

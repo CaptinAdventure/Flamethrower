@@ -387,12 +387,16 @@ def reopen_task(request, task_id):
     version_form = StageForm(request.POST)
     if not version_form.is_valid():
         return render(request, "tasks/error.html", {"message": "Invalid reopen request."}, status=400)
+    next_stage = (
+        Task.Stage.REVIEW if task.state == Task.State.PLAN_APPROVED else
+        Task.Stage.ARCHITECT if task.state == Task.State.SCOPE_APPROVED else Task.Stage.DRAFT
+    )
     changed = Task.objects.filter(
         pk=task_id, finished=True, stage=Task.Stage.FINISHED, version=version_form.cleaned_data["version"],
-        stage_version=version_form.cleaned_data["stage_version"],
+        stage_version=version_form.cleaned_data["stage_version"], state=task.state,
     ).update(
-        finished=False, stage=Task.Stage.REVIEW, status=Task.Status.READY,
-        priority=next_priority_expression(Task.Stage.REVIEW, task_id), stage_version=F("stage_version") + 1,
+        finished=False, stage=next_stage, status=Task.Status.READY,
+        priority=next_priority_expression(next_stage, task_id), stage_version=F("stage_version") + 1,
         automatic_pause_reason="Task reopened. Review its current state before continuing the workflow.",
         updated_at=timezone.now(),
     )

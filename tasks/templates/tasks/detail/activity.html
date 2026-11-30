@@ -26,7 +26,7 @@
 
     {% if run.status == "completed" %}<p>Agent turn ended; its outcome has not been automatically verified.</p>{% endif %}
     {% if run.deferred_tasks_warning %}
-        <p role="alert">No deferred tasks were created: {{ run.deferred_tasks_warning }} Inspect the agent's final response.</p>
+        <p role="alert">No deferred tasks were created from the final report: {{ run.deferred_tasks_warning }} Inspect the agent's final response.</p>
     {% endif %}
 
     {% if deferred_tasks %}

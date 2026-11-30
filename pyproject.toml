@@ -29,4 +29,5 @@ flamethrower-mcp = "flamethrower.mcp_stdio:main"
 include = ["flamethrower*", "tasks*"]
 
 [tool.setuptools.package-data]
+flamethrower = ["skill_bundle/*/SKILL.md", "skill_bundle/*/scripts/*.py"]
 tasks = ["templates/tasks/*.html", "templates/tasks/**/*.html", "static/tasks/*.css", "static/tasks/*.js", "static/tasks/*LICENSE.txt"]

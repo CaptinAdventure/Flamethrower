@@ -22,11 +22,18 @@ def build_initial_prompt(run):
             "Act as Architect for the following human-approved request. Inspect relevant project context "
             "and propose one implementation-useful design, including affected components, dependencies, "
             "risks, permissions, verification, alternatives, and two Mermaid diagrams. "
-            "Distinguish verified facts from assumptions and mark unverified claims NOT_YET_VERIFIED. "
+            "Distinguish verified facts from assumptions. Record each material unverified claim as a separate "
+            "investigation question, including what is known and why the answer matters. "
             "Do not implement changes, edit project files, run project commands, or approve your own design. "
             "If the request or scope is unclear, stop and explain the decision needed."
         ),
-        Task.Stage.DEVELOPER: "Implement the following human-approved request and plan. If the plan is insufficient, stop and explain.",
+        Task.Stage.DEVELOPER: (
+            "Implement the following human-approved request and plan, including the implementation rather than "
+            "documentation alone unless the approved scope explicitly says otherwise. Investigate and resolve "
+            "implementation details within the approved scope. If an unresolved decision or prerequisite prevents "
+            "safe completion, explain the concrete blocker, evidence, and options, then ask the human what to do. "
+            "Do not signal completion for partial work, documentation-only work, or an unresolved blocker."
+        ),
         Task.Stage.TESTING: "Test the implementation against the approved request and plan. Do not implement fixes or modify project files except test-generated artifacts. Report commands, actual results, failures, and untested areas.",
         Task.Stage.REVIEW: "Independently review the implementation against the approved request, plan, and provided test evidence. Do not modify project files. Report actionable findings and uncertainties; do not claim an independent review occurred merely because this session ran.",
     }
@@ -52,28 +59,37 @@ def build_initial_prompt(run):
         prompt += architect_task_context(run.pk)
         prompt += (
             "\n\nIf a complete design is ready for human review, end your final response with "
-            "exactly one block in this format, without a Markdown fence around the block:\n"
-            "FLAMETHROWER_ARCHITECT_PLAN\n"
-            "<the proposed design>\n"
-            "END_FLAMETHROWER_ARCHITECT_PLAN\n"
-            "If a decision blocks the design, explain it without a plan block."
+            "exactly one block containing valid JSON in this format, without a Markdown fence around the block:\n"
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n"
+            '{"summary":"recommendation","design":"implementation design in Markdown",'
+            '"affected_components":["component and impact"],"dependencies":["dependency"],'
+            '"risks":["risk"],"permissions":["permission"],"verification":["verification step"],'
+            '"alternatives":["alternative"],"diagrams":["Mermaid source","Mermaid source"],'
+            '"unverified":[{"title":"short title","question":"specific investigation question",'
+            '"context":"known evidence and why this matters"}]}\n'
+            "END_FLAMETHROWER_ARCHITECT_PLAN_JSON\n"
+            "All fields are required. Use arrays of strings for each named section; an empty array means none. "
+            "Provide exactly two Mermaid sources without code fences. Each array may have at most 20 entries. "
+            "Do not label assumptions as verified. If a decision blocks the design, ask a question without a plan block."
         )
-    if stage != Task.Stage.ARCHITECT:
-        prompt += (
-            "\n\nIf you discover useful related work outside the approved scope, do not implement it "
-            "as part of this task. Instead, put one deferred-task block in your final response, "
-            "with valid JSON and no Markdown fence, using this format:\n"
-            "FLAMETHROWER_DEFERRED_TASKS\n"
-            '{"tasks":[{"title":"short title","request":"self-contained description of the deferred work and why it matters"}]}\n'
-            "END_FLAMETHROWER_DEFERRED_TASKS\n"
-            "Include at most 20 tasks; each title must be 1–200 characters and each request 1–20000 characters. "
-            "Omit the block if there is no deferred work. These are unapproved draft tasks, not work completed. "
-            "If the issue prevents completing the approved scope, stop and explain rather than treating it as resolved."
-        )
+    prompt += (
+        "\n\nIf a prerequisite blocks this work, or useful related work belongs outside the approved scope, "
+        "create unapproved draft tasks without implementing that separate work. Check existing tasks where available "
+        "to avoid duplicates. End a turn with only one deferred-task block, using valid JSON and no Markdown fence:\n"
+        "FLAMETHROWER_DEFERRED_TASKS\n"
+        '{"tasks":[{"title":"short title","request":"self-contained work and why it matters","relationship":"prerequisite"}]}\n'
+        "END_FLAMETHROWER_DEFERRED_TASKS\n"
+        "relationship is prerequisite if the new task blocks this task, follow_up if this task blocks the new task, "
+        "or related for other work; omit it for related. Each title must be 1–200 characters and each request "
+        "1–20000 characters; create at most 20 tasks per run. Wait for the result before continuing. "
+        "Drafts and links are saved immediately, require human review, and do not enforce execution order. "
+        "Creating a draft does not complete the work or change the approved request or plan. "
+        "If a prerequisite prevents completion, explain it and ask the human for direction in a separate question turn. "
+        "Do not mark incomplete work complete."
+    )
     if stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
         prompt += (
-            "\n\nUnless asking a question, put any deferred-task block immediately before the gate recommendation. "
-            "When reporting a gate result, end your final response with exactly one gate recommendation block in the following format, "
+            "\n\nWhen reporting a gate result, end your final response with exactly one gate recommendation block in the following format, "
             "using valid JSON with string values and no Markdown code fence:\n"
             "FLAMETHROWER_GATE_RECOMMENDATION\n"
             '{"result":"passed|failed|unverified","recommendation":"advance|rework|hold",'
@@ -87,8 +103,7 @@ def build_initial_prompt(run):
         )
     elif stage != Task.Stage.ARCHITECT:
         prompt += (
-            "\nWhen the approved implementation is complete, put any deferred-task block immediately "
-            "before this final completion signal:\n"
+            "\nWhen the approved implementation is complete, end with this final completion signal:\n"
             "FLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE"
         )
     return prompt

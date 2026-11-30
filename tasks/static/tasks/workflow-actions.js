@@ -1,4 +1,22 @@
 (() => {
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-copy-proposal]");
+    if (!button) return;
+    const card = button.closest(".card");
+    const status = card.querySelector("[data-copy-status]");
+    button.disabled = true;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard access is unavailable.");
+      const source = JSON.parse(card.querySelector("#architect-proposal-source").textContent);
+      await navigator.clipboard.writeText(source);
+      status.textContent = "Copied";
+    } catch (error) {
+      status.textContent = "Could not copy. Check clipboard permissions and try again.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   document.addEventListener("click", (event) => {
     const link = event.target.closest("[data-refine-plan], [data-cancel-refinement]");
     if (!link) return;

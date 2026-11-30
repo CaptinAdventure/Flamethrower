@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from django.test import TestCase
 
-from ..deferred import complete_run, parse_deferred_tasks
+from ..deferred import complete_run, handle_deferred_block, parse_deferred_tasks
 from ..models import AgentRun, DeferredTask, RunEvent, Task, TaskLink
 from ..recommendations import final_agent_report
 
@@ -76,7 +76,70 @@ class DeferredTaskTests(TestCase):
     def test_prose_mentions_are_not_deferred_task_markers(self):
         self.assertEqual(parse_deferred_tasks("The `FLAMETHROWER_DEFERRED_TASKS` marker is optional."), ([], ""))
         text = "Mention `END_FLAMETHROWER_DEFERRED_TASKS`.\n" + block([{"title": "Later", "request": "Separate work"}])
-        self.assertEqual(parse_deferred_tasks(text), ([("Later", "Separate work")], ""))
+        self.assertEqual(parse_deferred_tasks(text), ([("Later", "Separate work", "related")], ""))
+
+    def test_in_turn_prerequisite_and_follow_up_are_saved_with_correct_direction(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        text = block([
+            {"title": "Prerequisite", "request": "Needed first", "relationship": "prerequisite"},
+            {"title": "Follow-up", "request": "Needed later", "relationship": "follow_up"},
+        ])
+        result = handle_deferred_block(self.run.pk, text)
+        tasks = list(DeferredTask.objects.select_related("task").order_by("position"))
+        self.assertEqual([item.task.title for item in tasks], ["Prerequisite", "Follow-up"])
+        self.assertTrue(TaskLink.objects.filter(
+            source=tasks[0].task, target=self.source, link_type__name="Blocks",
+        ).exists())
+        self.assertTrue(TaskLink.objects.filter(
+            source=self.source, target=tasks[1].task, link_type__name="Blocks",
+        ).exists())
+        self.assertIn(f'"taskId": {tasks[0].task_id}', result)
+        self.assertTrue(self.run.events.filter(kind="task protocol").exists())
+        self.report(block([{"title": "Another", "request": "Later"}]))
+        complete_run(self.run.pk, "end_turn")
+        self.assertEqual(list(self.run.deferred_tasks.values_list("position", flat=True)), [0, 1, 2])
+
+    def test_in_turn_invalid_and_stale_blocks_do_not_create_tasks(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        invalid = block([{"title": "First", "request": "Work", "relationship": "unknown"}])
+        self.assertIn("error", handle_deferred_block(self.run.pk, invalid))
+        self.assertFalse(DeferredTask.objects.exists())
+        self.source.version += 1
+        self.source.save(update_fields=["version"])
+        with self.assertRaisesMessage(RuntimeError, "no longer current"):
+            handle_deferred_block(self.run.pk, block([{"title": "First", "request": "Work"}]))
+        self.assertFalse(DeferredTask.objects.exists())
+
+    def test_in_turn_combined_question_and_malformed_block_are_reported(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        deferred = block([{"title": "First", "request": "Work"}])
+        question = "FLAMETHROWER_QUESTION\nProceed?\nEND_FLAMETHROWER_QUESTION"
+        self.assertIn("separate turn", handle_deferred_block(self.run.pk, deferred + "\n" + question))
+        self.assertIn("error", handle_deferred_block(self.run.pk, "FLAMETHROWER_DEFERRED_TASKS\n{"))
+        self.assertFalse(DeferredTask.objects.exists())
+
+    def test_in_turn_limit_is_across_all_turns(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        handle_deferred_block(self.run.pk, block([
+            {"title": f"Task {index}", "request": "Work"} for index in range(20)
+        ]))
+        self.assertIn("at most 20", handle_deferred_block(
+            self.run.pk, block([{"title": "Extra", "request": "Work"}]),
+        ))
+        self.assertEqual(self.run.deferred_tasks.count(), 20)
+
+    def test_in_turn_creation_is_atomic(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        with patch("tasks.deferred.TaskLink.objects.create", side_effect=RuntimeError("storage failure")):
+            with self.assertRaisesMessage(RuntimeError, "storage failure"):
+                handle_deferred_block(self.run.pk, block([{"title": "First", "request": "Work"}]))
+        self.assertFalse(DeferredTask.objects.exists())
+        self.assertFalse(self.run.events.filter(kind="task protocol").exists())
 
     def test_cancelled_run_and_reprocessing_do_not_create_tasks(self):
         self.report(block([{"title": "Later", "request": "Separate work"}]))

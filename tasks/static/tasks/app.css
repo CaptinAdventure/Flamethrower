@@ -195,7 +195,12 @@ header .header-settings-panel a:hover, .theme-switcher label:hover { background:
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; padding: 1.25rem; margin-bottom: 1.2rem; }
 .card > h2:first-of-type { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin: -1.25rem -1.25rem 1rem; padding: .8rem 1.25rem; background: var(--surface-muted); border-bottom: 1px solid var(--border); border-radius: .6rem .6rem 0 0; font-size: 1.1rem; font-weight: 600; }
 .card > h3 { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin: 1.25rem -1.25rem .75rem; padding: .5rem 1.25rem; background: color-mix(in srgb, var(--surface-muted) 50%, var(--surface)); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 1rem; font-weight: 600; }
+.card h4, .field h4 { margin: 1.25rem 0 .75rem; padding: .5rem .75rem; background: color-mix(in srgb, var(--surface-muted) 50%, var(--surface)); border-bottom: 1px solid var(--border); font-size: .95rem; font-weight: 600; }
+.field.resolved > h4 { background: color-mix(in srgb, var(--success-bg) 75%, var(--surface)); }
+.field.unresolved > h4 { background: color-mix(in srgb, var(--warning-bg) 75%, var(--surface)); }
+.field.running > h4 { background: color-mix(in srgb, var(--info-bg) 75%, var(--surface)); }
 .card-extra { margin-left: auto; font-size: .85rem; font-weight: 400; color: var(--text-subtle); }
+.copy-plan-controls { display: inline-flex; align-items: center; gap: .3rem; }
 .card.run-starting > h2:first-of-type, .card.run-running > h2:first-of-type { background: color-mix(in srgb, var(--info-bg) 35%, var(--surface-muted)); border-bottom-color: var(--info-border); }
 .card.run-waiting > h2:first-of-type { background: color-mix(in srgb, var(--warning-bg) 35%, var(--surface-muted)); border-bottom-color: var(--warning-border); }
 .card.run-interrupted > h2:first-of-type { background: color-mix(in srgb, var(--error) 8%, var(--surface-muted)); border-bottom-color: var(--error); }
@@ -205,6 +210,11 @@ header .header-settings-panel a:hover, .theme-switcher label:hover { background:
 .workflow-status { background: var(--surface); border: 1px solid var(--border); border-radius: .4rem; margin: 0 0 1.2rem; padding: .6rem .8rem; }
 .workflow-paused { color: var(--warning-text); background: var(--warning-bg); border-radius: .3rem; padding: .6rem; }
 .task-row { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem 0; border-top: 1px solid var(--border); text-decoration: none; }
+.architect-check-list { list-style: none; margin: 0; padding: 0; }
+.architect-check-row .task-row { padding: .75rem; align-items: center; }
+.architect-check-row.resolved { background: color-mix(in srgb, var(--success-bg) 75%, var(--surface)); }
+.architect-check-row.unresolved { background: color-mix(in srgb, var(--warning-bg) 75%, var(--surface)); }
+.architect-check-row.running { background: color-mix(in srgb, var(--info-bg) 75%, var(--surface)); }
 .badge { display: inline-block; background: var(--surface-subtle); color: var(--link-strong); border-radius: 1rem; padding: .3rem .7rem; font-size: .85rem; }
 .content { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 1rem; }
 .markdown { overflow-wrap: anywhere; margin-bottom: 1rem; }
@@ -214,7 +224,7 @@ header .header-settings-panel a:hover, .theme-switcher label:hover { background:
 .mermaid-diagram { display: block; width: 100%; min-height: 32px; border: 0; }
 .mermaid-diagram[hidden] { display: none; }
 [data-mermaid-container] > p:empty { display: none; }
-.field { margin: 1rem 0; } label { display: block; font-weight: 600; margin-bottom: .35rem; }
+.field { margin: 1rem 0; border: 1px solid var(--border); } label { display: block; font-weight: 600; margin-bottom: .35rem; }
 input, textarea, select { box-sizing: border-box; width: 100%; padding: .65rem; border: 1px solid var(--border-strong); border-radius: .3rem; font: inherit; color: var(--text); background: var(--surface); }
 input:not([type="checkbox"]):not([type="radio"]), textarea { background: var(--input-bg); }
 button, .button { display: inline-block; background: var(--accent); color: var(--button-text); border: 0; border-radius: .35rem; padding: .65rem 1rem; font: inherit; text-decoration: none; cursor: pointer; }

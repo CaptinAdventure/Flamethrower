@@ -11,6 +11,7 @@
 
     <div id="session-activity-page" data-active="{% if should_poll %}true{% else %}false{% endif %}">
         {% if run_needs_attention %}<p>Run controls and pending permissions remain on the task page.</p>{% endif %}
+        {% if architect_checks %}<section class="card">{% include "tasks/detail/architect_checks.html" with checks_read_only=True %}</section>{% endif %}
         {% include "tasks/detail/activity.html" %}
     </div>
 

@@ -1,0 +1,90 @@
+{% extends "tasks/base.html" %}
+{% load markdown_rendering static %}
+{% block title %}{{ check.title }} · {{ task.title }} · Flamethrower{% endblock %}
+
+{% block content %}
+    <p>
+        <a href="{% url 'task_list' %}" class="hide-popover">← All tasks</a>
+        ← <a href="{% url 'task_detail' task.id %}#next-action">{{ task.title }}</a>
+        ← <a href="{% url 'run_activity' task.id architect_run.id %}">Architect run #{{ architect_run.id }}</a>
+    </p>
+
+    {% include "tasks/detail/heading.html" %}
+
+    <p></p>
+    <p id="live-status" role="status" class="muted"></p>
+    <div id="session-activity-page" class="grid" data-active="{% if should_poll %}true{% else %}false{% endif %}">
+        <div>
+            <section
+                    class="card {% if check.resolved %}resolved{% else %}unresolved{% endif %}{% for investigation in check.investigations %}{% if investigation.status == 'running' %} running{% endif %}{% endfor %}">
+                <h2>
+                    {{ check.title }}
+                    <span class="card-extra">
+                    {% if checks_read_only %}Read-only &mdash; {% endif %}
+                        {% if check.resolved %}Resolved by human{% else %}Unresolved{% endif %}
+                </span>
+                </h2>
+
+                {% if checks_read_only %}<p>This check belongs to a past proposal and is read-only.</p>{% endif %}
+                <p>{{ check.question|linebreaksbr }}</p>
+                <p>{{ check.context|linebreaksbr }}</p>
+            </section>
+
+            {% for investigation in check.investigations %}
+                <section class="card{% if investigation.status == 'running' %} running{% endif %}">
+                    <h2>
+                        Analyst <a href="{% url 'project_run_detail' investigation.id %}">run #{{ investigation.id }}</a>
+                        <span class="card-extra">
+                        {{ investigation.status }}
+                            {% if investigation.direction %} · Human direction: {{ investigation.direction }}{% endif %}
+                    </span>
+                    </h2>
+
+                    {% if investigation.answer %}
+                        <div class="content">{{ investigation.answer|render_markdown }}</div>
+                    {% endif %}
+                </section>
+            {% endfor %}
+
+            {% for decision in check.decisions %}
+                <section class="card">
+                    <h2>Human {{ decision.action }}</h2>
+                    <p>{{ decision.note|linebreaksbr }}</p>
+                </section>
+            {% endfor %}
+        </div>
+
+        {% if not checks_read_only %}
+            <aside>
+                <section class="card">
+                    <h2>Ask a sub-analyst</h2>
+                    <p>A separate ACP run investigates this check. Permissions do not sandbox the agent.</p>
+                    <form method="post" action="{% url 'investigate_architect_check' task.id check.id %}">
+                        {% csrf_token %}{{ architect_form }}
+                        <label for="direction-{{ check.id }}">Human direction (optional)</label>
+                        <textarea id="direction-{{ check.id }}" name="direction" rows="3" maxlength="20000"></textarea>
+                        <button type="submit">Start investigation</button>
+                    </form>
+                </section>
+
+                <section class="card">
+                    <h2>Add human input or change status</h2>
+                    <form method="post" action="{% url 'update_architect_check' task.id check.id %}">
+                        {% csrf_token %}{{ architect_form }}
+                        <label for="note-{{ check.id }}">Human note</label>
+                        <textarea id="note-{{ check.id }}" name="note" rows="3" maxlength="20000" required></textarea>
+                        <button type="submit" name="action" value="note">Add note</button>
+                        {% if check.resolved %}
+                            <button type="submit" name="action" value="reopen" class="secondary">Reopen</button>
+                        {% else %}
+                            <button type="submit" name="action" value="resolve" class="secondary">Resolve</button>{% endif %}
+                    </form>
+                </section>
+            </aside>
+        {% endif %}
+    </div>
+
+    <script src="{% static 'tasks/diagrams.js' %}" data-renderer-url="{% static 'tasks/mermaid-renderer.js' %}" defer></script>
+    {% if should_poll %}
+        <script src="{% static 'tasks/live.js' %}" defer></script>{% endif %}
+{% endblock %}

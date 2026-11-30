@@ -291,6 +291,26 @@ audited, even if the run is interrupted or its plan is rejected. Review them
 alongside the Architect's proposal. Links record relationships but do not
 automatically enforce execution order.
 
+New Architect proposals separate their design, components, dependencies, risks,
+permissions, verification, alternatives and diagrams. Material unverified claims
+become proposal checks. A human can add notes, explicitly resolve or reopen each
+check, or start a separate ACP investigation with optional direction. Analyst
+findings are not independently verified and do not resolve a check automatically.
+Accepting a plan with unresolved checks is allowed but shows a warning; the
+approval records the checks and available findings as they stood at acceptance.
+Refinement receives the recorded findings and notes. Older free-form proposals
+remain available.
+
+Work performed outside Flamethrower can be recorded from the task's **External
+work** section. Enter an ordered, attributed timeline and actual Testing and
+Review evidence, then review and confirm the proposal. Failed or unverified
+gates require explicit waivers. Confirmation finishes the task without creating
+agent runs or inventing request or plan approvals; the submitted history and
+gate decisions remain visible. MCP can submit an external-work proposal, but
+only confirmation in the UI applies it. A changed task or active/interrupted run
+must be resolved before confirmation. External claims are not independently
+verified.
+
 The ACP server determines its own tools and saved permissions. The app does not
 sandbox the agent or technically enforce the plan; some operations may not
 prompt. Trust the server and review changes before proceeding. Each ACP endpoint
@@ -299,16 +319,15 @@ and project before acknowledging it; work may have continued after disconnect.
 An agent turn ending is not independent verification. Run activity and
 permissions can contain sensitive data in the local database.
 
-Developer, Testing and Review agents can report related work outside the
-approved scope in a structured final-response block. After a successful turn,
-Flamethrower creates up to 20 linked Draft tasks, records the source run, and
-queues them for similarity indexing. They are not approved or automatically
-executed. If a report is malformed, no tasks from it are created, the run shows
-a warning, and the workflow pauses for inspection. No block means no
-deferred work was reported; an interrupted run is not processed, so inspect its
-activity for discoveries. Agents may miss or omit related work, and their
-drafts are unverified. Work needed to complete the approved scope must not be
-treated as resolved merely because it was deferred.
+Task agents can create up to 20 unapproved Draft tasks per run using a
+`FLAMETHROWER_DEFERRED_TASKS` block, including prerequisites and follow-ups.
+When the block ends a turn, drafts and their links are saved immediately and
+the agent receives the result before continuing; they persist if the run is
+interrupted. Links record relationships but do not enforce execution order.
+The older final-report format is also supported: malformed final reports pause
+the workflow for inspection. Drafts require human review and are not
+automatically executed. Agents may miss or omit work; creating a draft does not
+complete the approved scope.
 
 Omit the project argument to use the current directory. The command creates
 `.flamethrower/` in that project, runs database migrations, binds a free
@@ -322,6 +341,52 @@ basis. A forced termination or crash can leave a stale file; its presence does
 not prove the process is running or the port is listening. A subsequent launch
 under the project lock replaces a valid stale record. An invalid or symlinked
 runtime file is left untouched and prevents startup. Stop with Ctrl+C.
+
+## Project API skills
+
+To install the bundled skills into one project, run:
+
+```text
+python -m flamethrower.skill_installer /absolute/path/to/project
+```
+
+Use the Python environment where Flamethrower is installed. This writes
+`.agents/skills/flamethrower-*` in that project and refuses to overwrite an
+existing skill. Copilot CLI discovers project skills there; reload the client
+if needed. The installed helper requires Python 3.11+ and curl on PATH on
+Linux, macOS, or Windows.
+
+The helper takes an explicit project path, verifies that the responding
+Flamethrower instance belongs to that project, and calls its local API using
+curl without putting the API credential in command arguments. Start the
+updated Flamethrower for that project before using the skills; an older
+server must be restarted to provide project identity verification. Approval
+and gate operations are recorded as MCP-agent decisions, not human decisions,
+and can start runs. External-work submissions still require human confirmation.
+The MCP server remains available.
+
+## REST API
+
+`GET /api/` lists resources and allowed methods on loopback. Resource requests
+use a bearer token from the selected project's runtime record and are accepted
+only from `127.0.0.1`. The bundled skill helper verifies the project and server
+before sending the token. From a project with the skills installed:
+
+```text
+python .agents/skills/flamethrower-api/scripts/flamethrower_api.py --project . GET /api/
+python .agents/skills/flamethrower-api/scripts/flamethrower_api.py --project . GET '/api/tasks/?limit=20'
+```
+
+Tasks, runs, checks, links and decisions use resource URLs. Lists use `limit`
+and `offset` query parameters; text resources page by character offset.
+Mutations use JSON with POST, PATCH or DELETE, and retain the same revision,
+approval and permission checks as the UI. `/api/health/` uses an unauthenticated
+loopback challenge to verify the server's identity.
+
+The former `/api/mcp/` endpoints have been removed. Restart Flamethrower and
+reload MCP clients after upgrading. Previously installed project skills and
+their helper must also be updated from the bundled versions; the installer
+does not overwrite existing files.
 
 ## MCP server
 
@@ -359,6 +424,17 @@ task and run information. Paginated calls return `offset` and `has_more`, and tr
 previews can be read in chunks. Task text, run errors, and Architect proposals
 also have paginated reads; revision and proposal hashes let clients detect
 changes between pages. An MCP client may send these details to its agent provider.
+
+`list_architect_checks` includes current and historical checks. Use
+`list_architect_check_decisions`, `list_architect_check_investigations`, and
+`get_architect_check_text` for human notes, sub-analyst status, direction, and
+agent-reported answers. `get_run`, `get_run_error`, and `get_run_event` also
+accept a sub-analyst run linked to the task. Analyst findings are not
+independently verified. `list_task_decisions` and `get_task_decision_text`
+expose approval and transition history; attribution is available only when
+recorded in its content. Gate decisions separately record their actor.
+
+The bundled direct-API skills expose the same reads.
 
 `create_task` creates a Ready draft without approving it. `update_task` and
 `update_task_metadata` require the current `version` and `stage_version`

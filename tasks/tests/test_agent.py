@@ -1062,7 +1062,7 @@ class AgentIntegrationTests(TransactionTestCase):
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertIn("FLAMETHROWER_DEFERRED_TASKS", server.prompt)
-        self.assertIn("do not implement", server.prompt)
+        self.assertIn("without implementing that separate work", server.prompt)
         generated = DeferredTask.objects.select_related("task").get()
         self.assertEqual(generated.task.title, "Follow-up")
         self.assertEqual(generated.source_run.task_id, task.pk)

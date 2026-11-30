@@ -1,0 +1,10 @@
+<section class="card">
+    <h2>External work</h2>
+    {% if not task.finished %}
+        <p><a href="{% url 'create_external_work' task.id %}">Record external work</a></p>
+    {% endif %}
+    {% for record in external_work_records %}
+        <p><a href="{% url 'external_work_detail' task.id record.id %}">Record #{{ record.id }}</a>
+            · {{ record.get_outcome_display }} · {{ record.submitted_by }}</p>
+    {% empty %}<p>No external-work records.</p>{% endfor %}
+</section>

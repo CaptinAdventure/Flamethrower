@@ -9,6 +9,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from ..agent import protected_read_directories
+from ..architect_checks import checks_for_display, proposal_checks
 from ..command_permissions import command_tokens, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
@@ -31,6 +32,7 @@ def run_activity(request, task_id, run_id):
     )
     task = run.task
     usage = getattr(run, "usage_snapshot", None)
+    checks = checks_for_display(proposal_checks(run)) if run.stage == Task.Stage.ARCHITECT else []
     return render(request, "tasks/run_activity.html", {
         "task": task,
         "run": run,
@@ -40,7 +42,10 @@ def run_activity(request, task_id, run_id):
         "events": format_activity(list(run.events.all())),
         "deferred_origin": getattr(task, "deferred_origin", None),
         "deferred_tasks": run.deferred_tasks.select_related("task__work_type"),
-        "should_poll": run.status in AgentRun.ACTIVE,
+        "architect_checks": checks,
+        "should_poll": run.status in AgentRun.ACTIVE or any(
+            item["status"] in AgentRun.ACTIVE for check in checks for item in check["investigations"]
+        ),
         "run_needs_attention": run.status in (*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED),
     })
 

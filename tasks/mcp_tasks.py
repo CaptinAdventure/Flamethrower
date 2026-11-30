@@ -3,7 +3,11 @@ from django.db.models import Q
 from django.http import JsonResponse, QueryDict
 
 from .forms import TaskForm, TaskLinkForm
-from .models import AgentRun, LinkType, Task, TaskLink, WorkType
+from .external_work import ExternalWorkConflict, propose_external_work
+from .architect_checks import investigation_answer
+from .deferred import create_deferred_task as create_deferred, validate_deferred_task
+from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink, WorkType
+from .search import search_tasks
 from .similarity import settings_instance, suggestions
 from .views import editing, planning, workflow
 from .views.planning import current_architect_proposal
@@ -86,6 +90,43 @@ def missing():
     return JsonResponse({"error": "Task not found."}, status=404)
 
 
+def search_task(request, data):
+    fields(data, {"query"}, ("limit", "offset"))
+    query = data["query"]
+    if not isinstance(query, str) or not query.strip() or len(query.strip()) > 200:
+        raise McpInputError("query must be 1-200 characters.")
+    limit, offset = page(data)
+    tasks = list(search_tasks(query.strip()).order_by("-updated_at", "-pk")[offset:offset + limit + 1])
+    return JsonResponse({
+        "results": [{
+            "id": task.pk, "title": task.title,
+            "request": task.request[:1000], "request_truncated": len(task.request) > 1000,
+            "plan": task.plan[:1000], "plan_truncated": len(task.plan) > 1000,
+            "status": task.status, "stage": task.stage, "severity": task.severity, "priority": task.priority,
+        } for task in tasks[:limit]],
+        "has_more": len(tasks) > limit, "offset": offset,
+    })
+
+
+def create_deferred_task(request, data):
+    fields(data, {"title", "request"}, ("source_task_id",))
+    try:
+        title, description = validate_deferred_task(data["title"], data["request"])
+    except ValueError as error:
+        raise McpInputError(str(error)) from error
+    source_id = data.get("source_task_id")
+    if source_id is not None:
+        source_id = integer(source_id, "source_task_id")
+    source = Task.objects.filter(pk=source_id).first() if source_id is not None else None
+    if source_id is not None and source is None:
+        return JsonResponse({"error": "Source task not found."}, status=404)
+    task = create_deferred(title, description, source_task=source)
+    return JsonResponse({
+        "id": task.pk, "title": task.title, "status": task.status, "stage": task.stage,
+        "source_task_id": source_id,
+    }, status=201)
+
+
 def list_tasks(request, data):
     fields(data, set(), ("limit", "offset", "status", "stage"))
     limit, offset = page(data)
@@ -118,6 +159,12 @@ def read_task(request, data):
     result["runs_has_more"] = len(runs) > 20
     result["gate_decisions"] = [gate_data(decision) for decision in decisions[:20]]
     result["gate_decisions_has_more"] = len(decisions) > 20
+    records = list(task.external_work_records.all()[:21])
+    result["external_work_records"] = [{
+        "id": item.pk, "outcome": item.outcome, "submitted_by": item.submitted_by,
+        "created_at": item.created_at.isoformat(),
+    } for item in records[:20]]
+    result["external_work_records_has_more"] = len(records) > 20
     links = list(TaskLink.objects.filter(Q(source=task) | Q(target=task)).select_related("link_type").order_by("pk")[:21])
     result["links"] = [link_data(link) for link in links[:20]]
     result["links_has_more"] = len(links) > 20
@@ -127,6 +174,8 @@ def read_task(request, data):
         result["architect_proposal"] = {
             "run_id": proposal["run"].pk, "report_hash": proposal["hash"],
             "plan": plan[:TEXT_PREVIEW], "plan_truncated": len(plan) > TEXT_PREVIEW,
+            "checks": [{"id": item["id"], "title": item["title"], "resolved": item["resolved"]}
+                       for item in proposal["checks"]],
         }
     return JsonResponse(result)
 
@@ -172,6 +221,142 @@ def list_gate_decisions(request, data):
     return JsonResponse({"results": [gate_data(item) for item in decisions[:limit]], "offset": offset, "has_more": len(decisions) > limit})
 
 
+def list_task_decisions(request, data):
+    fields(data, {"task_id"}, ("limit", "offset"))
+    task = get_task(data["task_id"])
+    if task is None:
+        return missing()
+    limit, offset = page(data)
+    decisions = list(task.approvals.order_by("-created_at", "-id")[offset:offset + limit + 1])
+    return JsonResponse({
+        "results": [{
+            "id": item.pk, "kind": item.kind, "content": item.content[:GATE_PREVIEW],
+            "content_truncated": len(item.content) > GATE_PREVIEW, "created_at": item.created_at.isoformat(),
+        } for item in decisions[:limit]],
+        "offset": offset, "has_more": len(decisions) > limit,
+    })
+
+
+def read_task_decision_text(request, data):
+    fields(data, {"task_id", "decision_id"}, ("limit", "offset"))
+    task_id = integer(data["task_id"], "task_id")
+    decision_id = integer(data["decision_id"], "decision_id")
+    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
+    offset = integer(data.get("offset", 0), "offset", 0)
+    task = Task.objects.filter(pk=task_id).first()
+    decision = task.approvals.filter(pk=decision_id).first() if task else None
+    if decision is None:
+        return JsonResponse({"error": "Task decision not found."}, status=404)
+    return JsonResponse({
+        "id": decision.pk, "content": decision.content[offset:offset + limit],
+        "offset": offset, "has_more": len(decision.content) > offset + limit,
+    })
+
+
+def architect_check_data(item):
+    return {
+        "id": item.pk, "run_id": item.run_id, "position": item.position, "title": item.title,
+        "resolved": item.resolved, "question": item.question[:GATE_PREVIEW],
+        "question_truncated": len(item.question) > GATE_PREVIEW,
+        "context": item.context[:GATE_PREVIEW], "context_truncated": len(item.context) > GATE_PREVIEW,
+    }
+
+
+def list_architect_checks(request, data):
+    fields(data, {"task_id"}, ("run_id", "limit", "offset"))
+    task = get_task(data["task_id"])
+    if task is None:
+        return missing()
+    checks = ArchitectCheck.objects.filter(run__task=task)
+    if "run_id" in data:
+        run_id = integer(data["run_id"], "run_id")
+        if not task.runs.filter(pk=run_id, stage=Task.Stage.ARCHITECT).exists():
+            return JsonResponse({"error": "Architect run not found."}, status=404)
+        checks = checks.filter(run_id=run_id)
+    limit, offset = page(data)
+    checks = list(checks.order_by("-run_id", "position", "id")[offset:offset + limit + 1])
+    return JsonResponse({
+        "results": [architect_check_data(item) for item in checks[:limit]],
+        "offset": offset, "has_more": len(checks) > limit,
+    })
+
+
+def architect_check(data):
+    task_id = integer(data["task_id"], "task_id")
+    check_id = integer(data["check_id"], "check_id")
+    return ArchitectCheck.objects.filter(pk=check_id, run__task_id=task_id).first()
+
+
+def read_architect_check(request, data):
+    fields(data, {"task_id", "check_id"})
+    check = architect_check(data)
+    if check is None:
+        return JsonResponse({"error": "Architect check not found."}, status=404)
+    return JsonResponse(architect_check_data(check))
+
+
+def list_architect_check_decisions(request, data):
+    fields(data, {"task_id", "check_id"}, ("limit", "offset"))
+    check = architect_check(data)
+    if check is None:
+        return JsonResponse({"error": "Architect check not found."}, status=404)
+    limit, offset = page(data)
+    decisions = list(check.decisions.order_by("id")[offset:offset + limit + 1])
+    return JsonResponse({
+        "results": [{
+            "id": item.pk, "action": item.action, "resolved": item.resolved, "recorded_by": "human",
+            "note": item.note[:GATE_PREVIEW], "note_truncated": len(item.note) > GATE_PREVIEW,
+            "created_at": item.created_at.isoformat(),
+        } for item in decisions[:limit]],
+        "offset": offset, "has_more": len(decisions) > limit,
+    })
+
+
+def list_architect_check_investigations(request, data):
+    fields(data, {"task_id", "check_id"}, ("limit", "offset"))
+    check = architect_check(data)
+    if check is None:
+        return JsonResponse({"error": "Architect check not found."}, status=404)
+    limit, offset = page(data)
+    investigations = list(check.investigations.select_related("run").order_by("id")[offset:offset + limit + 1])
+    return JsonResponse({
+        "results": [{
+            "id": item.pk, "run_id": item.run_id, "status": item.run.status,
+            "direction": item.direction[:GATE_PREVIEW], "direction_truncated": len(item.direction) > GATE_PREVIEW,
+            "created_at": item.created_at.isoformat(),
+        } for item in investigations[:limit]],
+        "offset": offset, "has_more": len(investigations) > limit,
+    })
+
+
+def read_architect_check_text(request, data):
+    fields(data, {"task_id", "check_id", "field"}, ("decision_id", "run_id", "limit", "offset"))
+    check = architect_check(data)
+    if check is None:
+        return JsonResponse({"error": "Architect check not found."}, status=404)
+    field = data["field"]
+    if field in ("question", "context") and not ({"decision_id", "run_id"} & data.keys()):
+        text = getattr(check, field)
+    elif field == "decision_note" and "decision_id" in data and "run_id" not in data:
+        decision = check.decisions.filter(pk=integer(data["decision_id"], "decision_id")).first()
+        if decision is None:
+            return JsonResponse({"error": "Check decision not found."}, status=404)
+        text = decision.note
+    elif field in ("investigation_direction", "investigation_answer") and "run_id" in data and "decision_id" not in data:
+        investigation = check.investigations.select_related("run").filter(run_id=integer(data["run_id"], "run_id")).first()
+        if investigation is None:
+            return JsonResponse({"error": "Investigation not found."}, status=404)
+        text = investigation.direction if field == "investigation_direction" else investigation_answer(investigation.run)
+    else:
+        raise McpInputError("Invalid field or associated decision_id/run_id.")
+    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
+    offset = integer(data.get("offset", 0), "offset", 0)
+    return JsonResponse({
+        "id": check.pk, "field": field, "content": text[offset:offset + limit],
+        "offset": offset, "has_more": len(text) > offset + limit,
+    })
+
+
 def read_gate_text(request, data):
     fields(data, {"task_id", "decision_id", "field"}, ("limit", "offset"))
     task_id = integer(data["task_id"], "task_id")
@@ -189,12 +374,19 @@ def read_gate_text(request, data):
                          "offset": offset, "has_more": len(text) > offset + limit})
 
 
+def task_run(task_id, run_id):
+    return AgentRun.objects.filter(
+        Q(task_id=task_id) | Q(architect_investigation__proposal_check__run__task_id=task_id),
+        pk=run_id,
+    ).first()
+
+
 def read_run(request, data):
     fields(data, {"task_id", "run_id"}, ("limit", "offset"))
     task_id = integer(data["task_id"], "task_id")
     run_id = integer(data["run_id"], "run_id")
     limit, offset = page(data)
-    run = AgentRun.objects.filter(task_id=task_id, pk=run_id).first()
+    run = task_run(task_id, run_id)
     if run is None:
         return JsonResponse({"error": "Run not found."}, status=404)
     events = list(run.events.order_by("id")[offset:offset + limit + 1])
@@ -216,7 +408,7 @@ def read_run_error(request, data):
     run_id = integer(data["run_id"], "run_id")
     limit = integer(data.get("limit", 10000), "limit", 1, 20000)
     offset = integer(data.get("offset", 0), "offset", 0)
-    run = AgentRun.objects.filter(task_id=task_id, pk=run_id).first()
+    run = task_run(task_id, run_id)
     if run is None:
         return JsonResponse({"error": "Run not found."}, status=404)
     return JsonResponse({"id": run.pk, "content": run.error[offset:offset + limit],
@@ -230,7 +422,7 @@ def read_run_event(request, data):
     event_id = integer(data["event_id"], "event_id")
     limit = integer(data.get("limit", 10000), "limit", 1, 20000)
     offset = integer(data.get("offset", 0), "offset", 0)
-    event = AgentRun.objects.filter(task_id=task_id, pk=run_id).first()
+    event = task_run(task_id, run_id)
     event = event.events.filter(pk=event_id).first() if event else None
     if event is None:
         return JsonResponse({"error": "Run event not found."}, status=404)
@@ -291,7 +483,12 @@ def call_view(request, task_id, view, values, *, actor=False):
         post[key] = str(value) if value is not None else ""
     request.POST = post
     request._mcp_action = True
-    response = view(request, task_id, **({"actor": "mcp"} if actor else {}))
+    method = request.method
+    request.method = "POST"
+    try:
+        response = view(request, task_id, **({"actor": "mcp"} if actor else {}))
+    finally:
+        request.method = method
     if response.status_code != 302:
         return response
     task = get_task(task_id)
@@ -446,11 +643,41 @@ def record_gate(request, data):
     return call_view(request, task.pk, workflow.record_gate, values, actor=True)
 
 
+def propose_external_history(request, data):
+    fields(data, {"task_id", "version", "stage_version", "events", "testing", "review"})
+    task = get_task(data["task_id"])
+    if task is None:
+        return missing()
+    version = integer(data["version"], "version", 0)
+    stage_version = integer(data["stage_version"], "stage_version", 0)
+    try:
+        record = propose_external_work(task.pk, version, stage_version, {
+            "events": data["events"], "testing": data["testing"], "review": data["review"],
+        }, submitted_by="mcp")
+    except ExternalWorkConflict as error:
+        return JsonResponse({"error": str(error)}, status=409)
+    except ValueError as error:
+        raise McpInputError(str(error)) from error
+    return JsonResponse({
+        "id": record.pk, "task_id": task.pk, "outcome": record.outcome,
+        "review_url": f"/tasks/{task.pk}/external-work/{record.pk}/",
+    }, status=201)
+
+
 OPERATIONS = {
+    "search_task": search_task,
+    "create_deferred_task": create_deferred_task,
     "list_tasks": list_tasks,
     "get_task": read_task,
     "get_task_text": read_task_text,
     "list_task_runs": list_task_runs,
+    "list_task_decisions": list_task_decisions,
+    "get_task_decision_text": read_task_decision_text,
+    "list_architect_checks": list_architect_checks,
+    "get_architect_check": read_architect_check,
+    "list_architect_check_decisions": list_architect_check_decisions,
+    "list_architect_check_investigations": list_architect_check_investigations,
+    "get_architect_check_text": read_architect_check_text,
     "list_gate_decisions": list_gate_decisions,
     "get_gate_text": read_gate_text,
     "get_run": read_run,
@@ -469,4 +696,5 @@ OPERATIONS = {
     "approve_plan": approve_plan,
     "accept_plan": accept_plan,
     "record_gate": record_gate,
+    "propose_external_work": propose_external_history,
 }

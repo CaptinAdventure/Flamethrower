@@ -10,6 +10,10 @@ _ARCHITECT_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_ARCHITECT_PLAN\r?\n(.*?)\r?\nEND_FLAMETHROWER_ARCHITECT_PLAN\s*\Z",
     re.DOTALL,
 )
+_ARCHITECT_JSON_BLOCK = re.compile(
+    r"(?:\A|\n)FLAMETHROWER_ARCHITECT_PLAN_JSON\r?\n(.*?)\r?\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON\s*\Z",
+    re.DOTALL,
+)
 _PROJECT_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_PROJECT_ANSWER\r?\n(.*?)\r?\nEND_FLAMETHROWER_PROJECT_ANSWER\s*\Z",
     re.DOTALL,
@@ -43,12 +47,62 @@ def developer_complete(text):
 
 
 def architect_plan(text):
+    proposal = structured_architect_plan(text)
+    if proposal:
+        return format_architect_plan(proposal)
     match = _ARCHITECT_BLOCK.search(text)
     if (
         not match or not unique_marker_lines(text, "FLAMETHROWER_ARCHITECT_PLAN", "END_FLAMETHROWER_ARCHITECT_PLAN")
     ):
         return ""
     return match.group(1).strip()
+
+
+def structured_architect_plan(text):
+    match = _ARCHITECT_JSON_BLOCK.search(text)
+    if not match or not unique_marker_lines(text, "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON"):
+        return None
+    try:
+        data = json.loads(match.group(1))
+    except (ValueError, RecursionError):
+        return None
+    sections = ("affected_components", "dependencies", "risks", "permissions", "verification", "alternatives")
+    if not isinstance(data, dict) or set(data) != {"summary", "design", "diagrams", "unverified", *sections}:
+        return None
+    def valid_text(value, limit=20000):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+    if not all(valid_text(data[key]) for key in ("summary", "design")):
+        return None
+    if any(not isinstance(data[key], list) or len(data[key]) > 20 or not all(valid_text(item) for item in data[key]) for key in sections):
+        return None
+    if not isinstance(data["diagrams"], list) or len(data["diagrams"]) != 2 or not all(valid_text(item) for item in data["diagrams"]):
+        return None
+    if not isinstance(data["unverified"], list) or len(data["unverified"]) > 20:
+        return None
+    for item in data["unverified"]:
+        if not isinstance(item, dict) or set(item) != {"title", "question", "context"}:
+            return None
+        if not valid_text(item["title"], 200) or not valid_text(item["question"]) or not valid_text(item["context"]):
+            return None
+    return data
+
+
+def format_architect_plan(data):
+    sections = (
+        ("Affected components", "affected_components"), ("Dependencies", "dependencies"),
+        ("Risks", "risks"), ("Permissions", "permissions"), ("Verification", "verification"),
+        ("Alternatives", "alternatives"),
+    )
+    parts = [f"## Summary\n\n{data['summary']}", f"## Design\n\n{data['design']}"]
+    for heading, key in sections:
+        contents = "\n".join(f"- {item}" for item in data[key]) or "None reported."
+        parts.append(f"## {heading}\n\n{contents}")
+    parts.append("## Diagrams\n\n" + "\n\n".join(f"```mermaid\n{diagram}\n```" for diagram in data["diagrams"]))
+    if data["unverified"]:
+        parts.append("## Unverified checks\n\n" + "\n".join(
+            f"- **{item['title']}**: {item['question']} — {item['context']}" for item in data["unverified"]
+        ))
+    return "\n\n".join(parts)
 
 
 def project_answer(text):

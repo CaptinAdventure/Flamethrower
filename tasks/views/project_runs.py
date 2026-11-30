@@ -68,6 +68,7 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
         "usage": usage, "usage_cost": format_cost_amount(usage.cost_amount) if usage else None,
         "events": format_activity(events),
         "answer": answer,
+        "investigation": getattr(run, "architect_investigation", None),
         "proposals": run.link_proposals.select_related("source", "target", "link_type"),
         "should_poll": run.status in AgentRun.ACTIVE,
         **run_attention_context(run, question_form, question_form_question_id),

@@ -19,7 +19,7 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from .deferred import complete_run
+from .deferred import complete_run, handle_deferred_block
 from .acp import mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .command_permissions import matching_command_prefixes
@@ -630,6 +630,11 @@ async def run_agent(run_id, prompt, endpoint_id, host, port, stage, *, recovery_
                 if task_response is not None:
                     prompt = task_response
                     continue
+            if stage != AgentRun.PROJECT:
+                task_response = await sync_to_async(handle_deferred_block, thread_sensitive=True)(run_id, text)
+                if task_response is not None:
+                    prompt = task_response
+                    continue
             question = question_text(text)
             complete = (
                 bool(architect_plan(text)) if stage == Task.Stage.ARCHITECT else
@@ -641,9 +646,12 @@ async def run_agent(run_id, prompt, endpoint_id, host, port, stage, *, recovery_
                 break
             message = question or (
                 "The agent did not provide a recognized completion or question. "
-                "Review the run activity and provide guidance before it continues."
+                "Its latest response is shown below when available. Review the run activity and provide guidance "
+                "or ask the agent to clarify its blocker before it continues."
             )
-            question_id = await sync_to_async(create_question, thread_sensitive=True)(run_id, message, TEXT_SCHEMA, "turn")
+            question_id = await sync_to_async(create_question, thread_sensitive=True)(
+                run_id, message, TEXT_SCHEMA, "turn" if question else "fallback",
+            )
             answer = await wait_for_answer(run_id, question_id)
             if answer is None:
                 raise RuntimeError("The question was cancelled; inspect the agent and project before continuing.")

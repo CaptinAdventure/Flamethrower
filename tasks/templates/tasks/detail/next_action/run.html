@@ -6,6 +6,18 @@
     <section class="permission-card">
         <h2>Agent needs your answer</h2>
         <p>{{ question.message|linebreaksbr }}</p>
+        {% if fallback_run_url %}
+            {% if fallback_response %}
+                <details open>
+                    <summary>Latest agent response</summary>
+                    <div class="content">{{ fallback_response|linebreaksbr }}</div>
+                </details>
+                {% if fallback_response_truncated %}<p>Response truncated; see the full run activity.</p>{% endif %}
+            {% else %}
+                <p>No text response was recorded for this turn.</p>
+            {% endif %}
+            <p><a href="{{ fallback_run_url }}">Review full run activity</a>. A missing completion signal does not mean the work is complete.</p>
+        {% endif %}
         <p>Answering does not approve changes to {% if task %}the task's request, plan, or {% endif %}tool permissions.</p>
         <form method="post" action="{% url 'answer_agent_question' question.id %}">
             {% csrf_token %}

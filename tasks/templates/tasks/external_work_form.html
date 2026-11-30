@@ -1,0 +1,26 @@
+{% extends "tasks/base.html" %}
+{% load static %}
+{% block title %}Record external work · {{ task.title }}{% endblock %}
+{% block content %}
+    <h1>Record external work</h1>
+    <p><a href="{% url 'task_detail' task.id %}">Back to {{ task.title }}</a></p>
+    <p>Enter events in the order they happened. Dates, actors, evidence and results are human-reported, not independently verified. This creates a proposal; it does not change the task until you confirm it.</p>
+    <p>Confirming finishes the task. It does not create agent runs or approve the current request or plan. Failed or unverified Testing or Review requires an explicit waiver.</p>
+    <form method="post">
+        {% csrf_token %}
+        {{ form.version }}{{ form.stage_version }}{{ form.non_field_errors }}
+        <h2>External timeline</h2>
+        {{ entries.management_form }}{{ entries.non_form_errors }}
+        <div id="external-entries">
+            {% for entry in entries %}{% include "tasks/components/external_work_entry.html" with entry=entry %}{% endfor %}
+        </div>
+        <template id="external-empty-entry">{% include "tasks/components/external_work_entry.html" with entry=entries.empty_form %}</template>
+        <button type="button" class="secondary" id="external-add-entry">Add another event</button>
+        <h2>Testing and Review</h2>
+        {% for field in form.visible_fields %}
+            <div class="field">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+        {% endfor %}
+        <button type="submit">Review proposal</button>
+    </form>
+    <script src="{% static 'tasks/external-work.js' %}" defer></script>
+{% endblock %}

@@ -10,13 +10,14 @@ from .activity import tool_call_summary
 from .planning import current_architect_proposal
 from ..acp import task_acp_state
 from ..agent import protected_read_directories
+from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
 from ..command_permissions import reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
 from ..questions import QuestionForm
-from ..recommendations import final_agent_report, recommendation_evidence
+from ..recommendations import final_agent_report, format_architect_plan, recommendation_evidence
 from ..similarity import settings_instance, suggestions, work_type_suggestion
 
 
@@ -74,12 +75,33 @@ def run_attention_context(current_run, question_form=None, question_form_questio
     directory_approval_enabled = False
     command_approval_commands = []
     mcp_approval_tool = None
+    fallback_response = None
+    fallback_response_truncated = False
+    fallback_run_url = ""
     if current_run and current_run.status in AgentRun.ACTIVE:
         question = current_run.questions.filter(outcome="pending").order_by("id").first()
         if question_form is not None and (not question or question.pk != question_form_question_id):
             question_form = None
         if question and not current_run.cancel_requested and question_form is None:
             question_form = QuestionForm(question.schema, prefix="answer")
+        if question and (
+            question.source == "fallback"
+            or question.message.startswith("The agent did not provide a recognized completion or question.")
+        ):
+            events = list(current_run.events.filter(created_at__lte=question.created_at))
+            boundary = next((
+                index for index in range(len(events) - 1, -1, -1)
+                if events[index].kind in ("human answer", "task protocol")
+            ), -1)
+            events = events[boundary + 1:]
+            last_message = next((index for index in range(len(events) - 1, -1, -1) if events[index].kind == "message"), None)
+            text = final_agent_report(events[:last_message + 1])["text"] if last_message is not None else ""
+            fallback_response_truncated = len(text) > 20000
+            fallback_response = text[:20000]
+            fallback_run_url = (
+                reverse("run_activity", args=[current_run.task_id, current_run.pk]) if current_run.task_id
+                else reverse("project_run_detail", args=[current_run.pk])
+            )
         permission = current_run.permissions.filter(resolved=False).order_by("-id").first()
         if permission and not current_run.cancel_requested:
             directory_approval_option = next((
@@ -101,6 +123,9 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         "permission": permission,
         "question": question if current_run and not current_run.cancel_requested else None,
         "question_form": question_form,
+        "fallback_response": fallback_response,
+        "fallback_response_truncated": fallback_response_truncated,
+        "fallback_run_url": fallback_run_url,
         "mcp_approval_tool": mcp_approval_tool,
         "mcp_kind_mismatch": reported_mcp_kind_mismatch(permission.tool_call) if mcp_approval_tool else None,
         "directory_approval_option": directory_approval_option,
@@ -141,9 +166,16 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     proposal = current_architect_proposal(task) if task.stage == Task.Stage.ARCHITECT else None
     if proposal:
         architect_proposal = proposal["plan"]
+        if proposal["structured"] and proposal["checks"] and len(proposal["checks"]) == len(proposal["structured"]["unverified"]):
+            architect_proposal = format_architect_plan({**proposal["structured"], "unverified": []})
         architect_form = RecommendationForm(initial={
             **stage_initial, "run_id": proposal["run"].pk, "report_hash": proposal["hash"],
         })
+    architect_checks = checks_for_display(proposal["checks"]) if proposal else []
+    investigations_active = any(
+        investigation["status"] in AgentRun.ACTIVE
+        for check in architect_checks for investigation in check["investigations"]
+    )
     if (
             current_run and current_run.status == AgentRun.Status.COMPLETED
             and current_run.stage == task.stage and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
@@ -245,18 +277,22 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "latest_decision": latest_decision,
         "developer_report": developer_report,
         "architect_proposal": architect_proposal,
+        "architect_proposal_source": proposal["plan"] if proposal else "",
+        "architect_checks": architect_checks,
+        "architect_unresolved": any(not check["resolved"] for check in architect_checks),
         "architect_form": architect_form,
         "architect_refinement_form": architect_refinement_form if architect_refinement_form is not None else (
             ArchitectRefinementForm(initial=architect_form.initial) if architect_form else None
         ),
         "approvals": task.approvals.all(),
+        "external_work_records": task.external_work_records.all()[:50],
         "gate_decisions": task.gate_decisions.all(),
         "run": current_run,
         "deferred_origin": getattr(task, "deferred_origin", None),
         "current_run": current_run,
         "current_run_active": current_run_active,
         "blocking_run": blocking_run,
-        "should_poll": current_run_active or bool(blocking_run and blocking_run.status in AgentRun.ACTIVE) or indexing_active,
+        "should_poll": current_run_active or bool(blocking_run and blocking_run.status in AgentRun.ACTIVE) or indexing_active or investigations_active,
         "indexing_active": indexing_active,
         "suggestions": suggestion_rows(task),
         "work_type_suggestion": work_type_suggestion(task),

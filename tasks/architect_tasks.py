@@ -98,6 +98,7 @@ def parse_task_block(text, *, project=False):
     if any(line in lines for line in (
         "FLAMETHROWER_QUESTION", "END_FLAMETHROWER_QUESTION",
         "FLAMETHROWER_ARCHITECT_PLAN", "END_FLAMETHROWER_ARCHITECT_PLAN",
+        "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
         "FLAMETHROWER_PROJECT_ANSWER", "END_FLAMETHROWER_PROJECT_ANSWER",
     )):
         return marker, None, "Do not combine a task block with a question or plan."

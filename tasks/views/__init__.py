@@ -3,9 +3,10 @@ from .acps import acp_check, acp_create, acp_delete, acp_edit, acp_list, agent_m
 from .board import lane_order_token, reorder_task, task_list
 from .detail import task_detail
 from .editing import quick_task, render_task_edit, set_task_metadata, task_create, task_edit, update_task_request, update_task_title
+from .external_work import create_external_work, decide_external_work_view, external_work_detail
 from .links import add_task_link, create_linked_task, remove_task_link, retry_indexing, retry_work_type_suggestion, review_suggestion, task_links
 from .media import work_type_image
-from .planning import abandon_architect_plan, refine_architect_plan
+from .planning import abandon_architect_plan, architect_check_detail, investigate_architect_check, refine_architect_plan, update_architect_check
 from .project_runs import decide_project_link, project_run_detail, project_runs
 from .runs import acknowledge_run, answer_agent_question, cancel_run, resolve_permission, run_activity
 from .workflow import (
