@@ -70,6 +70,8 @@ def checks_plan_context(checks):
 
 
 def investigation_prompt(task, proposal, check, direction):
+    from .conversations import conversation_instructions
+
     return (
         "Act as a sub-analyst investigating one unverified Architect claim. Inspect relevant project evidence, "
         "answer the specific question, cite concrete evidence, and distinguish verified facts from uncertainty. "
@@ -83,6 +85,7 @@ def investigation_prompt(task, proposal, check, direction):
         "When finished, end your response with exactly one block without a Markdown fence:\n"
         "FLAMETHROWER_PROJECT_ANSWER\n<findings, evidence, and remaining uncertainties>\n"
         "END_FLAMETHROWER_PROJECT_ANSWER"
+        + conversation_instructions(task.pk)
     )
 
 

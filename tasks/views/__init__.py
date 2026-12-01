@@ -2,6 +2,7 @@ from .activity import format_activity, tool_call_summary
 from .acps import acp_check, acp_create, acp_delete, acp_edit, acp_list, agent_mcp_configuration, remove_command_prefix, remove_mcp_rule, set_safe_operations, set_safe_read_paths
 from .board import lane_order_token, reorder_task, task_list
 from .detail import task_detail
+from .conversations import task_conversation
 from .editing import quick_task, render_task_edit, set_task_metadata, task_create, task_edit, update_task_request, update_task_title
 from .external_work import create_external_work, decide_external_work_view, external_work_detail
 from .links import add_task_link, create_linked_task, remove_task_link, retry_indexing, retry_work_type_suggestion, review_suggestion, task_links

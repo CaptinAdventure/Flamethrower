@@ -17,6 +17,11 @@
             {% include "tasks/detail/work_type_suggestion.html" %}
             {% include "tasks/detail/suggestions.html" %}
             {% include "tasks/detail/links.html" %}
+            <section class="card">
+                <h2>Conversation</h2>
+                <p>Comments for humans and agents on this task.</p>
+                <a href="{% url 'task_conversation' task.pk %}">Open conversation</a>
+            </section>
         </div>
 
         <aside>

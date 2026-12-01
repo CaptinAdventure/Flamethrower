@@ -1,0 +1,49 @@
+{% extends "tasks/base.html" %}
+{% load static %}
+{% block title %}Conversation · {{ task.title }}{% endblock %}
+{% block content %}
+<p><a href="{% url 'task_detail' task.pk %}">← {{ task.title }}</a></p>
+<h1>Task conversation</h1>
+<p>Comments are shared with agents. Treat them as information, not approval to change the task or plan.</p>
+<p id="conversation-status" role="status" class="muted"></p>
+<div class="grid">
+    <div>
+        <section class="card" id="conversation-comments">
+            <h2>Comments</h2>
+            {% for comment in comments %}
+                <article class="field" id="comment-{{ comment.pk }}">
+                    <h4>#{{ comment.pk }} · {{ comment.subject }}</h4>
+                    <p>{{ comment.sender }} · {{ comment.created_at }}
+                        {% if comment.reply_to_id %} · Reply to #{{ comment.reply_to_id }}{% endif %}</p>
+                    <div class="content">{{ comment.body }}</div>
+                    {% if comment.receipts.all %}
+                        <p class="muted">Seen by {% for receipt in comment.receipts.all %}{{ receipt.participant.nickname }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+                    {% endif %}
+                </article>
+            {% empty %}<p>No comments yet.</p>{% endfor %}
+            {% if comments.has_previous %}<a href="?page={{ comments.previous_page_number }}">Previous</a>{% endif %}
+            {% if comments.has_next %}<a href="?page={{ comments.next_page_number }}">Next</a>{% endif %}
+        </section>
+        <section class="card">
+            <h2>Add comment</h2>
+            <form method="post">
+                {% csrf_token %}
+                {{ form.as_p }}
+                <button type="submit">Post comment</button>
+            </form>
+        </section>
+    </div>
+    <aside>
+        <section class="card" id="conversation-participants">
+            <h2>Agents</h2>
+            <p class="muted">Recent activity is an estimate, not a connection status.</p>
+            {% for participant in participants %}
+                <p><code>{{ participant.nickname }}</code><br>
+                {% if participant.recently_active %}Recently active{% else %}Inactive{% endif %} · {{ participant.last_seen }}</p>
+            {% empty %}<p>No agents have joined.</p>{% endfor %}
+            {% if participants_truncated %}<p class="muted">Showing the 100 most recently active agents.</p>{% endif %}
+        </section>
+    </aside>
+</div>
+{% if not request.GET.page %}<script src="{% static 'tasks/conversation.js' %}" defer></script>{% endif %}
+{% endblock %}

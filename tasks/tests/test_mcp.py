@@ -32,6 +32,8 @@ EXPECTED_TOOLS = {
     "propose_external_work",
     "list_task_decisions", "get_task_decision_text", "list_architect_checks", "get_architect_check",
     "list_architect_check_decisions", "list_architect_check_investigations", "get_architect_check_text",
+    "join_task_conversation", "list_task_participants", "post_task_comment", "read_task_comments",
+    "wait_for_task_comments", "wait_for_task_reply",
 }
 
 
@@ -600,6 +602,34 @@ main()
                             self.assertFalse(ready.isError)
                             task = json.loads(ready.content[0].text)
                             self.assertEqual(task["status"], "ready")
+                            joined = await session.call_tool("join_task_conversation", {"task_id": task["id"]})
+                            self.assertFalse(joined.isError)
+                            nickname = json.loads(joined.content[0].text)["nickname"]
+                            posted = subprocess.run(
+                                [sys.executable, str(script), "--project", str(project), "POST", f"/api/tasks/{task['id']}/comments/"],
+                                input=json.dumps({"nickname": nickname, "subject": "Hello", "body": "Shared through curl"}),
+                                text=True, capture_output=True, timeout=20,
+                            )
+                            self.assertEqual(posted.returncode, 0, posted.stderr)
+                            read = await session.call_tool("read_task_comments", {"task_id": task["id"], "nickname": nickname})
+                            self.assertFalse(read.isError)
+                            self.assertEqual(json.loads(read.content[0].text)["results"][0]["body"], "Shared through curl")
+                            other = await session.call_tool("join_task_conversation", {"task_id": task["id"]})
+                            other_nickname = json.loads(other.content[0].text)["nickname"]
+                            waiting = asyncio.create_task(session.call_tool("wait_for_task_comments", {
+                                "task_id": task["id"], "nickname": nickname, "timeout": 5,
+                            }))
+                            await asyncio.sleep(.3)
+                            posted = await asyncio.to_thread(
+                                subprocess.run,
+                                [sys.executable, str(script), "--project", str(project), "POST", f"/api/tasks/{task['id']}/comments/"],
+                                input=json.dumps({"nickname": other_nickname, "subject": "Reply", "body": "Hello"}),
+                                text=True, capture_output=True, timeout=20,
+                            )
+                            self.assertEqual(posted.returncode, 0, posted.stderr)
+                            received = await asyncio.wait_for(waiting, timeout=10)
+                            self.assertFalse(received.isError)
+                            self.assertEqual(json.loads(received.content[0].text)["results"][0]["body"], "Hello")
                             for name in ("list_architect_checks", "list_task_decisions"):
                                 history = await session.call_tool(name, {"task_id": task["id"]})
                                 self.assertFalse(history.isError)

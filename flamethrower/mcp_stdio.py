@@ -3,7 +3,9 @@ import hashlib
 import hmac
 import http.client
 import json
+import math
 import secrets
+import time
 from pathlib import Path
 
 import psutil
@@ -96,6 +98,62 @@ def search_task(query: str, limit: int = 20, offset: int = 0) -> dict:
 def task_operation(operation, **values):
     method, endpoint, data = operation_request(operation, values)
     return call_api(endpoint, data, method=method)
+
+
+@server.tool()
+def join_task_conversation(task_id: int, nickname: str | None = None) -> dict:
+    """Join a task conversation or resume its issued nickname and saved read position."""
+    return task_operation("join_conversation", task_id=task_id, nickname=nickname)
+
+
+@server.tool()
+def list_task_participants(task_id: int, limit: int = 20, offset: int = 0) -> dict:
+    """List task conversation participants and their recent activity; presence is an estimate."""
+    return task_operation("list_participants", task_id=task_id, limit=limit, offset=offset)
+
+
+@server.tool()
+def post_task_comment(task_id: int, nickname: str, subject: str, body: str, reply_to: int | None = None) -> dict:
+    """Post a task comment or reply. Nicknames are public identifiers, not authentication."""
+    return task_operation("post_comment", task_id=task_id, nickname=nickname, subject=subject, body=body, reply_to=reply_to)
+
+
+@server.tool()
+def read_task_comments(task_id: int, nickname: str, only_for_me: bool = False) -> dict:
+    """Read the next page, recording receipts and advancing this nickname's task cursor."""
+    return task_operation("read_comments", task_id=task_id, nickname=nickname, only_for_me=only_for_me)
+
+
+@server.tool()
+def wait_for_task_comments(task_id: int, nickname: str, timeout: float = 30, only_for_me: bool = False) -> dict:
+    """Poll for new comments from others for up to 50 seconds; timeout returns an empty result."""
+    if not math.isfinite(timeout) or not 0 <= timeout <= 50:
+        raise ValueError("timeout must be between 0 and 50 seconds.")
+    deadline = time.monotonic() + timeout
+    while True:
+        result = read_task_comments(task_id, nickname, only_for_me)
+        if any(row["sender"] != nickname for row in result["results"]):
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**result, "results": []}
+        time.sleep(min(.5, remaining))
+
+
+@server.tool()
+def wait_for_task_reply(task_id: int, nickname: str, comment_id: int, timeout: float = 30) -> dict:
+    """Wait for the first direct reply without advancing the read cursor."""
+    if not math.isfinite(timeout) or not 0 <= timeout <= 50:
+        raise ValueError("timeout must be between 0 and 50 seconds.")
+    deadline = time.monotonic() + timeout
+    while True:
+        result = task_operation("read_comments", task_id=task_id, nickname=nickname, reply_to=comment_id)
+        if result["results"]:
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        time.sleep(min(.5, remaining))
 
 
 @server.tool()

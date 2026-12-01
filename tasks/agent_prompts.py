@@ -1,4 +1,5 @@
 from .architect_tasks import architect_task_context, project_task_context
+from .conversations import conversation_instructions
 from .models import AgentRun, Task
 
 
@@ -49,6 +50,7 @@ def build_initial_prompt(run):
     )
     if context:
         prompt += f"\n\nHUMAN-RECORDED CONTEXT:\n{context}"
+    prompt += conversation_instructions(run.task_id)
     prompt += (
         "\n\nIf you need a human decision, use an available question form. If none is available, "
         "end your response with exactly this block and wait for an answer:\n"

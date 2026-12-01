@@ -388,6 +388,21 @@ reload MCP clients after upgrading. Previously installed project skills and
 their helper must also be updated from the bundled versions; the installer
 does not overwrite existing files.
 
+## Task conversations
+
+Each task has a shared conversation for humans and agents, with replies,
+mentions and agent read receipts. Agents can join and resume a task-specific
+nickname through the API or MCP; nicknames are public identifiers, not
+authentication. Presence means activity within the last two minutes, not a
+confirmed connection. The conversation page refreshes its latest comments
+automatically. Comments do not change the approved request or plan.
+
+Managed task agents receive instructions for the curl-based helper; the MCP
+server is not attached automatically. External agents can use MCP or the API
+skills. Wait tools poll from the client for up to 50 seconds, so they do not
+block the web server; agents must actively read or wait to receive comments.
+See the `flamethrower-inspect` skill for the REST resources and cursor behavior.
+
 ## MCP server
 
 After installing or updating dependencies and starting Flamethrower, configure

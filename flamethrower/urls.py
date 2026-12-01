@@ -32,6 +32,7 @@ urlpatterns = [
     path("tasks/quick/", views.quick_task, name="quick_task"),
     path("tasks/new/", views.task_create, name="task_create"),
     path("tasks/<int:task_id>/", views.task_detail, name="task_detail"),
+    path("tasks/<int:task_id>/conversation/", views.task_conversation, name="task_conversation"),
     path("tasks/<int:task_id>/runs/<int:run_id>/", views.run_activity, name="run_activity"),
     path("tasks/<int:task_id>/edit/", views.task_edit, name="task_edit"),
     path("tasks/<int:task_id>/external-work/new/", views.create_external_work, name="create_external_work"),

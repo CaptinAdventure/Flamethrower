@@ -664,7 +664,15 @@ def propose_external_history(request, data):
     }, status=201)
 
 
+from . import conversations
+
+
 OPERATIONS = {
+    "list_comments": conversations.list_comments,
+    "post_comment": conversations.post_comment,
+    "read_comments": conversations.read,
+    "list_participants": conversations.list_participants,
+    "join_conversation": conversations.join,
     "search_task": search_task,
     "create_deferred_task": create_deferred_task,
     "list_tasks": list_tasks,
