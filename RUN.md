@@ -7,6 +7,7 @@ local Copilot process; no TCP ACP server or SSH tunnel is needed.
 ## 1. Prepare
 
 You need Python 3.11+, a Flamethrower source checkout, and a project checkout.
+Make sure `python` is on PATH on Windows, or `python3` on Linux or macOS.
 On each worker machine, install and sign in to Copilot CLI, and make sure
 `curl` is on PATH. Windows workers need a native executable such as
 `copilot.exe`, not a `.cmd` or `.bat` launcher.
@@ -16,88 +17,83 @@ dedicated virtual host for this project and accounts with access to its queues.
 Use TLS (`amqps://`); see [RabbitMQ workers](README.md#rabbitmq-workers)
 for broker permissions and certificate requirements.
 
-## 2. Install
+## 2. Start the UI and a local worker
 
-Run these commands from the **Flamethrower checkout**, not the project checkout.
-Repeat on each machine that will run the launcher or a worker.
+Run the script from the **Flamethrower checkout**. Pass your project path as
+the first argument:
 
 **Windows PowerShell**
 
 ```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
+.\Run-FlamethrowerUI.ps1 "C:\path\to\project"
 ```
 
 **Linux or macOS**
 
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
+```bash
+bash ./run-flamethrower-ui.sh "/path/to/project"
 ```
 
-For a worker-only installation without Django or model dependencies, use the
-lightweight setup in [RabbitMQ workers](README.md#rabbitmq-workers) instead.
+The script creates `.venv` if needed and installs Flamethrower if its import
+check fails. You do not need to activate the environment. If you omit the
+project argument, it uses your current working directory, not the script's
+directory.
 
-## 3. Start the launcher and a worker
-
-Open two terminals in the Flamethrower checkout, on the same machine or on
-different machines. In **each terminal**, activate that machine's virtual
-environment and set the broker URL:
-
-**Windows PowerShell**
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-$env:FLAMETHROWER_RABBITMQ_URL = Read-Host "RabbitMQ URL"
-```
-
-**Linux or macOS (POSIX shell)**
-
-```sh
-. .venv/bin/activate
-printf 'RabbitMQ URL: '
-read -r FLAMETHROWER_RABBITMQ_URL
-export FLAMETHROWER_RABBITMQ_URL
-```
-
+On the first run, enter the RabbitMQ connection string when prompted.
 The URL has the form
 `amqps://<user>:<password>@<broker>:5671/<project-vhost>`.
 URL-encode credential and virtual-host components when needed. Use the same
-virtual host in every terminal; accounts may differ. The URL contains secrets:
-these prompts display the URL as you type. Do not commit it or share terminal
-screenshots containing it.
+virtual host for the launcher and every worker; accounts may differ.
+Both scripts reuse `.amqpconnection` in the Flamethrower checkout. Delete
+that file to enter a different URL on the next run.
 
-In the first terminal, start the launcher using that machine's absolute
-project path:
-
-```text
-flamethrower "<ABSOLUTE_PROJECT_PATH>"
-```
+**Protect the connection string:** the prompt displays it as you type, and
+`.amqpconnection` stores it in plain text. The file is Git-ignored, but you
+must restrict access to it. Do not commit it or share screenshots containing it.
 
 Open the printed URL. The launcher applies database migrations automatically.
 The web interface has no login and listens on all interfaces; restrict its
 port with the host firewall.
 
-In the second terminal, start a worker using its local absolute project path:
+The script also starts a worker for the same project, with ID
+`worker-<lowercase-hostname>`, and prints its ID. Keep the terminal open.
+Stop the launcher with Ctrl+C; the script stops its worker when it exits.
 
-```text
-python -m flamethrower.rabbit_worker --worker-id worker-1 --project "<ABSOLUTE_PROJECT_PATH>"
+## 3. Add another worker (optional)
+
+On another machine or in another terminal, run the worker script from that
+machine's Flamethrower checkout:
+
+**Windows PowerShell**
+
+```powershell
+.\Run-Worker.ps1 "C:\path\to\project" worker-2
 ```
 
-Keep both terminals open. Stop either process with Ctrl+C.
+**Linux or macOS**
 
-## 4. Add another worker (optional)
+```bash
+bash ./run-worker.sh "/path/to/project" worker-2
+```
 
-Repeat the worker setup on another machine or in another terminal. Use a
-distinct worker ID, such as `worker-2`, and that worker's absolute project
-checkout path. Keep its terminal open. Each worker owns its local checkout.
+The worker script uses the same environment setup and saved connection string
+as the UI script. Its first argument defaults to the current working
+directory. Its optional second argument is the worker ID, which defaults to
+`worker-<lowercase-hostname>`. Use a distinct ID for each worker, including
+the worker started by the UI script.
+
+Keep the terminal open; stop the worker with Ctrl+C.
+Each worker owns its local checkout.
 Use project-relative paths in task instructions; workers do not synchronize
 files or perform Git handoffs for you.
 
-## 5. Connect and run a task
+For a worker-only installation without Django or model dependencies, use the
+lightweight setup in [RabbitMQ workers](README.md#rabbitmq-workers) instead.
+
+## 4. Connect and run a task
 
 In the web interface, open **ACPs** and add an endpoint for each worker.
-Set its worker ID to the value passed to `--worker-id`, session limit to **1**,
+Set its worker ID to the ID printed by the script, session limit to **1**,
 and enable it. Select **Check connection**; this starts a temporary Copilot
 process, so Copilot must already be signed in.
 
