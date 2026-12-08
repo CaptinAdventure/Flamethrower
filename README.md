@@ -14,20 +14,21 @@ python3 -m venv .venv
 .venv/bin/flamethrower /path/to/project
 ```
 
-For Copilot, start a trusted server separately with `copilot --acp --port 64674`
-and launch with `.venv/bin/flamethrower --acp-port 64674 /path/to/project`.
-The launcher creates an initial `127.0.0.1:64674` ACP endpoint from this
-option when initializing or upgrading the project database. Manage endpoints
-at **ACPs** in the application: add, edit, enable/disable, prioritize, or
-delete them at runtime. Hosts must be loopback IP addresses or `localhost`;
-ports must be 1–65535. Endpoint CRUD is available to any local web user because
-the application has no end-user login.
+ACP connections use RabbitMQ workers exclusively, including on the launcher
+machine. Configure the broker and start a worker as described under
+**RabbitMQ workers**, then add its worker ID under **ACPs**. Manage endpoints
+there at runtime: add, edit, enable/disable, prioritize, or delete them.
+Direct TCP ACP connections and the `--acp-port` launcher option are no longer
+supported. On upgrade, direct endpoints are disabled and their original
+addresses are preserved on historical runs. Configure a real worker ID,
+enable the endpoint, then check its connection before using it again.
+Endpoint CRUD is available to any web user who can reach the application
+because it has no end-user login.
 Tasks default to **Automatic — highest-priority available ACP**; the lowest numeric
 priority is preferred, with endpoint ID as a deterministic tie-breaker. Edit a
-task to select a specific enabled ACP instead. Each endpoint allows five
-concurrent sessions by default; change its session limit to match the server's
-capabilities. Active and unacknowledged interrupted runs count toward the limit.
-Reducing the limit does not stop existing runs. Automatic endpoint selection
+task to select a specific enabled ACP instead. Each worker endpoint allows one
+session. Active and unacknowledged interrupted runs count toward the limit.
+Automatic endpoint selection
 chooses again for every new run. Concurrent agents can modify the same project files.
 ACP status is derived from run history and the last
 successful/failed ACP initialization; use **Check connection** on the endpoint
@@ -46,44 +47,12 @@ If the application stops while waiting, the original question is cancelled and
 the interrupted run requires review. ACP form elicitation is an unstable
 protocol feature and depends on the agent supporting it.
 
-On **ACPs**, automatic read/search approvals are off by default. Enable them
-to allow reported locations inside the project, and optionally add trusted
-absolute file or directory paths. Directories include descendants; files match
-exactly. Symlinks are resolved when saving and checking paths, so a virtualenv
-Python executable may require allowing its external target. Every reported
-location must be allowed, and the ACP must offer an “allow once” option.
-Relative locations are resolved against the ACP project directory; relative
-paths containing `..` still require manual approval.
-When an ACP combines locations into one comma-separated path, Flamethrower
-recognizes them only if each path exists and the split is unambiguous. A
-read/search prompt originating from a shell command, or without a known
-read/search origin, is not automatically approved as a safe read. Allowing
-such a prompt once permits the entire underlying command.
-Writes require manual approval. From an eligible
-permission request, you can allow it once and save a reported directory for
-future read/search approvals; this does not enable the policy. Saving the
-allowlist on the ACP page does not resolve already pending requests. This is an
-approval convenience, not a sandbox; agent-supplied metadata may be incomplete,
-and reads can expose secrets.
-
-An eligible execute permission can also be allowed once while saving a
-user-selected command prefix. The rule takes effect immediately across tasks
-and ACP endpoints, independently of read/search settings; remove it on
-**ACPs**. Matching requires complete arguments. For commands joined by `&&`
-or `||`, every command must match a saved prefix; other shell syntax, quotes,
-and expansions require manual approval. Any remaining arguments are allowed: even test
-commands can execute project code or modify files. The reported command is
-unverified agent metadata, not a sandbox.
-
-For an MCP permission whose reported server and tool can be identified, you
-can allow it once and save either that tool or all tools on that server.
-Rules apply immediately across tasks and ACP endpoints, for any arguments,
-and can be removed on **ACPs**. A server-wide rule can allow commands, writes,
-and other powerful actions. Server and tool names are agent-reported, not
-verified identities; these rules are not a sandbox.
-If an MCP call's reported kind changes, it requires a separate rule for the
-recorded kinds; existing MCP, read/search and command-prefix rules do not
-automatically approve that recognized mismatched MCP request.
+Worker permission requests require manual approval. Saved repository paths,
+command-prefix rules, and MCP-tool rules remain visible under **ACPs**, but
+Flamethrower does not apply them to worker runs: the launcher cannot validate
+another machine's filesystem paths. Copilot's own saved permissions remain in
+effect and may allow tools without a prompt. Neither permission handling nor
+the worker is a sandbox.
 
 The board shows **Draft → Architect → Developer → Testing → Review → Finished**.
 Attention labels identify tasks awaiting human input without moving them out
@@ -262,14 +231,10 @@ explicit selections wait for that ACP. Disabled ACPs and ACPs with a recorded
 connection error are skipped until enabled or successfully checked. Pending runs survive launcher restarts.
 New ACP sessions are named `[<task id>:<phase>] <Task title>` when the agent
 advertises title support; run activity records the stored title or failure.
-On restart, dispatched runs are marked interrupted. The launcher checks
-eligible sessions in the background and reattaches only if the agent advertises
-status and resume support and reports the session as saved. The agent receives
-no prompt until a human inspects the run and provides direction. An open,
-unknown, unsupported, or failed session remains interrupted. Sessions without
-a recorded original address, with a changed endpoint or task, or with an
-unresolved permission are not automatically reattached. Interrupted turns
-remain unverified. These ACP extensions depend on agent support and may change.
+On restart, dispatched runs are marked interrupted and pending questions are
+cancelled. Sessions are not reattached or replayed. Inspect the worker and
+checkout, then acknowledge the interruption before starting another run.
+Interrupted turns remain unverified.
 The queue is not processed by `manage.py runserver`.
 
 Use **Ask about the project** on the task board for a standalone ACP inquiry.
@@ -277,7 +242,7 @@ Its prompt includes non-completed, non-abandoned tasks; the agent can query task
 details and links without MCP and can ask human questions using the usual run
 controls. Proposed links are recorded for individual human approval or rejection;
 they are not created by the task-block protocol until approved. Project inquiries
-share ACP capacity, permission handling, history, and interrupted-run recovery
+share ACP capacity, permission handling, history, and interruption handling
 with task runs, but do not advance a task workflow. The agent is instructed not
 to modify files or directly change tasks; this is not enforced isolation, and
 configured ACP/MCP permissions may allow modifications.
@@ -331,9 +296,10 @@ complete the approved scope.
 
 Omit the project argument to use the current directory. The command creates
 `.flamethrower/` in that project, runs database migrations, binds a free
-loopback port, and opens the browser. Use `--no-browser` to print the URL
+web port on all interfaces, and opens the browser. Protect the port with the
+host firewall. Use `--no-browser` to print the URL
 without opening it. While running, `.flamethrower/server.json` contains the
-launcher PID, the Flamethrower web port (not the ACP port), and a local API
+launcher PID, the Flamethrower web port, and a local API
 credential. Treat this file as sensitive; the launcher creates it with
 owner-only permissions. The launcher
 removes its record on normal shutdown, Ctrl+C, and SIGTERM on a best-effort
@@ -341,6 +307,117 @@ basis. A forced termination or crash can leave a stale file; its presence does
 not prove the process is running or the port is listening. A subsequent launch
 under the project lock replaces a valid stale record. An invalid or symlinked
 runtime file is left untouched and prevents startup. Stop with Ctrl+C.
+
+## RabbitMQ workers
+
+RabbitMQ endpoints let the launcher use Copilot on another Windows or macOS
+machine without exposing an ACP listener or the HTTP API on that machine.
+Workers are the only supported ACP connection type. Workers are trusted and
+can execute commands and modify their own checkout; this is not isolation.
+
+Install this updated package in a Python 3.11+ environment on the launcher.
+On each worker, either install the package or keep a checkout of this updated
+Flamethrower source and install only `aio-pika>=9.5,<10` in its Python environment.
+The standalone script and API helper do not require Django or the local model
+dependencies. Copilot CLI must be installed and signed in on each worker.
+The default worker command starts a separate
+`copilot --acp` stdio process for each connection. Activate the Python
+environment before starting the worker so the agent can run
+`python -m flamethrower.api_client`. The API helper also requires curl.
+
+Configure `FLAMETHROWER_RABBITMQ_URL` in the launcher and worker environments.
+Use an `amqps://` URL with broker credentials and a dedicated virtual host
+for this project. RabbitMQ's default `guest` account is not intended for
+remote connections. Use separate broker accounts and restrict permissions
+to the project's queues; do not put credentials in the repository or
+command arguments. Standard AMQP TLS URL options, including CA settings,
+are handled by aio-pika. Do not disable certificate validation.
+
+Start a worker from its activated environment:
+
+```text
+python -m flamethrower.rabbit_worker --worker-id windows-demo --project "<absolute local checkout>"
+```
+
+For a lightweight worker without installing the application package, run
+`python "<Flamethrower source>/flamethrower/rabbit_worker.py"` with the same
+arguments instead. The source checkout must contain the helper modules too.
+The worker supplies their import path to its child process automatically.
+
+On the Mac, use its Python command, a different worker ID such as `mac-demo`,
+and that machine's absolute checkout path. To override how Copilot starts,
+append `--command` followed by the executable and its arguments. The command
+must speak ACP over stdin/stdout; use stderr for diagnostics. Keep the
+worker terminal open throughout the demo. On Windows, use a native executable
+such as `copilot.exe`; `.cmd` and `.bat` launchers are rejected rather than
+silently invoking a shell.
+
+On the launcher machine, set the same broker virtual host in its environment
+and start Flamethrower normally. In **ACPs**, add one endpoint per worker:
+
+- Worker ID: the exact `--worker-id` value.
+- Session limit: **1** (required for this first version).
+
+Use **Check connection** after the worker starts. It starts and closes a
+temporary ACP process, so Copilot must be ready even for this check.
+Choose a worker explicitly under the task's ACP selection. Existing automatic
+priority/capacity selection also considers configured worker endpoints; there
+is no capability-tag router or dispatcher model.
+
+The worker replaces ACP session `cwd` with its configured checkout root.
+It does not rewrite arbitrary paths in requests, plans, prompts, tool calls,
+or results. Use project-relative paths in approved work. Each worker ID is
+bound to one project directory, and duplicate active workers with the same
+ID are rejected by RabbitMQ. Use a separate broker virtual host for every
+Flamethrower project to avoid routing one project's work to another's checkout.
+Do not edit an endpoint's worker ID while runs are active.
+
+### Task comments across machines
+
+Each child agent receives a private loopback gateway configuration through
+`FLAMETHROWER_API_CONNECTION`. The installed API helper automatically uses
+it, verifies the local checkout identity, and relays conversation operations
+through RabbitMQ. No launcher API credential or runtime record is copied.
+The host permits only participants, comment reads/posts, and replies on the
+current run's task. Other task APIs, approvals, and permission changes are
+not exposed through this gateway. It is unavailable after the run disconnects.
+Nicknames remain public identifiers, not authentication.
+
+For example, join the current task's conversation:
+
+```text
+python -m flamethrower.api_client --project . POST /api/tasks/1/participants/
+```
+
+Supply `{}` on stdin. Agent prompts describe the read and post endpoints.
+Conversation use is optional unless the approved task asks for it; comments
+do not amend the approved request or plan.
+
+### Interruptions and demo handoffs
+
+Commands and events are transient, use publisher confirmations, and are not
+replayed after reconnect. Channel IDs reject duplicate starts and ACP frames
+use sequence numbers. Broker loss, worker exit, or a missed heartbeat
+interrupts the run; there is no automatic failover or RabbitMQ session resume.
+After losing contact with the host, a worker terminates its ACP child after
+the heartbeat timeout. Already launched tools or external effects may remain:
+inspect both checkouts and processes before acknowledging or retrying.
+Restart the worker after a broker disconnection.
+
+Repository automatic tool-approval rules are not applied to RabbitMQ runs.
+Resolve permissions manually; the launcher cannot validate another machine's
+filesystem paths. Copilot's own saved permissions remain in effect.
+
+The existing one-active-run-per-task restriction remains. For a sequential
+two-machine demo, finish the first run, inspect its comments and files, transfer
+changes through an explicitly authorized Git push/pull or patch, then select
+the other endpoint for the next eligible run. Git does not synchronize
+uncommitted working files. Workers do not commit, push, pull, or merge for you.
+
+These connections require no new inbound HTTP access, and the HTTP API keeps
+its loopback restriction. However, the current launcher web server binds all
+interfaces and has no end-user login; protect its port with the host firewall.
+Broker TLS protects transport, not agent behavior or other local programs.
 
 ## Project API skills
 

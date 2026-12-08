@@ -9,7 +9,7 @@ from ..views import lane_order_token
 
 class TaskMetadataTests(TestCase):
     def setUp(self):
-        AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(title="Task", request="Request")
 
     def metadata(self, **fields):
@@ -83,7 +83,6 @@ class TaskMetadataTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual((self.task.status, self.task.severity, self.task.work_type_id), (Task.Status.READY, severity, work_type_id))
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_blocked_task_cannot_start_or_automatically_advance(self, worker):
         Task.objects.filter(pk=self.task.pk).update(

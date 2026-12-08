@@ -16,6 +16,7 @@ from ..deferred import complete_run, parse_deferred_tasks
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
 from ..questions import QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
+from .fake_worker import open_test_worker
 
 
 class MarkerParsingTests(SimpleTestCase):
@@ -199,7 +200,7 @@ class QuestionTests(TestCase):
         self.assertEqual(self.run.status, AgentRun.Status.WAITING_ANSWER)
 
     def test_pending_question_blocks_completion_and_reserves_endpoint(self):
-        endpoint = AcpEndpoint.objects.create(name="Endpoint", port=12345, session_limit=1)
+        endpoint = AcpEndpoint.objects.create(name="Endpoint", worker_id="test-12345", session_limit=1)
         self.run.acp_endpoint = endpoint
         self.run.save(update_fields=["acp_endpoint"])
         create_question(self.run.pk, "Question?", TEXT_SCHEMA, "turn")
@@ -334,6 +335,11 @@ class QuestionACPServer:
 
 
 class QuestionIntegrationTests(TransactionTestCase):
+    def setUp(self):
+        patcher = patch("tasks.agent.open_worker", new=open_test_worker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch("tasks.automation.continue_automatic_run")
     def test_form_and_turn_questions_resume_the_same_session(self, continuation):
         from ..acp import create_run
@@ -364,7 +370,7 @@ class QuestionIntegrationTests(TransactionTestCase):
                     LinkType.objects.get_or_create(
                         name="Blocks", defaults={"outward_description": "blocks", "inward_description": "is blocked by"},
                     )
-                endpoint = AcpEndpoint.objects.create(name=mode, port=server.port)
+                endpoint = AcpEndpoint.objects.create(name=mode, worker_id=f"test-{server.port}")
                 task = Task.objects.create(
                     title=mode, request="r", plan="p", state="plan_approved", stage="developer",
                     acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=endpoint,

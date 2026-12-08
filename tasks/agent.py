@@ -19,23 +19,18 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
+from flamethrower.rabbit_transport import connect_worker, open_worker
+
 from .deferred import complete_run, handle_deferred_block
 from .acp import mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .command_permissions import matching_command_prefixes
 from .mcp_permissions import matching_mcp_rule, reported_mcp_kind_mismatch, reported_mcp_tool
-from .models import ACPUsageSnapshot, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
+from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
 from .recommendations import architect_plan, developer_complete, final_agent_report, project_answer, question_text
 
 logger = logging.getLogger(__name__)
-
-RECOVERY_PAUSE_REASONS = (
-    "", QUESTION_PAUSE,
-    "The Architect run did not complete normally. Inspect it before continuing.",
-    "The agent run did not complete normally. Inspect it before continuing.",
-    "The latest agent run was interrupted. Inspect and acknowledge it before continuing.",
-)
 
 
 @sync_to_async(thread_sensitive=True)
@@ -264,6 +259,8 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
         # setting and cancellation cannot race this decision.
         if not active_run.update(cancel_requested=F("cancel_requested")):
             return None
+        if active_run.filter(acp_endpoint__isnull=False).exists():
+            return None
         repository_settings = RepositorySettings.objects.get(pk=1)
         mcp_mismatch = reported_mcp_tool(tool_call) and reported_mcp_kind_mismatch(tool_call)
         prefixes = None if mcp_mismatch else matching_command_prefixes(tool_call, repository_settings.allowed_command_prefixes)
@@ -337,13 +334,11 @@ def cancel_questions(run_id):
             )
 
 
-async def wait_for_answer(run_id, question_id, *, reader=None):
+async def wait_for_answer(run_id, question_id):
     while True:
         if await is_cancelled(run_id):
             await cancel_questions(run_id)
             return None
-        if reader is not None and reader.at_eof():
-            raise RuntimeError("The ACP connection closed while waiting for recovery direction.")
         outcome, answer = await question_result(question_id)
         if outcome == AgentQuestion.Outcome.ANSWERED:
             return answer
@@ -489,56 +484,7 @@ def session_title(run_id):
     return f"[{run.task_id}:{run.stage}] {run.task.title}"
 
 
-def validate_recovery(run_id, status):
-    run = AgentRun.objects.select_related("task", "acp_endpoint").get(pk=run_id)
-    task = run.task
-    if (
-        run.status != status or run.cancel_requested
-        or not run.acp_endpoint or not run.acp_endpoint.enabled
-        or (run.acp_host, run.acp_port) != (run.acp_endpoint.host, run.acp_endpoint.port)
-        or run.permissions.filter(resolved=False).exists()
-        or (task is None and run.stage != AgentRun.PROJECT)
-        or (task is not None and (
-            task.finished or task.status != Task.Status.READY or task.stage != run.stage
-            or task.version != run.task_version or task.work_cycle != run.work_cycle
-            or task.automatic_pause_reason not in RECOVERY_PAUSE_REASONS
-            or task.runs.order_by("-id").values_list("pk", flat=True).first() != run.pk
-            or task.state != (Task.State.SCOPE_APPROVED if run.stage == Task.Stage.ARCHITECT else Task.State.PLAN_APPROVED)
-        ))
-    ):
-        raise RuntimeError("The run, task, or ACP endpoint changed during recovery; inspect before continuing.")
-    return run
-
-
-@sync_to_async(thread_sensitive=True)
-def prepare_recovered_question(run_id):
-    with transaction.atomic():
-        AgentRun.objects.select_for_update().get(pk=run_id)
-        run = validate_recovery(run_id, AgentRun.Status.STARTING)
-        previous_error = run.error
-        run.status = AgentRun.Status.RUNNING
-        run.error = ""
-        run.finished_at = None
-        run.save(update_fields=["status", "error", "finished_at"])
-        RunEvent.objects.create(
-            run=run, kind="status",
-            content=(
-                "Saved ACP session reattached. The interrupted turn's outcome is unverified; waiting for human direction."
-                + (f"\nPrevious interruption: {previous_error}" if previous_error else "")
-            ),
-        )
-        Task.objects.filter(pk=run.task_id, automatic_pause_reason__in=RECOVERY_PAUSE_REASONS).update(
-            automatic_pause_reason="", updated_at=timezone.now(),
-        )
-        return create_question(
-            run_id,
-            "The saved ACP session was reattached, but the interrupted turn's outcome is unverified. "
-            "Inspect the run and project, then provide instructions for the agent.",
-            TEXT_SCHEMA, "recovery",
-        )
-
-
-async def run_agent(run_id, prompt, endpoint_id, host, port, stage, *, recovery_session_id=None):
+async def run_agent(run_id, prompt, endpoint_id, stage):
     connection = None
     writer = None
     monitor = None
@@ -546,14 +492,23 @@ async def run_agent(run_id, prompt, endpoint_id, host, port, stage, *, recovery_
     connection_attempted = False
     try:
         await stop_if_cancelled(run_id)
-        if prompt is None and recovery_session_id is None:
+        if prompt is None:
             raise RuntimeError("The initial prompt was not recorded; this run cannot be dispatched.")
         connection_attempted = True
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(host, port), timeout=10,
-        )
+        endpoint = await sync_to_async(AcpEndpoint.objects.get, thread_sensitive=True)(pk=endpoint_id)
+        task_id = await sync_to_async(
+            lambda: AgentRun.objects.values_list("task_id", flat=True).get(pk=run_id),
+            thread_sensitive=True,
+        )()
+
+        async def handle_api(message):
+            from .rabbit_gateway import conversation_request
+
+            return await sync_to_async(conversation_request, thread_sensitive=True)(run_id, message)
+
+        reader, writer = await open_worker(endpoint.worker_id, task_id=task_id, api_handler=handle_api)
         client = RunClient(run_id)
-        connection = acp.connect_to_agent(client, writer, reader, use_unstable_protocol=True)
+        connection = connect_worker(client, reader, writer, use_unstable_protocol=True)
         initialized = await asyncio.wait_for(connection.initialize(
             protocol_version=acp.PROTOCOL_VERSION,
             client_capabilities=ClientCapabilities(elicitation=ElicitationCapabilities(form=ElicitationFormCapabilities())),
@@ -566,42 +521,18 @@ async def run_agent(run_id, prompt, endpoint_id, host, port, stage, *, recovery_
         capabilities = (
             initialized.agent_capabilities.session_capabilities if initialized.agent_capabilities else None
         )
-        if recovery_session_id is not None:
-            if not capabilities or capabilities.status is None or capabilities.resume is None:
-                raise RuntimeError("ACP does not advertise session status and resume; inspect the interrupted run.")
-            status = await asyncio.wait_for(connection.session_status(recovery_session_id), timeout=30)
-            if status.status != "saved":
-                raise RuntimeError(f"ACP session status is {status.status!r}, not 'saved'; inspect the interrupted run.")
-            await sync_to_async(validate_recovery, thread_sensitive=True)(run_id, AgentRun.Status.STARTING)
-            await asyncio.wait_for(connection.resume_session(
-                session_id=recovery_session_id, cwd=str(settings.PROJECT_PATH), mcp_servers=[],
-            ), timeout=60)
-            session_id = recovery_session_id
-            question_id = await prepare_recovered_question(run_id)
-            answer = await wait_for_answer(run_id, question_id, reader=reader)
-            if answer is None:
-                raise RuntimeError("Recovery direction was cancelled; inspect the agent and project before continuing.")
-            await sync_to_async(validate_recovery, thread_sensitive=True)(run_id, AgentRun.Status.RUNNING)
-            prompt = (
-                "The session was reattached after Flamethrower restarted. The interrupted turn's outcome is unverified. "
-                "The human inspected the run and provided this direction:\n"
-                f"{answer['answer']}\n\nContinue only within the original "
-                f"{'project question' if stage == AgentRun.PROJECT else 'approved request and plan'}. "
-                "Use the required question or completion format from the original instructions."
-            )
+        session = await asyncio.wait_for(connection.new_session(cwd=str(settings.PROJECT_PATH), mcp_servers=[]), timeout=60)
+        session_id = session.session_id
+        await update_run(run_id, session_id=session_id)
+        if capabilities and capabilities.title is not None:
+            title = await session_title(run_id)
+            try:
+                result = await asyncio.wait_for(connection.set_session_title(session_id, title), timeout=30)
+                await save_event(run_id, "status", f"ACP session title: {result.title}")
+            except (RequestError, asyncio.TimeoutError) as error:
+                await save_event(run_id, "status", f"ACP session title could not be set: {error}")
         else:
-            session = await asyncio.wait_for(connection.new_session(cwd=str(settings.PROJECT_PATH), mcp_servers=[]), timeout=60)
-            session_id = session.session_id
-            await update_run(run_id, session_id=session_id)
-            if capabilities and capabilities.title is not None:
-                title = await session_title(run_id)
-                try:
-                    result = await asyncio.wait_for(connection.set_session_title(session_id, title), timeout=30)
-                    await save_event(run_id, "status", f"ACP session title: {result.title}")
-                except (RequestError, asyncio.TimeoutError) as error:
-                    await save_event(run_id, "status", f"ACP session title could not be set: {error}")
-            else:
-                await save_event(run_id, "status", "ACP does not advertise session title support; title not set.")
+            await save_event(run_id, "status", "ACP does not advertise session title support; title not set.")
         await stop_if_cancelled(run_id)
         monitor = asyncio.create_task(watch_cancel(connection, session_id, run_id))
         while True:

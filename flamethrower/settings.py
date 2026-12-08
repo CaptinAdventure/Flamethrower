@@ -3,7 +3,6 @@ import secrets
 from pathlib import Path
 
 PROJECT_PATH = Path(os.environ.get("FLAMETHROWER_PROJECT", Path.cwd())).resolve()
-ACP_PORT = os.environ.get("FLAMETHROWER_ACP_PORT", "")
 LOCAL_API_TOKEN = ""
 SECRET_KEY = os.environ.get("FLAMETHROWER_SECRET_KEY") or secrets.token_urlsafe(48)
 DEBUG = False

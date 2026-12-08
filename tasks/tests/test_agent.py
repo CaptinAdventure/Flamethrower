@@ -11,13 +11,13 @@ from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, DeferredTask, LinkType, PermissionRequest, RepositorySettings, RunEvent, Task
+from .fake_worker import open_test_worker
 
 
-@override_settings(ACP_PORT="12345")
 class AgentViewTests(TransactionTestCase):
     def setUp(self):
         RepositorySettings.objects.get_or_create(pk=1)
-        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Change", request="A request", plan="A plan", state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER, version=2,
         )
@@ -912,10 +912,13 @@ class FakeACPServer:
 class AgentIntegrationTests(TransactionTestCase):
     def setUp(self):
         RepositorySettings.objects.get_or_create(pk=1)
-        self.endpoint = AcpEndpoint.objects.create(name="Integration ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="Integration ACP", worker_id="test-12345")
+        patcher = patch("tasks.agent.open_worker", new=open_test_worker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def set_endpoint_port(self, port):
-        AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(port=port)
+        AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(worker_id=f"test-{port}")
 
     def start_automatic_run(self, task):
         from ..automation import continue_automatic_task
@@ -966,76 +969,22 @@ class AgentIntegrationTests(TransactionTestCase):
             title="List", request="A request", plan="A plan",
             state="plan_approved", stage="testing", version=2,
         )
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
-            permission = PermissionRequest.objects.get(run__task=task)
-            self.assertFalse(permission.resolved)
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
-                "option": "yes", "mcp_scope": "server",
-            }).status_code, 302)
-            self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
+        permission = PermissionRequest.objects.get(run__task=task)
+        self.assertFalse(permission.resolved)
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
+            "option": "yes", "mcp_scope": "server",
+        }).status_code, 302)
+        self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
         self.assertIn({
             "server": "CLion", "tool": None, "kindMismatch": {"origin": "search", "permission": "other"},
         }, RepositorySettings.objects.get(pk=1).allowed_mcp_tools)
-
-    def test_saved_mcp_rule_auto_approves_matching_acp_tool_request(self):
-        RepositorySettings.objects.filter(pk=1).update(
-            allowed_mcp_tools=[{"server": "CLion", "tool": "git_status"}],
-        )
-        server = FakeACPServer(
-            permission_kind="other", tool_title="CLion-git_status", permission_title="git_status",
-            raw_input={"projectPath": "/project", "includeUntracked": True},
-        )
-        server.start()
-        self.set_endpoint_port(server.port)
-        task = Task.objects.create(
-            title="Status", request="A request", plan="A plan",
-            state="plan_approved", stage="testing", version=2,
-        )
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
-        server.thread.join(timeout=5)
-        self.assertIsNone(server.error)
-        self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
-        permission = PermissionRequest.objects.get(run__task=task)
-        self.assertTrue(permission.resolved)
-        decision = json.loads(permission.run.events.get(kind="permission decision").content)
-        self.assertEqual((decision["origin"], decision["allowedMcpRule"]), (
-            "repository_mcp_policy", {"server": "CLion", "tool": "git_status"},
-        ))
-
-    def test_saved_command_prefix_auto_approves_acp_execute_request(self):
-        RepositorySettings.objects.filter(pk=1).update(allowed_command_prefixes=["python manage.py test", "git diff --check"])
-        server = FakeACPServer(
-            permission_kind="execute",
-            raw_input={"command": "python manage.py test tasks.tests.test_acps --verbosity 1 && git diff --check", "commands": ["python"]},
-        )
-        server.start()
-        self.set_endpoint_port(server.port)
-        task = Task.objects.create(
-            title="Run tests", request="A request", plan="A plan",
-            state="plan_approved", stage="testing", version=2,
-        )
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
-        server.thread.join(timeout=5)
-        self.assertIsNone(server.error)
-        self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
-        permission = PermissionRequest.objects.get(run__task=task)
-        self.assertTrue(permission.resolved)
-        self.assertEqual(json.loads(permission.run.events.get(kind="permission decision").content)["origin"], "repository_command_policy")
 
     def test_completed_agent_report_creates_deferred_draft(self):
         LinkType.objects.get_or_create(
@@ -1051,14 +1000,13 @@ class AgentIntegrationTests(TransactionTestCase):
         server.start()
         self.set_endpoint_port(server.port)
         task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.exists())
-            permission = PermissionRequest.objects.get()
-            self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "yes"})
-            self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.exists())
+        permission = PermissionRequest.objects.get()
+        self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "yes"})
+        self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertIn("FLAMETHROWER_DEFERRED_TASKS", server.prompt)
@@ -1067,19 +1015,24 @@ class AgentIntegrationTests(TransactionTestCase):
         self.assertEqual(generated.task.title, "Follow-up")
         self.assertEqual(generated.source_run.task_id, task.pk)
 
-    def test_tcp_run_permission_and_completion(self):
-        server = FakeACPServer()
+    def test_managed_worker_requires_manual_permission_and_completes(self):
+        from pathlib import Path
+
+        RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
+        server = FakeACPServer(
+            permission_kind="read", locations=[{"path": str(Path(__file__).resolve())}],
+        )
         server.start()
         self.set_endpoint_port(server.port)
         task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.exists())
-            permission = PermissionRequest.objects.get()
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "yes"}).status_code, 302)
-            self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.exists())
+        permission = PermissionRequest.objects.get()
+        self.assertFalse(permission.resolved)
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "yes"}).status_code, 302)
+        self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
@@ -1105,16 +1058,15 @@ class AgentIntegrationTests(TransactionTestCase):
             title="Track usage", request="A request", plan="A plan",
             state="plan_approved", stage="testing", version=2,
         )
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
-            permission = PermissionRequest.objects.get(run__task=task)
-            self.assertEqual(self.client.post(
-                reverse("resolve_permission", args=[permission.pk]), {"option": "yes"},
-            ).status_code, 302)
-            self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
+        permission = PermissionRequest.objects.get(run__task=task)
+        self.assertEqual(self.client.post(
+            reverse("resolve_permission", args=[permission.pk]), {"option": "yes"},
+        ).status_code, 302)
+        self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
 
         self.assertIsNone(server.error)
@@ -1125,42 +1077,6 @@ class AgentIntegrationTests(TransactionTestCase):
             (usage.total_tokens, usage.input_tokens, usage.output_tokens, usage.thought_tokens, usage.cached_read_tokens),
             (900, 700, 200, 25, 40),
         )
-
-    def test_enabled_safe_read_is_auto_approved_and_audited(self):
-        from pathlib import Path
-
-        RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
-        with override_settings(PROJECT_PATH=Path(__file__).resolve().parents[2]):
-            for kind in ("read", "search"):
-                with self.subTest(kind=kind):
-                    server = FakeACPServer(
-                        permission_kind=kind,
-                        locations=[{"path": str(Path(__file__).resolve())}],
-                    )
-                    server.start()
-                    self.set_endpoint_port(server.port)
-                    task = Task.objects.create(
-                        title=kind, request="A request", plan="A plan",
-                        state="plan_approved", stage="testing", version=2,
-                    )
-                    with override_settings(ACP_PORT=str(server.port)):
-                        self.start_automatic_run(task)
-                        self.wait_for(lambda: AgentRun.objects.filter(
-                            task=task, status=AgentRun.Status.COMPLETED,
-                        ).exists())
-                        self.wait_for_automatic_pause(task)
-                        self.wait_for_workers(task)
-                    server.thread.join(timeout=5)
-                    self.assertIsNone(server.error)
-                    self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
-                    permission = PermissionRequest.objects.get(run__task=task)
-                    self.assertTrue(permission.resolved)
-                    self.assertEqual(permission.selected_option, "yes")
-                    event = permission.run.events.get(kind="permission decision")
-                    details = json.loads(event.content)
-                    self.assertTrue(details["automatic"])
-                    self.assertEqual(details["origin"], "repository_safe_read_policy")
-                    self.assertEqual(details["selectedOption"]["optionId"], "yes")
 
     def test_composite_read_prompt_from_shell_requires_confirmation(self):
         with TemporaryDirectory() as temporary_directory:
@@ -1185,7 +1101,7 @@ class AgentIntegrationTests(TransactionTestCase):
                 title="Browser check", request="A request", plan="A plan",
                 state="plan_approved", stage="testing", version=2,
             )
-            with override_settings(PROJECT_PATH=root, ACP_PORT=str(server.port)):
+            with override_settings(PROJECT_PATH=root):
                 self.start_automatic_run(task)
                 self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
                 permission = PermissionRequest.objects.get(run__task=task)
@@ -1203,37 +1119,6 @@ class AgentIntegrationTests(TransactionTestCase):
             self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "no")
             self.assertFalse(permission.run.events.filter(kind="permission decision", content__contains='"automatic": true').exists())
 
-    def test_allowlisted_external_python_target_is_auto_approved_through_project_symlink(self):
-        with TemporaryDirectory() as temporary_directory:
-            base = Path(temporary_directory).resolve()
-            root = base / "project"
-            root.mkdir()
-            external = base / "python"
-            external.write_text("test")
-            alias = root / "python"
-            alias.symlink_to(external)
-            RepositorySettings.objects.filter(pk=1).update(
-                allow_safe_operations=True, safe_read_paths=[{"path": str(external), "kind": "file"}],
-            )
-            server = FakeACPServer(permission_kind="read", locations=[{"path": "python"}])
-            server.start()
-            self.set_endpoint_port(server.port)
-            task = Task.objects.create(
-                title="Read Python", request="A request", plan="A plan",
-                state="plan_approved", stage="testing", version=2,
-            )
-            with override_settings(PROJECT_PATH=root, ACP_PORT=str(server.port)):
-                self.start_automatic_run(task)
-                self.wait_for(lambda: AgentRun.objects.filter(task=task, status=AgentRun.Status.COMPLETED).exists())
-                self.wait_for_automatic_pause(task)
-                self.wait_for_workers(task)
-            server.thread.join(timeout=5)
-            self.assertIsNone(server.error)
-            self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "yes")
-            permission = PermissionRequest.objects.get(run__task=task)
-            self.assertTrue(permission.resolved)
-            self.assertTrue(json.loads(permission.run.events.get(kind="permission decision").content)["automatic"])
-
     def test_enabled_safe_read_with_outside_location_still_requires_manual_approval(self):
         server = FakeACPServer(
             permission_kind="read",
@@ -1243,15 +1128,14 @@ class AgentIntegrationTests(TransactionTestCase):
         self.set_endpoint_port(server.port)
         RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
         task = Task.objects.create(title="Read", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.exists())
-            permission = PermissionRequest.objects.get()
-            self.assertFalse(permission.resolved)
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
-            self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.exists())
+        permission = PermissionRequest.objects.get()
+        self.assertFalse(permission.resolved)
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
+        self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "no")
@@ -1267,15 +1151,14 @@ class AgentIntegrationTests(TransactionTestCase):
         self.set_endpoint_port(server.port)
         RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
         task = Task.objects.create(title="Read", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            self.wait_for(lambda: PermissionRequest.objects.exists())
-            permission = PermissionRequest.objects.get()
-            self.assertFalse(permission.resolved)
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
-            self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        self.wait_for(lambda: PermissionRequest.objects.exists())
+        permission = PermissionRequest.objects.get()
+        self.assertFalse(permission.resolved)
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
+        self.wait_for(lambda: AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_automatic_pause(task)
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "no")
@@ -1291,16 +1174,15 @@ class AgentIntegrationTests(TransactionTestCase):
         for index, server in enumerate(servers):
             self.set_endpoint_port(server.port)
             task.refresh_from_db()
-            with override_settings(ACP_PORT=str(server.port)):
-                if index == 0:
-                    self.start_automatic_run(task)
-                run = task.runs.first()
-                self.wait_for(lambda: run.permissions.exists())
-                permission = run.permissions.get()
-                self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
-                self.wait_for(lambda: AgentRun.objects.filter(pk=run.pk, status=AgentRun.Status.COMPLETED).exists())
-                self.wait_for_automatic_pause(task)
-                self.wait_for_workers(task)
+            if index == 0:
+                self.start_automatic_run(task)
+            run = task.runs.first()
+            self.wait_for(lambda: run.permissions.exists())
+            permission = run.permissions.get()
+            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
+            self.wait_for(lambda: AgentRun.objects.filter(pk=run.pk, status=AgentRun.Status.COMPLETED).exists())
+            self.wait_for_automatic_pause(task)
+            self.wait_for_workers(task)
             server.thread.join(timeout=5)
             self.assertIsNone(server.error)
             if index == 0:
@@ -1331,27 +1213,26 @@ class AgentIntegrationTests(TransactionTestCase):
         server.start()
         self.set_endpoint_port(server.port)
         task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.start_automatic_run(task)
-            first_run = task.runs.first()
-            with patch("tasks.agent_scheduler.wake_scheduler") as review_worker:
-                self.wait_for(lambda: PermissionRequest.objects.filter(run=first_run).exists())
-                AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(last_error="Hold queued review")
-                permission = first_run.permissions.get()
-                self.assertEqual(self.client.post(
-                    reverse("resolve_permission", args=[permission.pk]), {"option": "no"},
-                ).status_code, 302)
-                self.wait_for(lambda: AgentRun.objects.filter(
-                    pk=first_run.pk, status=AgentRun.Status.COMPLETED,
-                ).exists())
-                self.wait_for(lambda: AgentRun.objects.filter(
-                    task=task, stage=Task.Stage.REVIEW,
-                ).exists())
-                review_run = AgentRun.objects.get(task=task, stage=Task.Stage.REVIEW)
-                self.assertEqual(review_run.stage, Task.Stage.REVIEW)
-                self.wait_for(lambda: review_worker.called)
-                review_worker.assert_called_once_with()
-            self.wait_for_workers(task)
+        self.start_automatic_run(task)
+        first_run = task.runs.first()
+        with patch("tasks.agent_scheduler.wake_scheduler") as review_worker:
+            self.wait_for(lambda: PermissionRequest.objects.filter(run=first_run).exists())
+            AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(last_error="Hold queued review")
+            permission = first_run.permissions.get()
+            self.assertEqual(self.client.post(
+                reverse("resolve_permission", args=[permission.pk]), {"option": "no"},
+            ).status_code, 302)
+            self.wait_for(lambda: AgentRun.objects.filter(
+                pk=first_run.pk, status=AgentRun.Status.COMPLETED,
+            ).exists())
+            self.wait_for(lambda: AgentRun.objects.filter(
+                task=task, stage=Task.Stage.REVIEW,
+            ).exists())
+            review_run = AgentRun.objects.get(task=task, stage=Task.Stage.REVIEW)
+            self.assertEqual(review_run.stage, Task.Stage.REVIEW)
+            self.wait_for(lambda: review_worker.called)
+            review_worker.assert_called_once_with()
+        self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertIn("FLAMETHROWER_GATE_RECOMMENDATION", server.prompt)
@@ -1370,12 +1251,9 @@ class AgentIntegrationTests(TransactionTestCase):
             task=task, acp_endpoint=self.endpoint, task_version=0,
             request_snapshot="r", plan_snapshot="p", cancel_requested=True,
         )
-        with patch("tasks.agent.asyncio.open_connection") as connect, self.assertLogs("tasks.agent", level="ERROR"):
-            async_to_sync(run_agent)(
-                run.pk, run.initial_prompt, self.endpoint.pk,
-                self.endpoint.host, self.endpoint.port, run.stage,
-            )
-        connect.assert_not_called()
+        with patch("tasks.agent.open_worker") as open_worker, self.assertLogs("tasks.agent", level="ERROR"):
+            async_to_sync(run_agent)(run.pk, run.initial_prompt, self.endpoint.pk, run.stage)
+        open_worker.assert_not_called()
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.INTERRUPTED)
         self.assertIn("cancelled before the prompt", run.error)

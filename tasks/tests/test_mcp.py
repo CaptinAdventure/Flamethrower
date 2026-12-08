@@ -208,7 +208,7 @@ class McpApiTests(TestCase):
         self.assertEqual(self.source.title, "Source")
 
     def test_edit_does_not_overwrite_concurrent_acp_selection(self):
-        endpoint = AcpEndpoint.objects.create(name="Local", port=12345)
+        endpoint = AcpEndpoint.objects.create(name="Local", worker_id="test-12345")
         original_is_valid = TaskForm.is_valid
 
         def validate_and_select(form):

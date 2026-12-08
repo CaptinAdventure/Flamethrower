@@ -103,10 +103,7 @@ def main():
     parser = argparse.ArgumentParser(description="Open Flamethrower for a project.")
     parser.add_argument("project", nargs="?", default=".", help="Project directory (default: current directory)")
     parser.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
-    parser.add_argument("--acp-port", type=int, help="Local Copilot ACP TCP port")
     args = parser.parse_args()
-    if args.acp_port is not None and not 1 <= args.acp_port <= 65535:
-        parser.error("--acp-port must be between 1 and 65535")
     project = Path(args.project).expanduser().resolve()
     if not project.is_dir():
         parser.error(f"Project directory does not exist: {project}")
@@ -117,7 +114,6 @@ def main():
 
     os.environ["FLAMETHROWER_PROJECT"] = str(project)
     os.environ["DJANGO_SETTINGS_MODULE"] = "flamethrower.settings"
-    os.environ["FLAMETHROWER_ACP_PORT"] = str(args.acp_port or "")
     import django
     django.setup()
     from django.contrib.staticfiles.handlers import StaticFilesHandler

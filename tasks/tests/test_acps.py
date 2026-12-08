@@ -16,8 +16,8 @@ from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RepositorySettings
 
 class AcpEndpointTests(TestCase):
     def setUp(self):
-        self.first = AcpEndpoint.objects.create(name="First", host="127.0.0.1", port=64001, priority=1)
-        self.second = AcpEndpoint.objects.create(name="Second", host="localhost", port=64002, priority=2)
+        self.first = AcpEndpoint.objects.create(name="First", worker_id="test-64001", priority=1)
+        self.second = AcpEndpoint.objects.create(name="Second", worker_id="test-64002", priority=2)
 
     def test_acp_list_route_remains_available(self):
         response = self.client.get(reverse("acp_list"))
@@ -168,10 +168,10 @@ class AcpEndpointTests(TestCase):
         self.assertEqual((first_claim.pk, first_claim.acp_endpoint_id), (first_run.pk, self.first.pk))
         self.assertEqual((second_claim.pk, second_claim.acp_endpoint_id), (second_run.pk, self.second.pk))
 
-    def test_endpoint_form_rejects_non_loopback_and_invalid_ports(self):
+    def test_endpoint_form_requires_a_unique_worker_id(self):
         for values in (
-            {"name": "Bad host", "host": "192.0.2.1", "port": 64003, "priority": 1, "session_limit": 5, "enabled": True},
-            {"name": "Bad port", "host": "127.0.0.1", "port": 65536, "priority": 1, "session_limit": 5, "enabled": True},
+            {"name": "Missing worker", "worker_id": "", "priority": 1, "session_limit": 1, "enabled": True},
+            {"name": "Duplicate worker", "worker_id": self.first.worker_id, "priority": 1, "session_limit": 1, "enabled": True},
         ):
             with self.subTest(values=values):
                 self.assertFalse(AcpEndpointForm(values).is_valid())
@@ -266,7 +266,7 @@ class AcpEndpointTests(TestCase):
     def test_csrf_is_required_for_endpoint_mutations(self):
         client = Client(enforce_csrf_checks=True)
         response = client.post(reverse("acp_create"), {
-            "name": "CSRF check", "host": "127.0.0.1", "port": 64004,
+            "name": "CSRF check", "worker_id": "test-csrf",
             "priority": 3, "enabled": "on",
         })
         self.assertEqual(response.status_code, 403)

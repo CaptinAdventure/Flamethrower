@@ -220,7 +220,7 @@ def acp_create(request):
         try:
             endpoint = form.save()
         except IntegrityError:
-            form.add_error("name", "An ACP with this name already exists.")
+            form.add_error(None, "An ACP with this name or worker ID already exists.")
         else:
             messages.success(request, "ACP endpoint created.")
             return redirect("acp_list")
@@ -235,7 +235,7 @@ def acp_edit(request, endpoint_id):
         try:
             form.save()
         except IntegrityError:
-            form.add_error("name", "An ACP with this name already exists.")
+            form.add_error(None, "An ACP with this name or worker ID already exists.")
         else:
             messages.success(request, "ACP endpoint updated.")
             return redirect("acp_list")

@@ -13,12 +13,12 @@ from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, Approval, DeferredTask, PermissionRequest, RunEvent, Task
 from .test_agent import FakeACPServer
+from .fake_worker import open_test_worker
 
 
-@override_settings(ACP_PORT="12345")
 class ArchitectWorkflowTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(title="Feature", request="Add the feature")
 
     def post(self, name, **values):
@@ -66,7 +66,6 @@ class ArchitectWorkflowTests(TestCase):
         self.assertIn("changed", self.task.automatic_pause_reason)
         worker.assert_called_once()
 
-    @override_settings(ACP_PORT="")
     def test_existing_plan_waits_for_approval_without_an_acp_connection(self):
         self.endpoint.delete()
         Task.objects.filter(pk=self.task.pk).update(plan="Manual plan")
@@ -208,7 +207,6 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual(self.post("refine_architect_plan", **values, feedback="Again").status_code, 409)
         self.assertEqual(self.task.runs.count(), 2)
 
-    @override_settings(ACP_PORT="")
     def test_refinement_without_acp_keeps_feedback_and_does_not_modify_task(self):
         self.endpoint.delete()
         run, values = self.proposal()
@@ -251,7 +249,7 @@ class ArchitectWorkflowTests(TestCase):
 
 class StructuredArchitectTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Feature", request="Implement it", stage=Task.Stage.ARCHITECT,
             state=Task.State.SCOPE_APPROVED,
@@ -459,7 +457,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         from ..agent_scheduler import claim_next_run
         from ..deferred import complete_run
 
-        endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+        endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
         architect = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it",
@@ -495,9 +493,9 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         connection.prompt = AsyncMock(side_effect=prompt)
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
-        with patch("tasks.agent.asyncio.open_connection", new=AsyncMock(return_value=(object(), writer))), \
-             patch("tasks.agent.acp.connect_to_agent", return_value=connection):
-            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage)
+        with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
+            patch("tasks.agent.connect_worker", return_value=connection):
+            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
         run.refresh_from_db()
         check.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
@@ -512,7 +510,7 @@ class ArchitectInvestigationSchedulingTests(TransactionTestCase):
         from ..agent_scheduler import claim_next_run
         from ..deferred import complete_run
 
-        AcpEndpoint.objects.create(name="ACP", port=12345)
+        AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
         architect = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it",
@@ -543,6 +541,9 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
     def setUp(self):
         from ..agent_scheduler import start_scheduler, wake_scheduler
 
+        patcher = patch("tasks.agent.open_worker", new=open_test_worker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         stop, thread = start_scheduler()
         def stop_scheduler():
             stop.set()
@@ -561,7 +562,7 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
             self.assertFalse(worker.is_alive())
 
     def endpoint(self, port):
-        return AcpEndpoint.objects.create(name="Integration ACP", port=port)
+        return AcpEndpoint.objects.create(name="Integration ACP", worker_id=f"test-{port}")
 
     def test_acp_proposal_can_be_reviewed_and_approved(self):
         message = "FLAMETHROWER_ARCHITECT_PLAN\nImplement the approved request.\nEND_FLAMETHROWER_ARCHITECT_PLAN"
@@ -569,27 +570,26 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         server.start()
         self.endpoint(server.port)
         task = Task.objects.create(title="Change", request="A request")
-        with override_settings(ACP_PORT=str(server.port)):
-            self.assertEqual(self.client.post(reverse("approve_request", args=[task.pk]), {
-                "version": 0, "stage_version": 0,
-            }).status_code, 302)
-            deadline = time.monotonic() + 10
-            while not PermissionRequest.objects.exists() and time.monotonic() < deadline:
-                time.sleep(.05)
-            permission = PermissionRequest.objects.get()
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
-            while not AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists() and time.monotonic() < deadline:
-                time.sleep(.05)
-            self.assertTrue(AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_worker(task.runs.first())
-            page = self.client.get(reverse("task_detail", args=[task.pk]))
-            AcpEndpoint.objects.filter(port=server.port).update(enabled=False)
-            self.assertEqual(self.client.post(reverse("use_architect_plan", args=[task.pk]), page.context["architect_form"].initial).status_code, 302)
-            task.refresh_from_db()
-            self.assertEqual(task.plan, "Implement the approved request.")
-            self.assertEqual(task.stage, Task.Stage.DEVELOPER)
-            self.assertEqual(task.state, Task.State.PLAN_APPROVED)
-            self.wait_for_worker(task.runs.first())
+        self.assertEqual(self.client.post(reverse("approve_request", args=[task.pk]), {
+            "version": 0, "stage_version": 0,
+        }).status_code, 302)
+        deadline = time.monotonic() + 10
+        while not PermissionRequest.objects.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        permission = PermissionRequest.objects.get()
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
+        while not AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue(AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_worker(task.runs.first())
+        page = self.client.get(reverse("task_detail", args=[task.pk]))
+        AcpEndpoint.objects.filter(worker_id=f"test-{server.port}").update(enabled=False)
+        self.assertEqual(self.client.post(reverse("use_architect_plan", args=[task.pk]), page.context["architect_form"].initial).status_code, 302)
+        task.refresh_from_db()
+        self.assertEqual(task.plan, "Implement the approved request.")
+        self.assertEqual(task.stage, Task.Stage.DEVELOPER)
+        self.assertEqual(task.state, Task.State.PLAN_APPROVED)
+        self.wait_for_worker(task.runs.first())
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         task.refresh_from_db()
@@ -605,17 +605,16 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         server.start()
         self.endpoint(server.port)
         task = Task.objects.create(title="Change", request="A request", state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT)
-        with override_settings(ACP_PORT=str(server.port)):
-            self.assertEqual(self.client.post(reverse("refine_plan", args=[task.pk]), {"version": 0, "stage_version": 0}).status_code, 302)
-            deadline = time.monotonic() + 10
-            while not PermissionRequest.objects.exists() and time.monotonic() < deadline:
-                time.sleep(.05)
-            permission = PermissionRequest.objects.get()
-            self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
-            while not AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists() and time.monotonic() < deadline:
-                time.sleep(.05)
-            self.assertTrue(AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_worker(task.runs.first())
+        self.assertEqual(self.client.post(reverse("refine_plan", args=[task.pk]), {"version": 0, "stage_version": 0}).status_code, 302)
+        deadline = time.monotonic() + 10
+        while not PermissionRequest.objects.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        permission = PermissionRequest.objects.get()
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
+        while not AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertTrue(AgentRun.objects.filter(status=AgentRun.Status.COMPLETED).exists())
+        self.wait_for_worker(task.runs.first())
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertIn("Act as Architect", server.prompt)

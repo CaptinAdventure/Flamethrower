@@ -14,8 +14,8 @@ from ..models import AcpEndpoint, AgentRun, Task
 
 class PendingRunTests(TestCase):
     def setUp(self):
-        self.primary = AcpEndpoint.objects.create(name="Primary", port=12345, session_limit=1)
-        self.backup = AcpEndpoint.objects.create(name="Backup", port=12346, priority=2, session_limit=1)
+        self.primary = AcpEndpoint.objects.create(name="Primary", worker_id="test-12345", session_limit=1)
+        self.backup = AcpEndpoint.objects.create(name="Backup", worker_id="test-12346", priority=2, session_limit=1)
 
     def task(self, title, endpoint=None):
         values = {}
@@ -207,7 +207,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
     def test_worker_executes_recorded_prompt_and_continues_workflow(self):
         from ..agent_scheduler import execute_run
 
-        endpoint = AcpEndpoint.objects.create(name="Only", port=12345)
+        endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345")
         task = Task.objects.create(
             title="Run", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
         )
@@ -220,7 +220,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
             thread.join(timeout=10)
         self.assertFalse(thread.is_alive())
         agent.assert_called_once_with(
-            run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage,
+            run.pk, run.initial_prompt, endpoint.pk, run.stage,
         )
         run_async.assert_called_once_with(agent.return_value)
         continuation.assert_called_once_with(run.pk)
@@ -228,7 +228,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
     def test_worker_failure_is_recorded_and_reserves_the_session(self):
         from ..agent_scheduler import execute_run
 
-        endpoint = AcpEndpoint.objects.create(name="Only", port=12345, session_limit=1)
+        endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345", session_limit=1)
         task = Task.objects.create(
             title="Failure", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
         )
@@ -248,7 +248,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         self.assertEqual(run.acp_endpoint, endpoint)
 
     def test_concurrent_claims_never_exceed_session_limit(self):
-        endpoint = AcpEndpoint.objects.create(name="Only", port=12345, session_limit=1)
+        endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345", session_limit=1)
         for index in range(2):
             task = Task.objects.create(
                 title=str(index), request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,

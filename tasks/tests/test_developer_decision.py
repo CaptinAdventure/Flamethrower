@@ -6,10 +6,9 @@ from django.urls import reverse
 from ..models import AcpEndpoint, AgentRun, Approval, RunEvent, Task
 
 
-@override_settings(ACP_PORT="12345")
 class DeveloperDecisionTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Change", request="A request", plan="A plan", stage=Task.Stage.DEVELOPER,
             state=Task.State.PLAN_APPROVED, version=2,
@@ -58,7 +57,6 @@ class DeveloperDecisionTests(TestCase):
         self.assertEqual(self.post("refuse_developer", reason="Again").status_code, 409)
         self.assertEqual(self.task.runs.count(), 2)
 
-    @override_settings(ACP_PORT="")
     def test_refusal_without_acp_preserves_feedback_and_does_not_change_task(self):
         self.endpoint.delete()
         response = self.post("refuse_developer", reason="Fix the contrast")

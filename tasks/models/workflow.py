@@ -9,6 +9,7 @@ from .task import Task
 
 
 def validate_acp_host(value):
+    """Validate addresses in historical migrations; live endpoints use worker IDs."""
     if value == "localhost":
         return
     try:
@@ -21,10 +22,9 @@ def validate_acp_host(value):
 
 class AcpEndpoint(models.Model):
     name = models.CharField(max_length=100, unique=True)
-    host = models.CharField(max_length=255, default="127.0.0.1", validators=[validate_acp_host])
-    port = models.PositiveIntegerField(validators=[MinValueValidator(1), MaxValueValidator(65535)])
+    worker_id = models.CharField(max_length=64, unique=True)
     priority = models.PositiveIntegerField(default=1)
-    session_limit = models.PositiveIntegerField(default=5, validators=[MinValueValidator(1)])
+    session_limit = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(1)])
     enabled = models.BooleanField(default=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_success_at = models.DateTimeField(null=True, blank=True)
@@ -38,17 +38,21 @@ class AcpEndpoint(models.Model):
             models.Index(fields=["enabled", "priority", "id"], name="acp_enabled_priority_idx"),
         ]
         constraints = [
-            models.CheckConstraint(
-                condition=Q(port__gte=1, port__lte=65535),
-                name="acp_port_valid_range",
-            ),
             models.CheckConstraint(condition=Q(session_limit__gte=1), name="acp_session_limit_positive"),
         ]
 
     @property
     def address(self):
-        host = f"[{self.host}]" if ":" in self.host else self.host
-        return f"{host}:{self.port}"
+        return f"RabbitMQ worker {self.worker_id}"
+
+    def clean(self):
+        super().clean()
+        from flamethrower.rabbit_transport import worker_queue
+
+        try:
+            worker_queue(self.worker_id)
+        except ValueError as error:
+            raise ValidationError({"worker_id": str(error)}) from error
 
     def __str__(self):
         return f"{self.name} ({self.address})"
@@ -104,7 +108,6 @@ class AgentRun(models.Model):
     error = models.TextField(blank=True)
     deferred_tasks_warning = models.TextField(blank=True)
     cancel_requested = models.BooleanField(default=False)
-    recovery_pending = models.BooleanField(default=False)
     automation_processed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     finished_at = models.DateTimeField(null=True, blank=True)

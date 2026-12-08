@@ -7,10 +7,9 @@ from django.urls import reverse
 from ..models import AcpEndpoint, AgentRun, GateDecision, RunEvent, Task
 
 
-@override_settings(ACP_PORT="12345")
 class GuidedActionTests(TestCase):
     def setUp(self):
-        AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Guided task", request="Requested change", plan="Approved plan",
             stage=Task.Stage.TESTING, state=Task.State.PLAN_APPROVED, version=2,

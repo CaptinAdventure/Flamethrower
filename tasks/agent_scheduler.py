@@ -7,7 +7,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from .acp import RESERVED_RUN_STATUSES
-from .agent import RECOVERY_PAUSE_REASONS, run_agent
+from .agent import run_agent
 from .architect_checks import investigation_is_current
 from .models import AcpEndpoint, AgentQuestion, AgentRun, RunEvent, Task
 from .questions import QUESTION_PAUSE
@@ -27,9 +27,6 @@ def recover_interrupted_runs():
             error="Application stopped during this run. The agent may still be working; inspect before retrying.",
             finished_at=timezone.now(),
         )
-        AgentRun.objects.filter(status=AgentRun.Status.INTERRUPTED, cancel_requested=False).exclude(
-            session_id="",
-        ).update(recovery_pending=True)
         questions = AgentQuestion.objects.filter(
             outcome=AgentQuestion.Outcome.PENDING, run__status=AgentRun.Status.INTERRUPTED,
         )
@@ -37,56 +34,10 @@ def recover_interrupted_runs():
         questions.update(outcome=AgentQuestion.Outcome.CANCELLED)
         Task.objects.filter(pk__in=affected_tasks, automatic_pause_reason=QUESTION_PAUSE).exclude(
             runs__questions__outcome=AgentQuestion.Outcome.PENDING,
-        ).update(automatic_pause_reason="", updated_at=timezone.now())
-
-
-def claim_next_recovery():
-    if not AgentRun.objects.filter(
-        status=AgentRun.Status.INTERRUPTED, recovery_pending=True,
-    ).exists():
-        return None
-    with transaction.atomic():
-        if connection.vendor == "sqlite":
-            AgentRun.objects.filter(status=AgentRun.Status.INTERRUPTED, recovery_pending=True).update(
-                recovery_pending=F("recovery_pending"),
-            )
-        runs = AgentRun.objects.select_for_update().filter(
-            status=AgentRun.Status.INTERRUPTED, recovery_pending=True,
-        ).select_related("task", "acp_endpoint").order_by("id")
-        for run in runs:
-            task = run.task
-            reason = ""
-            if run.cancel_requested or not run.session_id:
-                reason = "The run was cancelled or has no recorded ACP session."
-            elif not run.acp_endpoint or not run.acp_endpoint.enabled:
-                reason = "The run's ACP endpoint is not available."
-            elif (run.acp_host, run.acp_port) != (run.acp_endpoint.host, run.acp_endpoint.port):
-                reason = "The original ACP address was not recorded or has changed."
-            elif run.permissions.filter(resolved=False).exists():
-                reason = "An ACP permission was pending when the run stopped; inspect it before continuing."
-            elif task is not None and (
-                task.finished or task.status != Task.Status.READY or task.stage != run.stage
-                or task.version != run.task_version or task.work_cycle != run.work_cycle
-                or task.runs.order_by("-id").values_list("pk", flat=True).first() != run.pk
-                or task.state != (Task.State.SCOPE_APPROVED if run.stage == Task.Stage.ARCHITECT else Task.State.PLAN_APPROVED)
-            ):
-                reason = "The task has changed since this run started."
-            elif task is not None and task.automatic_pause_reason not in RECOVERY_PAUSE_REASONS:
-                reason = "The task is paused for another reason."
-            elif task is None and run.stage != AgentRun.PROJECT:
-                reason = "The run does not have a valid project scope."
-            elif task is None and not investigation_is_current(run):
-                reason = "The Architect proposal for this investigation is no longer current."
-            if reason:
-                run.recovery_pending = False
-                run.save(update_fields=["recovery_pending"])
-                RunEvent.objects.create(run=run, kind="status", content=f"Automatic recovery skipped: {reason}")
-                continue
-            run.status = AgentRun.Status.STARTING
-            run.recovery_pending = False
-            run.save(update_fields=["status", "recovery_pending"])
-            return run
-    return None
+        ).update(
+            automatic_pause_reason="The agent run did not complete normally. Inspect it before continuing.",
+            updated_at=timezone.now(),
+        )
 
 
 def claim_next_run():
@@ -136,23 +87,20 @@ def claim_next_run():
                 if count >= endpoint.session_limit:
                     continue
                 run.acp_endpoint = endpoint
-                run.acp_host = endpoint.host
-                run.acp_port = endpoint.port
                 run.status = AgentRun.Status.RUNNING
-                run.save(update_fields=["acp_endpoint", "acp_host", "acp_port", "status"])
+                run.save(update_fields=["acp_endpoint", "status"])
                 return run
     return None
 
 
-def execute_run(run, *, recover=False):
+def execute_run(run):
     endpoint = run.acp_endpoint
     if endpoint is None:
         raise RuntimeError("The run has no assigned ACP endpoint.")
 
     def work():
         try:
-            arguments = (run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage)
-            asyncio.run(run_agent(*arguments, recovery_session_id=run.session_id) if recover else run_agent(*arguments))
+            asyncio.run(run_agent(run.pk, run.initial_prompt, endpoint.pk, run.stage))
             from .automation import continue_automatic_run
 
             if run.task_id is not None:
@@ -183,16 +131,13 @@ def start_scheduler():
         while not stop.is_set():
             try:
                 close_old_connections()
-                run = claim_next_recovery()
-                recover = run is not None
-                if run is None:
-                    run = claim_next_run()
+                run = claim_next_run()
                 if run is None:
                     _wake.wait(1)
                     _wake.clear()
                     continue
                 try:
-                    execute_run(run, recover=True) if recover else execute_run(run)
+                    execute_run(run)
                 except Exception as error:
                     logger.exception("Could not start agent run %s", run.pk)
                     AgentRun.objects.filter(pk=run.pk, status__in=AgentRun.EXECUTING).update(

@@ -19,11 +19,13 @@ dependencies = [
     "transformers>=4.41,<6",
     "mcp>=1.12,<2",
     "psutil>=5.9,<8",
+    "aio-pika>=9.5,<10",
 ]
 
 [project.scripts]
 flamethrower = "flamethrower.launcher:main"
 flamethrower-mcp = "flamethrower.mcp_stdio:main"
+flamethrower-worker = "flamethrower.rabbit_worker:main"
 
 [tool.setuptools.packages.find]
 include = ["flamethrower*", "tasks*"]

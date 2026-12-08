@@ -2,12 +2,12 @@
 {% block title %}ACPs · Flamethrower{% endblock %}
 {% block content %}
 <div class="heading">
-  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted local ACP servers and can execute tools or modify project files.</p></div>
+  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval; the saved automatic approval rules below are not applied to worker runs.</p></div>
   <a class="button" href="{% url 'acp_create' %}">Add ACP</a>
 </div>
 <section class="card">
-  <h2>Repository read/search permissions</h2>
-  <p>When enabled, approve only ACP <code>read</code> and <code>search</code> requests that report at least one existing location, with every location resolving inside the configured project directory or matching an additional allowed path below, and offer an “allow once” choice. Relative locations are resolved against the ACP project directory; relative paths containing <code>..</code> are not automatically approved. Other requests still require manual approval.</p>
+  <h2>Saved repository read/search permissions</h2>
+  <p>These settings are retained for existing configuration but are not applied to worker runs. The launcher cannot validate another machine's filesystem paths; approve worker permission requests manually.</p>
   <p class="automation-paused" role="note">This is an approval convenience, not repository isolation or a sandbox. ACP servers are trusted; reported locations and kinds are agent-supplied metadata, and reads may expose secrets.</p>
   <form method="post" action="{% url 'set_safe_operations' %}">
     {% csrf_token %}
@@ -16,7 +16,7 @@
     {% else %}
       <button type="submit" name="allow_safe_operations" value="true">Enable automatic safe read/search approvals</button>
     {% endif %}
-    <span class="muted">Currently {{ allow_safe_operations|yesno:"enabled,disabled" }} for this repository across tasks, stages, and endpoints.</span>
+    <span class="muted">Stored setting: {{ allow_safe_operations|yesno:"enabled,disabled" }}. Inactive for worker runs.</span>
   </form>
   <h3>Additional allowed paths</h3>
   <p>Allow only paths you trust the agent to read. Directory entries include all descendants; file entries allow only that file. Symlinks are checked against their resolved targets, including virtualenv executables. Saving paths does not enable automatic approvals or approve an already pending request.</p>
@@ -33,8 +33,8 @@
   </form>
 </section>
 <section class="card">
-  <h2>Automatically allowed MCP tools</h2>
-  <p>These rules apply across tasks and ACP endpoints, regardless of tool arguments or read/search settings. Names are agent-reported, not independently verified. An entire server can include tools that execute commands or change files.</p>
+  <h2>Saved MCP tool approval rules</h2>
+  <p>These saved rules are not applied to worker runs. Names are agent-reported, not independently verified. An entire server can include tools that execute commands or change files.</p>
   {% for rule in allowed_mcp_tools %}
     <form method="post" action="{% url 'remove_mcp_rule' %}" class="actions">
       {% csrf_token %}
@@ -97,8 +97,8 @@
   </table>
 </section>
 <section class="card">
-  <h2>Automatically allowed command prefixes</h2>
-  <p>Rules are active immediately across tasks, stages, and ACP endpoints, independently of read/search approvals. Matching uses complete arguments. For commands joined by <code>&amp;&amp;</code> or <code>||</code>, every part must match a saved prefix. Other shell syntax, quotes, and expansions still require manual approval.</p>
+  <h2>Saved command-prefix approval rules</h2>
+  <p>These saved rules are not applied to worker runs. Worker permission requests require manual approval.</p>
   <p class="automation-paused" role="note">Commands can execute project code and modify files, even when they look like tests. The command is agent-reported and not independently verified; this is not a sandbox.</p>
   {% for prefix in allowed_command_prefixes %}
     <form method="post" action="{% url 'remove_command_prefix' %}" class="actions">

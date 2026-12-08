@@ -8,7 +8,7 @@ from ..models import AcpEndpoint, AgentRun, Approval, GateDecision, Task
 
 class PlanningWorkflowTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", port=12345, enabled=False)
+        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345", enabled=False)
         self.task = Task.objects.create(
             title="Add export", request="Export the report", plan="Add an endpoint",
             stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED,
@@ -111,7 +111,6 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.approve(0).status_code, 302)
         self.assertEqual(self.task.approvals.count(), 2)
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_refine_starts_trusted_architect_for_approved_request(self, worker):
         AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(enabled=True)
@@ -175,7 +174,6 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.task.version, 1)
         self.assertEqual(self.task.gate_decisions.get().task_version, 0)
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_rework_preserves_history_and_requires_fresh_development_and_gates(self, worker):
         self.approve(0)

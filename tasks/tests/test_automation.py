@@ -9,7 +9,7 @@ from ..models import AcpEndpoint, AgentRun, GateDecision, PermissionRequest, Run
 
 class AutomationTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", port=12345)
+        self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Change", request="request", plan="plan",
             stage=Task.Stage.ARCHITECT,
@@ -42,7 +42,6 @@ class AutomationTests(TestCase):
             RunEvent.objects.create(run=run, kind="message", content=report)
         return run
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_plan_approval_starts_developer_by_default(self, worker):
         self.assertEqual(self.client.post(reverse("approve_request", args=[self.task.pk]), {
@@ -61,7 +60,6 @@ class AutomationTests(TestCase):
         self.assertEqual(run.stage, Task.Stage.DEVELOPER)
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_approving_request_starts_architect_by_default(self, worker):
         self.task.plan = ""
@@ -76,7 +74,6 @@ class AutomationTests(TestCase):
         ))
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_passing_testing_recommendation_advances_and_starts_review(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -98,7 +95,6 @@ class AutomationTests(TestCase):
         self.assertEqual(review_run.stage, Task.Stage.REVIEW)
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_failed_gate_rework_pauses_for_human_decision(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -121,7 +117,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.runs.count(), 1)
         worker.assert_not_called()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_unverified_gate_rework_pauses_for_human_decision(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -143,7 +138,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.runs.count(), 1)
         worker.assert_not_called()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_duplicate_completion_callback_does_not_pause_advanced_workflow(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -167,7 +161,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.runs.count(), 2)
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_invalid_gate_report_pauses_without_inventing_a_result(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -185,7 +178,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.runs.count(), 1)
         worker.assert_not_called()
 
-    @override_settings(ACP_PORT="12345")
     def test_review_pass_automatically_finishes_task(self):
         self.task.state = Task.State.PLAN_APPROVED
         self.task.stage = Task.Stage.REVIEW
@@ -204,7 +196,6 @@ class AutomationTests(TestCase):
         self.assertTrue(decision.automatic)
         self.assertTrue(decision.advanced)
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_pauses_on_third_return_to_testing(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -326,7 +317,6 @@ class AutomationTests(TestCase):
                 self.task.save()
                 self.assertEqual(self.continue_workflow().status_code, 409)
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_resumes_after_a_simple_pause(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -338,7 +328,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.automatic_pause_reason, "")
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_processes_valid_report_left_idle(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -350,7 +339,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.stage, Task.Stage.REVIEW)
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_advances_a_completed_developer_run(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
@@ -362,7 +350,6 @@ class AutomationTests(TestCase):
         self.assertEqual(self.task.stage, Task.Stage.TESTING)
         worker.assert_called_once_with()
 
-    @override_settings(ACP_PORT="12345")
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_accepting_recommendation_clears_old_pause_and_starts_review(self, worker):
         self.task.state = Task.State.PLAN_APPROVED

@@ -7,6 +7,8 @@ from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
+from flamethrower.rabbit_transport import connect_worker, open_worker
+
 from .agent_prompts import build_initial_prompt
 from .models import AcpEndpoint, AgentRun, Task
 
@@ -125,10 +127,8 @@ async def _check_endpoint_connection(endpoint):
 
     reader = writer = connection = None
     try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(endpoint.host, endpoint.port), timeout=10,
-        )
-        connection = acp.connect_to_agent(ProbeClient(), writer, reader)
+        reader, writer = await open_worker(endpoint.worker_id)
+        connection = connect_worker(ProbeClient(), reader, writer)
         initialized = await asyncio.wait_for(
             connection.initialize(protocol_version=acp.PROTOCOL_VERSION), timeout=30,
         )

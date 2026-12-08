@@ -9,6 +9,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from ..architect_tasks import LINK, QUERY, architect_task_context, handle_task_block, parse_task_block
 from ..models import AcpEndpoint, AgentRun, LinkType, Task, TaskLink, TaskLinkEvent
 from ..recommendations import architect_plan, final_agent_report
+from .fake_worker import open_test_worker
 
 
 def block(marker, items):
@@ -183,7 +184,7 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
         )
         server = TaskProtocolACPServer(other.pk)
         server.thread.start()
-        endpoint = AcpEndpoint.objects.create(name="Endpoint", port=server.port)
+        endpoint = AcpEndpoint.objects.create(name="Endpoint", worker_id=f"test-{server.port}")
         run = create_run(
             task, stage=Task.Stage.ARCHITECT, task_version=task.version,
             request_snapshot=task.request, plan_snapshot="",
@@ -191,6 +192,9 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
         prepared = run.initial_prompt
         other.title = "Renamed after preparation"
         other.save(update_fields=["title"])
+        patcher = patch("tasks.agent.open_worker", new=open_test_worker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         stop, thread = start_scheduler()
         self.addCleanup(thread.join)
         self.addCleanup(stop.set)

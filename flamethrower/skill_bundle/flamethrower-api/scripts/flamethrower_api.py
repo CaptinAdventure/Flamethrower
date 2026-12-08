@@ -18,7 +18,10 @@ METHODS = ("GET", "POST", "PATCH", "DELETE")
 
 def read_record(project):
     storage = project / ".flamethrower"
-    path = storage / "server.json"
+    connection_file = os.environ.get("FLAMETHROWER_API_CONNECTION")
+    path = Path(connection_file) if connection_file else storage / "server.json"
+    if connection_file and not path.is_absolute():
+        raise ValueError("Worker connection file must be an absolute path.")
     if storage.is_symlink() or path.is_symlink():
         raise ValueError("Refusing symlinked project storage or runtime record.")
     try:

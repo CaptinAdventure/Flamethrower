@@ -8,7 +8,7 @@ from django.urls import reverse
 
 from ..acp import create_project_run, create_run
 from ..agent import run_agent, save_event
-from ..agent_scheduler import claim_next_recovery, claim_next_run, recover_interrupted_runs
+from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..architect_tasks import handle_task_block
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task, TaskLink
 from ..questions import TEXT_SCHEMA, answer_question, create_question
@@ -16,7 +16,7 @@ from ..questions import TEXT_SCHEMA, answer_question, create_question
 
 class ProjectRunTests(TestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="Project ACP", port=12345, session_limit=1)
+        self.endpoint = AcpEndpoint.objects.create(name="Project ACP", worker_id="test-12345", session_limit=1)
         self.first = Task.objects.create(title="First", request="first request")
         self.second = Task.objects.create(title="Second", request="second request")
         self.link_type = LinkType.objects.create(
@@ -54,7 +54,7 @@ class ProjectRunTests(TestCase):
         wake.assert_called_once_with()
         self.assertEqual(self.client.get(reverse("acp_list")).status_code, 200)
 
-    def test_scheduler_uses_shared_endpoint_capacity_and_recovery(self):
+    def test_scheduler_uses_shared_endpoint_capacity_and_interrupts_on_restart(self):
         run = create_project_run("Question")
         claimed = claim_next_run()
         self.assertEqual(claimed.pk, run.pk)
@@ -63,7 +63,8 @@ class ProjectRunTests(TestCase):
         self.assertIsNone(claim_next_run())
         AgentRun.objects.filter(pk=run.pk).update(session_id="project-session")
         recover_interrupted_runs()
-        self.assertEqual(claim_next_recovery().pk, run.pk)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AgentRun.Status.INTERRUPTED)
         self.assertIsNone(claim_next_run())
         AgentRun.objects.filter(pk=run.pk).update(status=AgentRun.Status.ACKNOWLEDGED)
         self.assertEqual(claim_next_run().pk, pending.pk)
@@ -183,7 +184,7 @@ class ProjectRunTests(TestCase):
 
 class ProjectRunProtocolTests(TransactionTestCase):
     def test_query_proposal_question_and_completion_in_one_session(self):
-        endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+        endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         first = Task.objects.create(title="First", request="First request")
         second = Task.objects.create(title="Second", request="Second request")
         kind = LinkType.objects.create(name="Dependency test", outward_description="depends on test", inward_description="test dependency of")
@@ -215,10 +216,10 @@ class ProjectRunProtocolTests(TransactionTestCase):
         connection.prompt = AsyncMock(side_effect=prompt)
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
-        with patch("tasks.agent.asyncio.open_connection", new=AsyncMock(return_value=(object(), writer))), \
-             patch("tasks.agent.acp.connect_to_agent", return_value=connection), \
+        with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
+             patch("tasks.agent.connect_worker", return_value=connection), \
              patch("tasks.agent.wait_for_answer", new=wait):
-            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage)
+            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
         self.assertEqual(connection.prompt.await_count, 4)
@@ -226,45 +227,15 @@ class ProjectRunProtocolTests(TransactionTestCase):
         self.assertEqual(run.link_proposals.count(), 1)
         self.assertFalse(TaskLink.objects.filter(link_type=kind).exists())
 
-    def test_saved_project_run_recovers_and_waits_for_human_direction(self):
-        endpoint = AcpEndpoint.objects.create(name="ACP", port=12345)
+    def test_restarted_project_run_is_interrupted_without_replay(self):
+        AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         run = create_project_run("Inspect the project")
         run = claim_next_run()
-        AgentRun.objects.filter(pk=run.pk).update(session_id="project-session")
+        question_id = create_question(run.pk, "Earlier question?", TEXT_SCHEMA, "turn")
+
         recover_interrupted_runs()
-        run = claim_next_recovery()
-        connection = MagicMock()
-        connection.initialize = AsyncMock(return_value=SimpleNamespace(
-            protocol_version=1, agent_capabilities=SimpleNamespace(
-                session_capabilities=SimpleNamespace(status=object(), resume=object(), title=None),
-            ),
-        ))
-        connection.session_status = AsyncMock(return_value=SimpleNamespace(status="saved"))
-        connection.resume_session = AsyncMock()
-        connection.close = AsyncMock()
-        connection.cancel = AsyncMock()
 
-        async def prompt(**kwargs):
-            await save_event(run.pk, "message", "FLAMETHROWER_PROJECT_ANSWER\nReviewed.\nEND_FLAMETHROWER_PROJECT_ANSWER")
-            return SimpleNamespace(stop_reason="end_turn", usage=None)
-
-        async def wait(run_id, question_id, *, reader):
-            connection.prompt.assert_not_awaited()
-            await sync_to_async(answer_question, thread_sensitive=True)(question_id, {"answer": "Continue"})
-            return {"answer": "Continue"}
-
-        connection.prompt = AsyncMock(side_effect=prompt)
-        writer = MagicMock()
-        writer.wait_closed = AsyncMock()
-        with patch("tasks.agent.asyncio.open_connection", new=AsyncMock(return_value=(object(), writer))), \
-             patch("tasks.agent.acp.connect_to_agent", return_value=connection), \
-             patch("tasks.agent.wait_for_answer", new=wait):
-            async_to_sync(run_agent)(
-                run.pk, run.initial_prompt, endpoint.pk, endpoint.host, endpoint.port, run.stage,
-                recovery_session_id="project-session",
-            )
         run.refresh_from_db()
-        self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
-        self.assertEqual(run.questions.get().source, "recovery")
-        connection.resume_session.assert_awaited_once()
-        connection.prompt.assert_awaited_once()
+        self.assertEqual(run.status, AgentRun.Status.INTERRUPTED)
+        self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.CANCELLED)
+        self.assertFalse(run.events.filter(kind="human answer").exists())
