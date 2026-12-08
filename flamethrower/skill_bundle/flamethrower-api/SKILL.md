@@ -5,6 +5,8 @@ description: Use the local Flamethrower project API with curl. Load for every Fl
 
 # Flamethrower API
 
+If reading this file from a Flamethrower web URL, see the [installation guide and complete skill bundle](../) at that URL's parent directory.
+
 Select the exact project opened in Flamethrower. If the intended project is ambiguous, ask the user; never guess based on a port, a different project, or a stale record. Run commands from that project's root and supply `--project .`, or pass the exact project path explicitly. The helper prints the resolved project on stderr, checks the project's runtime record and server identity, and sends JSON to its loopback API using curl. It requires Python 3.11+ and curl on PATH, on Linux, macOS, or Windows.
 
 Do not read, print, copy, or transmit `.flamethrower/server.json`: it contains a credential. Do not use shell tracing. Do not call another server if this one is unavailable. A missing project identity proof requires a Flamethrower upgrade and restart; stop rather than bypassing verification.

@@ -5,6 +5,8 @@ description: Create and edit Flamethrower tasks and manage relationships through
 
 # Manage Flamethrower tasks
 
+If reading this file from a Flamethrower web URL, see the [installation guide and complete skill bundle](../) at that URL's parent directory.
+
 Use the `flamethrower-api` skill's helper and project-selection rules. Search first to avoid duplicates, including before retrying an uncertain creation. Get the user's authorization for changes and preserve existing work. Read the current task before editing; updates require the latest `version` and `stage_version` from `GET /api/tasks/{task_id}/`. A conflict requires rereading and reconsidering, not blindly retrying.
 
 Send JSON objects for POST and PATCH; omit absent optional fields:

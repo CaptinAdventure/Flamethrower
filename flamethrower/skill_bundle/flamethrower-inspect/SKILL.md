@@ -5,6 +5,8 @@ description: Search and inspect Flamethrower tasks, relationships, agent runs, e
 
 # Inspect Flamethrower
 
+If reading this file from a Flamethrower web URL, see the [installation guide and complete skill bundle](../) at that URL's parent directory.
+
 Use the `flamethrower-api` skill's helper and project-selection rules. All paths below are GET requests. Replace `{task_id}` and other placeholders with IDs. Parameters marked `?` are optional query parameters; omit absent values. Lists accept `limit?` (1-100) and `offset?` (default 0); follow `has_more`.
 
 | Resource | Query parameters and purpose |
