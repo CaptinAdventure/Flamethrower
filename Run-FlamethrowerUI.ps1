@@ -1,4 +1,4 @@
-# Starts the Flamethrower launcher UI. Usage: .\Run-FlamekeeperUI.ps1 [ProjectPath]
+# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: .\Run-FlamethrowerUI.ps1 [ProjectPath]
 param([string]$Project)
 $ErrorActionPreference = 'Stop'
 
@@ -32,5 +32,13 @@ while ($url -notmatch '^amqps?://') {
 }
 $env:FLAMETHROWER_RABBITMQ_URL = $url
 
-Write-Host "Starting launcher for $Project"
-& (Join-Path $root '.venv\Scripts\flamethrower.exe') $Project
+$workerId = "worker-$($env:COMPUTERNAME.ToLower())"
+Write-Host "Starting worker '$workerId' for $Project"
+$worker = Start-Process -FilePath $venvPython -NoNewWindow -PassThru -ArgumentList @(
+    '-m', 'flamethrower.rabbit_worker', '--worker-id', $workerId, '--project', "`"$Project`"")
+try {
+    Write-Host "Starting launcher for $Project"
+    & (Join-Path $root '.venv\Scripts\flamethrower.exe') $Project
+} finally {
+    if ($worker -and -not $worker.HasExited) { Stop-Process -Id $worker.Id }
+}

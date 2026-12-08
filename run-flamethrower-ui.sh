@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the Flamethrower launcher UI. Usage: ./run-flamekeeper-ui.sh [project-path]
+# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: ./run-flamethrower-ui.sh [project-path]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,5 +28,11 @@ until [[ "$url" =~ ^amqps?:// ]]; do
 done
 export FLAMETHROWER_RABBITMQ_URL="$url"
 
+worker_id="worker-$(hostname | tr '[:upper:]' '[:lower:]')"
+echo "Starting worker '$worker_id' for $project"
+"$venv_python" -m flamethrower.rabbit_worker --worker-id "$worker_id" --project "$project" &
+worker_pid=$!
+trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
+
 echo "Starting launcher for $project"
-exec "$root/.venv/bin/flamethrower" "$project"
+"$root/.venv/bin/flamethrower" "$project"
