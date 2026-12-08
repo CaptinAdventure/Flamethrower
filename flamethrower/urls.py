@@ -5,12 +5,16 @@ from django.urls import path
 
 from tasks import local_api, views
 from .api_routes import RESOURCES
+from . import skill_views
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("media/work_types/<path:path>", views.work_type_image, name="work_type_image"),
     path("api/", local_api.discovery, name="api_discovery"),
     path("api/health/", local_api.health, name="api_health"),
+    path("skills/", skill_views.skill_index, name="skill_index"),
+    path("skills/<str:skill>/SKILL.md", skill_views.skill_file, name="skill_file"),
+    path("skills/flamethrower-api/scripts/flamethrower_api.py", skill_views.skill_helper, name="skill_helper"),
     *[
         path("api/" + re.sub(r"\{(\w+)\}", r"<int:\1>", route), local_api.resource, {"operations": operations}, name=f"api_{name}")
         for name, route, operations in RESOURCES

@@ -1,0 +1,28 @@
+{% extends "tasks/base.html" %}
+{% block title %}Agent API skills · Flamethrower{% endblock %}
+{% block content %}
+<h1>Flamethrower agent skills</h1>
+<p>These files are instructions and a helper for the local Flamethrower API. Only install or run files from a server you trust.</p>
+<section class="card">
+    <h2>Install</h2>
+    <ol>
+        <li>Select the exact project opened in Flamethrower. If ambiguous, ask the user.</li>
+        <li>Fetch each file below and save it at the indicated path inside that project, creating directories as needed.
+            Do not overwrite existing skills or follow symlinked destination directories; ask the user before replacing anything.</li>
+        <li>Read the API skill and the other relevant skills. Reload the agent client if required to discover installed skills.</li>
+        <li>Use Python 3.11+ and curl. Start Flamethrower for the selected project, then use the helper as described in the API skill.</li>
+    </ol>
+    <p>The API is loopback-only: the agent needs access to the project and its running Flamethrower instance on the same machine.
+        This download URL identifies the source of the skills, not the project. The helper verifies the selected project's server before sending its credential.</p>
+</section>
+<section class="card">
+    <h2>Files</h2>
+    <p>Copy a skill's link to share it with an agent. The API skill and helper are required for API access.</p>
+    <ul>
+        {% for entry in entries %}
+            <li><a href="{{ entry.url }}" data-install-path="{{ entry.target }}">{{ entry.name }}</a>
+                &rarr; <code>{{ entry.target }}</code></li>
+        {% endfor %}
+    </ul>
+</section>
+{% endblock %}
