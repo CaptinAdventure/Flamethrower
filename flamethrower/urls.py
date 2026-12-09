@@ -31,6 +31,7 @@ urlpatterns = [
     path("acps/remove-mcp-rule/", views.remove_mcp_rule, name="remove_mcp_rule"),
     path("acps/remove-fetch-domain/", views.remove_fetch_domain, name="remove_fetch_domain"),
     path("acps/new/", views.acp_create, name="acp_create"),
+    path("acps/discovered/<int:presence_id>/add/", views.acp_add_discovered, name="acp_add_discovered"),
     path("acps/<int:endpoint_id>/edit/", views.acp_edit, name="acp_edit"),
     path("acps/<int:endpoint_id>/delete/", views.acp_delete, name="acp_delete"),
     path("acps/<int:endpoint_id>/check/", views.acp_check, name="acp_check"),

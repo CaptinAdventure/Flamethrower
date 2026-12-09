@@ -76,8 +76,9 @@ machine's Flamethrower checkout:
 bash ./run-worker.sh "/path/to/project" worker-2
 ```
 
-The worker script uses the same environment setup and saved connection string
-as the UI script. Its first argument defaults to the current working
+The worker script uses the same environment setup as the UI script. On a
+remote machine, provide the broker URL there; the saved connection string is
+local to that checkout. Its first argument defaults to the current working
 directory. Its optional second argument is the worker ID, which defaults to
 `worker-<lowercase-hostname>`. Use a distinct ID for each worker, including
 the worker started by the UI script.
@@ -92,9 +93,10 @@ lightweight setup in [RabbitMQ workers](README.md#rabbitmq-workers) instead.
 
 ## 4. Connect and run a task
 
-In the web interface, open **ACPs** and add an endpoint for each worker.
-Set its worker ID to the ID printed by the script, session limit to **1**,
-and enable it. Select **Check connection**; this starts a temporary Copilot
+In the web interface, open **ACPs** and add each discovered worker. The new
+endpoint is disabled and has session limit **1**. Edit it and explicitly
+enable it. Discovery shows recent broker connectivity, not Copilot readiness.
+Select **Check connection**; this starts a temporary Copilot
 process, so Copilot must already be signed in.
 
 Create a task, select its ACP endpoint, and approve its request. Generate or

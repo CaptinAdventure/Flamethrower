@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sys
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from django.views.decorators.http import require_http_methods, require_POST, req
 
 from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status
 from ..forms import AcpEndpointForm, SafeReadPathsForm
-from ..models import AcpEndpoint, AgentRun, RepositorySettings
+from ..models import AcpEndpoint, AgentRun, RepositorySettings, WorkerPresence
 from ..mcp_permissions import valid_mcp_kind
 from .usage import format_cost_amount
 
@@ -55,8 +56,22 @@ def agent_mcp_configuration(request):
 
 
 def acp_list(request, safe_read_paths_form=None):
+    from flamethrower.presence_protocol import TIMEOUT
+    from flamethrower.rabbit_presence import discovery_available
+
     repository_settings = RepositorySettings.objects.get(pk=1)
     endpoints = list(AcpEndpoint.objects.all())
+    available = discovery_available()
+    cutoff = timezone.now() - timedelta(seconds=TIMEOUT)
+    presences = {presence.worker_id: presence for presence in WorkerPresence.objects.all()}
+
+    def presence_status(presence):
+        if not available:
+            return "Discovery unavailable"
+        if presence is None:
+            return "Not seen"
+        return "Connected" if presence.last_seen >= cutoff else "Stale / offline"
+
     runs = AgentRun.objects.filter(
         acp_endpoint__in=endpoints, status__in=RESERVED_RUN_STATUSES,
     ).select_related("task").order_by("-id")
@@ -70,7 +85,14 @@ def acp_list(request, safe_read_paths_form=None):
             "endpoint": endpoint,
             "runs": reserved_runs,
             "status": endpoint_status(endpoint, len(reserved_runs)),
+            "presence": presences.get(endpoint.worker_id),
+            "presence_status": presence_status(presences.get(endpoint.worker_id)),
         })
+    known_ids = {endpoint.worker_id for endpoint in endpoints}
+    unknown_workers = [
+        {"presence": presence, "status": presence_status(presence)}
+        for presence in presences.values() if presence.worker_id not in known_ids
+    ]
     usage_now = timezone.localtime(timezone.now())
     usage_period_start = usage_now.replace(
         day=1, hour=0, minute=0, second=0, microsecond=0,
@@ -113,6 +135,8 @@ def acp_list(request, safe_read_paths_form=None):
         row["usage"] = usage_by_endpoint[row["endpoint"].pk]
     return render(request, "tasks/acp/list.html", {
         "rows": rows,
+        "discovery_available": available,
+        "unknown_workers": unknown_workers,
         "usage_period_start": usage_period_start,
         "allow_safe_operations": repository_settings.allow_safe_operations,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
@@ -122,6 +146,25 @@ def acp_list(request, safe_read_paths_form=None):
             "safe_read_paths": "\n".join(entry["path"] for entry in repository_settings.safe_read_paths),
         }),
     })
+
+
+@require_POST
+def acp_add_discovered(request, presence_id):
+    presence = get_object_or_404(WorkerPresence, pk=presence_id)
+    if AcpEndpoint.objects.filter(worker_id=presence.worker_id).exists():
+        return render(request, "tasks/error.html", {"message": "This worker already has an endpoint."}, status=409)
+    base = f"Worker {presence.worker_id}"
+    name = base
+    suffix = 2
+    while AcpEndpoint.objects.filter(name=name).exists():
+        name = f"{base} ({suffix})"
+        suffix += 1
+    try:
+        AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, session_limit=1, enabled=False)
+    except IntegrityError:
+        return render(request, "tasks/error.html", {"message": "This worker or endpoint name was added concurrently. Refresh and retry."}, status=409)
+    messages.success(request, "Worker added as a disabled ACP endpoint. Enable it before use.")
+    return redirect("acp_list")
 
 
 @require_POST

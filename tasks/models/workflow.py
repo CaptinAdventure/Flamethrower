@@ -58,6 +58,13 @@ class AcpEndpoint(models.Model):
         return f"{self.name} ({self.address})"
 
 
+class WorkerPresence(models.Model):
+    worker_id = models.CharField(max_length=64, unique=True)
+    instance_id = models.UUIDField()
+    version = models.PositiveSmallIntegerField()
+    last_seen = models.DateTimeField()
+
+
 class Approval(models.Model):
     class Kind(models.TextChoices):
         SCOPE = "scope", "Scope"

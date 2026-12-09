@@ -1,5 +1,5 @@
 from .activity import format_activity, tool_call_summary
-from .acps import acp_check, acp_create, acp_delete, acp_edit, acp_list, agent_mcp_configuration, remove_command_prefix, remove_fetch_domain, remove_mcp_rule, set_safe_operations, set_safe_read_paths
+from .acps import acp_add_discovered, acp_check, acp_create, acp_delete, acp_edit, acp_list, agent_mcp_configuration, remove_command_prefix, remove_fetch_domain, remove_mcp_rule, set_safe_operations, set_safe_read_paths
 from .board import lane_order_token, reorder_task, task_list
 from .detail import task_detail
 from .conversations import task_conversation

@@ -11,7 +11,7 @@ from django.urls import reverse
 from ..acp import AcpUnavailable, create_run, mark_endpoint_checked
 from ..agent_scheduler import claim_next_run
 from ..forms import AcpEndpointForm
-from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RepositorySettings, Task
+from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RepositorySettings, Task, WorkerPresence
 
 
 class AcpEndpointTests(TestCase):
@@ -25,6 +25,30 @@ class AcpEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "First")
         self.assertContains(response, "Second")
+
+    def test_discovered_worker_is_not_dispatchable_until_enabled(self):
+        import uuid
+
+        AcpEndpoint.objects.update(enabled=False)
+        presence = WorkerPresence.objects.create(
+            worker_id="new-worker", instance_id=uuid.uuid4(), version=1, last_seen=timezone.now(),
+        )
+        with self.assertRaises(AcpUnavailable):
+            self.create_run_for_task(self.run_task())
+        self.client.post(reverse("acp_add_discovered", args=[presence.pk]))
+        endpoint = AcpEndpoint.objects.get(worker_id="new-worker")
+        with self.assertRaises(AcpUnavailable):
+            self.create_run_for_task(self.run_task())
+        self.first.enabled = True
+        self.first.save(update_fields=["enabled"])
+        run = self.create_run_for_task(self.run_task())
+        self.first.enabled = False
+        self.first.save(update_fields=["enabled"])
+        self.assertIsNone(claim_next_run())
+        endpoint.enabled = True
+        endpoint.save(update_fields=["enabled"])
+        claimed = claim_next_run()
+        self.assertEqual((claimed.pk, claimed.acp_endpoint_id), (run.pk, endpoint.pk))
 
     def test_acp_usage_summary_groups_currencies_and_limits_period_by_run_creation(self):
         task = self.task()

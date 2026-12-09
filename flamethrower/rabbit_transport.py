@@ -5,7 +5,6 @@ import base64
 import json
 import logging
 import os
-import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -13,13 +12,15 @@ from datetime import datetime, timedelta, timezone
 import aio_pika
 import acp
 
+from .presence_protocol import WORKER_ID_RE
+
 
 logger = logging.getLogger(__name__)
 MAX_MESSAGE = 8 * 1024 * 1024
 
 
 def worker_queue(worker_id):
-    if not isinstance(worker_id, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}", worker_id):
+    if not isinstance(worker_id, str) or not WORKER_ID_RE.fullmatch(worker_id):
         raise ValueError("Worker IDs must be 1-64 letters, digits, dots, underscores or hyphens.")
     return f"flamethrower.worker.{worker_id}"
 

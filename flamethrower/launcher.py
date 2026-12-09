@@ -134,11 +134,13 @@ def main():
             with make_server("0.0.0.0", 0, application) as server:
                 from django.conf import settings
                 settings.LOCAL_API_TOKEN = secrets.token_urlsafe(32)
-                stop_worker = worker = stop_scheduler = scheduler = None
+                stop_worker = worker = stop_scheduler = scheduler = stop_presence = presence = None
                 try:
                     with handle_termination(), runtime_record(project / ".flamethrower", server.server_port, settings.LOCAL_API_TOKEN):
                         stop_worker, worker = start_worker()
                         stop_scheduler, scheduler = start_scheduler()
+                        from flamethrower.rabbit_presence import start_presence_listener
+                        stop_presence, presence = start_presence_listener()
                         url = f"http://127.0.0.1:{server.server_port}/"
                         print(f"Project: {project}\nOpen: {url}\nPress Ctrl+C to stop.", flush=True)
                         if not args.no_browser and not webbrowser.open(url):
@@ -148,6 +150,9 @@ def main():
                         except KeyboardInterrupt:
                             print("\nStopped. Active agent work may continue; inspect it before retrying.")
                 finally:
+                    if stop_presence is not None:
+                        stop_presence.set()
+                        presence.join()
                     if stop_scheduler is not None:
                         stop_scheduler.set()
                         scheduler.join()

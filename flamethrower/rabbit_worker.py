@@ -22,6 +22,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+if __package__:
+    from .presence_protocol import EXCHANGE, WORKER_ID_RE, publish_heartbeats
+else:
+    from presence_protocol import EXCHANGE, WORKER_ID_RE, publish_heartbeats
 
 MAX_MESSAGE_SIZE = 8 * 1024 * 1024
 MAX_HTTP_HEADERS = 16 * 1024
@@ -29,7 +33,6 @@ CHANNEL_IDLE_SECONDS = 30
 API_TIMEOUT_SECONDS = 15
 ACP_CWD_METHODS = {"session/new", "session/resume", "session/load"}
 SERVER_QUEUE_RE = re.compile(r"amq\.gen-[A-Za-z0-9_-]+\Z")
-WORKER_ID_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\Z")
 
 
 class ProtocolError(ValueError):
@@ -686,6 +689,7 @@ async def run_worker(worker_id, project, command, session_limit=1):
             auto_delete=True,
         )
         worker.exchange = channel.default_exchange
+        presence_exchange = await channel.declare_exchange(EXCHANGE, aio_pika.ExchangeType.TOPIC, durable=False)
 
         async def consume():
             async with queue.iterator() as messages:
@@ -695,14 +699,18 @@ async def run_worker(worker_id, project, command, session_limit=1):
                         await worker.handle_message(message)
 
         consumer = asyncio.create_task(consume())
+        heartbeat = asyncio.create_task(publish_heartbeats(presence_exchange, worker_id, str(uuid.uuid4())))
         try:
-            await asyncio.wait((consumer, connection.closed()), return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait((consumer, heartbeat, connection.closed()), return_when=asyncio.FIRST_COMPLETED)
             if consumer.done():
                 await consumer
+            if heartbeat.done():
+                await heartbeat
             raise ConnectionError("RabbitMQ connection closed; restart the worker after inspecting interrupted work.")
         finally:
             consumer.cancel()
-            await asyncio.gather(consumer, return_exceptions=True)
+            heartbeat.cancel()
+            await asyncio.gather(consumer, heartbeat, return_exceptions=True)
     finally:
         try:
             results = await asyncio.gather(

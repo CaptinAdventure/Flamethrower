@@ -18,8 +18,8 @@ python3 -m venv .venv
 
 ACP connections use RabbitMQ workers exclusively, including on the launcher
 machine. Configure the broker and start a worker as described under
-**RabbitMQ workers**, then add its worker ID under **ACPs**. Manage endpoints
-there at runtime: add, edit, enable/disable, prioritize, or delete them.
+**RabbitMQ workers**, then add it from the discovered workers under **ACPs**.
+Manage endpoints there at runtime: add, edit, enable/disable, prioritize, or delete them.
 Direct TCP ACP connections and the `--acp-port` launcher option are no longer
 supported. On upgrade, direct endpoints are disabled and their original
 addresses are preserved on historical runs. Configure a real worker ID,
@@ -340,8 +340,8 @@ Configure `FLAMETHROWER_RABBITMQ_URL` in the launcher and worker environments.
 Use an `amqps://` URL with broker credentials and a dedicated virtual host
 for this project. RabbitMQ's default `guest` account is not intended for
 remote connections. Use separate broker accounts and restrict permissions
-to the project's queues; do not put credentials in the repository or
-command arguments. Standard AMQP TLS URL options, including CA settings,
+to the project's queues and presence exchange; do not put credentials in the
+repository or command arguments. Standard AMQP TLS URL options, including CA settings,
 are handled by aio-pika. Do not disable certificate validation.
 
 Start a worker from its activated environment:
@@ -424,10 +424,30 @@ conversation-helper access has not been verified; do not assume agents using
 these adapters can use Flamethrower's task conversation API.
 
 On the launcher machine, set the same broker virtual host in its environment
-and start Flamethrower normally. In **ACPs**, add one endpoint per worker:
+and start Flamethrower normally. In **ACPs**, add each discovered worker as
+a disabled endpoint, then edit it and explicitly enable it. The worker ID
+is prefilled and the session limit is **1**. Manual endpoint entry remains
+available. Presence shows recent broker connectivity only, not Copilot
+readiness. A worker is stale after 20 seconds without a heartbeat; listener
+failures are shown as discovery unavailable. Stale records do not delete
+endpoints or run history.
+Keep worker and launcher clocks synchronized: heartbeats with timestamps more
+than 20 seconds old or more than 5 seconds ahead are rejected.
 
-- Worker ID: the exact `--worker-id` value.
-- Session limit: **1** (required for this first version).
+Workers publish every 5 seconds to the `flamethrower.worker.presence` topic
+exchange. Worker accounts need permission to declare and publish to it.
+The launcher account needs permission to declare the exchange and a temporary
+queue, bind it, and consume from it. Broker policies and account permissions
+are managed separately; the application does not change them. Heartbeats
+contain only the worker ID, a random process instance ID, and protocol version,
+not the broker URL, credentials, a separate hostname, or checkout path. The ID
+is operator-configured and should not contain sensitive information. The
+startup scripts' default worker ID includes the local hostname.
+
+Use a dedicated vhost for each project: shared vhosts share discovery traffic.
+Broker publishers can claim worker IDs. The UI has no login, and adding a
+worker is not authentication; restrict access to the UI and broker to trusted
+networks. Each remote worker still needs its broker address and credentials.
 
 Use **Check connection** after the worker starts. It starts and closes a
 temporary ACP process, so Copilot must be ready even for this check.
