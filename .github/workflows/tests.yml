@@ -9,6 +9,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      rabbitmq:
+        image: rabbitmq:4-alpine
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -20,8 +30,13 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e .
       - name: Run backend tests
+        env:
+          FLAMETHROWER_TEST_RABBITMQ_URL: amqp://guest:guest@127.0.0.1:5672/
         run: |
           python manage.py test \
+            tasks.tests.test_network_permissions \
+            tasks.tests.test_rabbit_transport \
+            tasks.tests.test_rabbit_worker \
             tasks.tests.test_acp_capacity \
             tasks.tests.test_agent_scheduler \
             tasks.tests.test_session_recovery \

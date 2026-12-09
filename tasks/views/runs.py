@@ -12,6 +12,7 @@ from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display, proposal_checks
 from ..command_permissions import command_tokens, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
+from ..network_permissions import reported_fetch_domain
 from ..models import AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
 from ..questions import QUESTION_PAUSE, QuestionForm, answer_question, refresh_wait_state
 from .activity import format_activity
@@ -118,17 +119,22 @@ def resolve_permission(request, permission_id):
         submitted_prefixes = request.POST.getlist("command_prefix")
         command_rule = "command_prefix" in request.POST
         mcp_scope = request.POST.get("mcp_scope")
-        if sum((directory is not None, command_rule, mcp_scope is not None)) > 1:
+        fetch_domain = request.POST.get("fetch_domain")
+        if sum((directory is not None, command_rule, mcp_scope is not None, fetch_domain is not None)) > 1:
             return render(request, "tasks/error.html", {"message": "Choose only one permission rule."}, status=400)
         repository_settings = None
         command_prefixes = []
         mcp_rule = None
-        if directory is not None or command_rule or mcp_scope is not None:
+        if directory is not None or command_rule or mcp_scope is not None or fetch_domain is not None:
             if option["kind"] != "allow_once":
                 return render(request, "tasks/error.html", {"message": "A rule can only be saved when allowing the request."}, status=400)
             if not RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations")):
                 return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
             repository_settings = RepositorySettings.objects.get(pk=1)
+            if fetch_domain is not None and (
+                not fetch_domain or fetch_domain != reported_fetch_domain(permission.tool_call)
+            ):
+                return render(request, "tasks/error.html", {"message": "The domain is invalid or the permission changed. Reload it first."}, status=400)
             if directory is not None and directory not in protected_read_directories(permission.tool_call, repository_settings.safe_read_paths):
                 return render(request, "tasks/error.html", {"message": "The directory is not eligible or the permission changed. Reload it first."}, status=409)
             if command_rule:
@@ -171,6 +177,10 @@ def resolve_permission(request, permission_id):
             if mcp_rule not in repository_settings.allowed_mcp_tools:
                 repository_settings.allowed_mcp_tools.append(mcp_rule)
                 repository_settings.save(update_fields=["allowed_mcp_tools"])
+        elif fetch_domain is not None:
+            if fetch_domain not in repository_settings.allowed_fetch_domains:
+                repository_settings.allowed_fetch_domains.append(fetch_domain)
+                repository_settings.save(update_fields=["allowed_fetch_domains"])
         decision = {"toolCall": permission.tool_call, "selectedOption": option}
         if directory is not None:
             decision.update({
@@ -191,6 +201,11 @@ def resolve_permission(request, permission_id):
                 "origin": "manual_mcp_allowlist", "allowedMcpRule": mcp_rule,
                 "reason": "The request was allowed once and the reported MCP identity was saved for future approvals.",
             })
+        elif fetch_domain is not None:
+            decision.update({
+                "origin": "manual_fetch_allowlist", "allowedFetchDomain": fetch_domain,
+                "reason": "The request was allowed once and its exact domain was saved for future fetch approvals.",
+            })
         RunEvent.objects.create(run_id=permission.run_id, kind="permission decision", content=json.dumps(decision, indent=2, ensure_ascii=False))
         refresh_wait_state(permission.run_id)
     if directory is not None:
@@ -203,4 +218,6 @@ def resolve_permission(request, permission_id):
     elif mcp_rule:
         target = f"{mcp_rule['server']}-{mcp_rule['tool']}" if mcp_rule["tool"] else f"all tools on {mcp_rule['server']}"
         messages.success(request, f"Allowed this request once and enabled automatic approval for {target}.")
+    elif fetch_domain is not None:
+        messages.success(request, f"Allowed this request once and enabled automatic fetch approval for {fetch_domain}.")
     return run_redirect(permission.run)

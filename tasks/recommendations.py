@@ -10,10 +10,11 @@ _ARCHITECT_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_ARCHITECT_PLAN\r?\n(.*?)\r?\nEND_FLAMETHROWER_ARCHITECT_PLAN\s*\Z",
     re.DOTALL,
 )
-_ARCHITECT_JSON_BLOCK = re.compile(
-    r"(?:\A|\n)FLAMETHROWER_ARCHITECT_PLAN_JSON\r?\n(.*?)\r?\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON\s*\Z",
-    re.DOTALL,
-)
+_ARCHITECT_JSON_MARKER = "FLAMETHROWER_ARCHITECT_PLAN_JSON"
+_ARCHITECT_JSON_START = re.compile(rf"(?<!END_){_ARCHITECT_JSON_MARKER}")
+_ARCHITECT_JSON_END = re.compile(rf"END_{_ARCHITECT_JSON_MARKER}")
+# Agents sometimes wrap the JSON in a Markdown fence despite instructions.
+_FENCE = re.compile(r"\A```[a-zA-Z]*\s*|\s*```\Z")
 _PROJECT_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_PROJECT_ANSWER\r?\n(.*?)\r?\nEND_FLAMETHROWER_PROJECT_ANSWER\s*\Z",
     re.DOTALL,
@@ -59,32 +60,68 @@ def architect_plan(text):
 
 
 def structured_architect_plan(text):
-    match = _ARCHITECT_JSON_BLOCK.search(text)
-    if not match or not unique_marker_lines(text, "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON"):
-        return None
+    return parse_architect_plan(text)[0]
+
+
+def parse_architect_plan(text):
+    """Return (plan, error); error is "" when the text has no JSON plan block."""
+    starts = list(_ARCHITECT_JSON_START.finditer(text))
+    ends = list(_ARCHITECT_JSON_END.finditer(text))
+    if not starts and not ends:
+        return None, ""
+    if len(starts) != 1 or len(ends) != 1:
+        return None, (
+            f"Use exactly one {_ARCHITECT_JSON_MARKER} block; found {len(starts)} start and {len(ends)} end markers."
+        )
+    start, end = starts[0], ends[0]
+    if end.start() < start.end():
+        return None, f"END_{_ARCHITECT_JSON_MARKER} appears before {_ARCHITECT_JSON_MARKER}."
+    if text[end.end():].strip():
+        return None, f"Put nothing after END_{_ARCHITECT_JSON_MARKER}; the block must end the response."
+    body = _FENCE.sub("", text[start.end():end.start()].strip()).strip()
+    if not body:
+        return None, "The plan block is empty."
     try:
-        data = json.loads(match.group(1))
+        data = json.loads(body)
+    except json.JSONDecodeError as error:
+        return None, f"The plan block is not valid JSON: {error.msg} at line {error.lineno}, column {error.colno}."
     except (ValueError, RecursionError):
-        return None
+        return None, "The plan block is not valid JSON."
+    error = _architect_schema_error(data)
+    return (None, error) if error else (data, "")
+
+
+def _architect_schema_error(data):
     sections = ("affected_components", "dependencies", "risks", "permissions", "verification", "alternatives")
-    if not isinstance(data, dict) or set(data) != {"summary", "design", "diagrams", "unverified", *sections}:
-        return None
+    if not isinstance(data, dict):
+        return "The plan JSON must be an object."
+    expected = {"summary", "design", "diagrams", "unverified", *sections}
+    missing, extra = sorted(expected - set(data)), sorted(set(data) - expected)
+    if missing or extra:
+        return "; ".join(filter(None, (
+            missing and "Missing fields: " + ", ".join(missing),
+            extra and "Unexpected fields: " + ", ".join(extra),
+        ))) + "."
+
     def valid_text(value, limit=20000):
         return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
-    if not all(valid_text(data[key]) for key in ("summary", "design")):
-        return None
-    if any(not isinstance(data[key], list) or len(data[key]) > 20 or not all(valid_text(item) for item in data[key]) for key in sections):
-        return None
+
+    for key in ("summary", "design"):
+        if not valid_text(data[key]):
+            return f"{key} must be a non-empty string of at most 20000 characters."
+    for key in sections:
+        if not isinstance(data[key], list) or len(data[key]) > 20 or not all(valid_text(item) for item in data[key]):
+            return f"{key} must be an array of at most 20 non-empty strings."
     if not isinstance(data["diagrams"], list) or len(data["diagrams"]) != 2 or not all(valid_text(item) for item in data["diagrams"]):
-        return None
+        return "diagrams must be an array of exactly two non-empty Mermaid sources."
     if not isinstance(data["unverified"], list) or len(data["unverified"]) > 20:
-        return None
-    for item in data["unverified"]:
+        return "unverified must be an array of at most 20 objects."
+    for index, item in enumerate(data["unverified"]):
         if not isinstance(item, dict) or set(item) != {"title", "question", "context"}:
-            return None
+            return f"unverified[{index}] must have exactly the fields title, question, and context."
         if not valid_text(item["title"], 200) or not valid_text(item["question"]) or not valid_text(item["context"]):
-            return None
-    return data
+            return f"unverified[{index}] needs a title of at most 200 characters and non-empty question and context."
+    return ""
 
 
 def format_architect_plan(data):

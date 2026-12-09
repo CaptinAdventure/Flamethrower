@@ -14,6 +14,7 @@ from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
 from ..command_permissions import reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
+from ..network_permissions import reported_fetch_domain
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
 from ..questions import QuestionForm
@@ -127,6 +128,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         "fallback_response_truncated": fallback_response_truncated,
         "fallback_run_url": fallback_run_url,
         "mcp_approval_tool": mcp_approval_tool,
+        "fetch_approval_domain": reported_fetch_domain(permission.tool_call) if permission and directory_approval_option and not current_run.cancel_requested else None,
         "mcp_kind_mismatch": reported_mcp_kind_mismatch(permission.tool_call) if mcp_approval_tool else None,
         "directory_approval_option": directory_approval_option,
         "directory_approval_paths": directory_approval_paths,

@@ -117,6 +117,7 @@ def acp_list(request, safe_read_paths_form=None):
         "allow_safe_operations": repository_settings.allow_safe_operations,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
         "allowed_mcp_tools": repository_settings.allowed_mcp_tools,
+        "allowed_fetch_domains": repository_settings.allowed_fetch_domains,
         "safe_read_paths_form": safe_read_paths_form if safe_read_paths_form is not None else SafeReadPathsForm(initial={
             "safe_read_paths": "\n".join(entry["path"] for entry in repository_settings.safe_read_paths),
         }),
@@ -161,6 +162,21 @@ def set_safe_read_paths(request):
                 "message": "Repository settings are unavailable.",
             }, status=409)
     messages.success(request, "Additional automatic read/search paths saved.")
+    return redirect("acp_list")
+
+
+@require_POST
+def remove_fetch_domain(request):
+    domain = request.POST.get("domain")
+    with transaction.atomic():
+        if not RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations")):
+            return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
+        repository_settings = RepositorySettings.objects.get(pk=1)
+        if domain not in repository_settings.allowed_fetch_domains:
+            return render(request, "tasks/error.html", {"message": "The domain is no longer saved."}, status=409)
+        repository_settings.allowed_fetch_domains.remove(domain)
+        repository_settings.save(update_fields=["allowed_fetch_domains"])
+    messages.success(request, "Fetch domain removed.")
     return redirect("acp_list")
 
 

@@ -21,6 +21,10 @@
     <pre class="content permission-details"><code>{{ tool_summary.command }}</code></pre>
 {% endif %}
 
+{% if tool_summary.url %}
+    <p><strong>Reported URL:</strong> <code>{{ tool_summary.url }}</code></p>
+{% endif %}
+
 {% if tool_summary.paths %}
     <p><strong>Paths reported by the agent:</strong></p>
     <ul>
@@ -40,7 +44,7 @@
     <pre class="content permission-details">{{ output }}</pre>
 {% endfor %}
 
-{% if permission_prompt and not tool_summary.command and not tool_summary.paths and not tool_summary.input_text %}
+{% if permission_prompt and not tool_summary.command and not tool_summary.paths and not tool_summary.input_text and not tool_summary.url %}
     <p>The agent did not provide a command or path in the summary. Check the full details before deciding.</p>
 {% endif %}
 

@@ -1,8 +1,10 @@
 # Flamethrower
 
-Local, single-owner change planning with an initial Copilot ACP execution
-path. Requests, plans, approvals and run activity are stored in the project's
-`.flamethrower/` SQLite database.
+A personal command center where one developer directs AI coding agents across
+all their machines, approving each plan, change and review before work moves
+forward. Flamethrower is built for a single owner, not a team. Requests, plans,
+approvals and run activity are stored in the project's `.flamethrower/` SQLite
+database.
 
 ## Run
 
@@ -41,13 +43,22 @@ configured provider.
 When an agent needs clarification, the task waits for a human answer. Supported
 ACP form questions and explicitly marked questions appear on the task page; the
 answer is sent to the same live session. An ambiguous response without a
-recognized completion signal also waits for review instead of advancing. An
-answer does not approve changes to the request, plan, or tool permissions.
+recognized completion signal also waits for review instead of advancing. If an
+Architect plan block is malformed, Flamethrower tells the agent why and asks it
+to resend the block once; a second rejection waits for review with the reason.
+An answer does not approve changes to the request, plan, or tool permissions.
 If the application stops while waiting, the original question is cancelled and
 the interrupted run requires review. ACP form elicitation is an unstable
 protocol feature and depends on the agent supporting it.
 
-Worker permission requests require manual approval. Saved repository paths,
+Worker permission requests require manual approval unless a reported HTTP/HTTPS
+fetch matches a saved domain. For eligible URL requests, choose **Allow once**,
+**Always allow &lt;domain&gt;**, or **Deny**. Domain rules apply to the exact host
+across tasks and workers in this repository, including any path and port, but
+not subdomains or shell commands. Remove saved domains under **ACPs**.
+URLs are agent-reported; rules do not enforce redirect destinations.
+
+Saved repository paths,
 command-prefix rules, and MCP-tool rules remain visible under **ACPs**, but
 Flamethrower does not apply them to worker runs: the launcher cannot validate
 another machine's filesystem paths. Copilot's own saved permissions remain in
@@ -352,6 +363,66 @@ worker terminal open throughout the demo. On Windows, use a native executable
 such as `copilot.exe`; `.cmd` and `.bat` launchers are rejected rather than
 silently invoking a shell.
 
+### Junie and Claude workers
+
+Run one worker and configure one endpoint for each provider. Authenticate each
+provider on its worker machine before starting its worker. Provider credentials
+stay in the worker's environment or provider account; do not put them in
+RabbitMQ commands or endpoint records. The worker passes its environment to the
+ACP process, except that it removes `FLAMETHROWER_RABBITMQ_URL`.
+
+#### Junie
+
+Install Junie CLI on the worker using the [Junie installation guide](https://junie.jetbrains.com/docs/junie-cli.html).
+Start `junie` interactively once and complete authentication with a JetBrains
+account, a Junie API key, or a supported BYOK provider. Then start the worker
+with Junie's documented ACP mode:
+
+```text
+python -m flamethrower.rabbit_worker --worker-id junie-mac --project "<absolute local checkout>" --command junie --acp true
+```
+
+Junie CLI documents Windows, macOS, and Linux. Flamethrower's documented
+RabbitMQ worker platforms are Windows and macOS. On Windows, the worker cannot
+launch a Junie `.cmd` or `.bat` wrapper; use a native Junie executable or run
+this worker on macOS.
+
+#### Claude
+
+Use the [ACP adapter for the Claude Agent SDK](https://github.com/agentclientprotocol/claude-agent-acp).
+Download the standalone executable archive for the worker OS from its
+[releases](https://github.com/agentclientprotocol/claude-agent-acp/releases).
+The archive includes `claude-agent-acp` and the Claude CLI it runs; keep both
+files together. The standalone archive does not require Node.js. The adapter
+also supports installing the `@agentclientprotocol/claude-agent-acp` npm
+package, which requires Node.js 22 or later, but do not use a Windows `.cmd`
+launcher with this worker.
+
+Configure Claude authentication on the worker as described in the
+[Claude Agent SDK authentication guide](https://code.claude.com/docs/en/agent-sdk/quickstart#set-your-api-key).
+For Anthropic, set `ANTHROPIC_API_KEY` in the worker environment. The SDK
+supports other provider-specific credentials; keep those on the worker too.
+Do not assume a Claude.ai subscription login can be used by a third-party SDK
+adapter.
+
+On macOS, start the worker with:
+
+```text
+python -m flamethrower.rabbit_worker --worker-id claude-mac --project "<absolute local checkout>" --command claude-agent-acp
+```
+
+On Windows, pass the path to the archive's native `claude-agent-acp` executable
+instead of a `.cmd` or `.bat` launcher:
+
+```text
+python -m flamethrower.rabbit_worker --worker-id claude-windows --project "<absolute local checkout>" --command "<path to native claude-agent-acp executable>"
+```
+
+Create one endpoint for each worker ID and select the intended endpoint on each
+task. Automatic endpoint selection does not route by provider. Provider
+conversation-helper access has not been verified; do not assume agents using
+these adapters can use Flamethrower's task conversation API.
+
 On the launcher machine, set the same broker virtual host in its environment
 and start Flamethrower normally. In **ACPs**, add one endpoint per worker:
 
@@ -404,9 +475,10 @@ the heartbeat timeout. Already launched tools or external effects may remain:
 inspect both checkouts and processes before acknowledging or retrying.
 Restart the worker after a broker disconnection.
 
-Repository automatic tool-approval rules are not applied to RabbitMQ runs.
-Resolve permissions manually; the launcher cannot validate another machine's
-filesystem paths. Copilot's own saved permissions remain in effect.
+Saved fetch-domain rules apply to RabbitMQ runs. Other repository automatic
+tool-approval rules are not applied: the launcher cannot validate another
+machine's filesystem paths. Resolve those permissions manually.
+Copilot's own saved permissions remain in effect.
 
 The existing one-active-run-per-task restriction remains. For a sequential
 two-machine demo, finish the first run, inspect its comments and files, transfer

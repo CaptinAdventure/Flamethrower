@@ -42,6 +42,7 @@ def tool_call_summary(tool_call):
         "title": tool_call.get("title", "") if isinstance(tool_call.get("title"), str) else "",
         "status": tool_call.get("status", "") if isinstance(tool_call.get("status"), str) else "",
         "command": "",
+        "url": raw.get("url", "") if kind == "fetch" and isinstance(raw, dict) and isinstance(raw.get("url"), str) else "",
         "paths": [],
         "input_text": "",
         "output": [],

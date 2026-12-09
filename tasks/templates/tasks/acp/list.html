@@ -2,9 +2,22 @@
 {% block title %}ACPs · Flamethrower{% endblock %}
 {% block content %}
 <div class="heading">
-  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval; the saved automatic approval rules below are not applied to worker runs.</p></div>
+  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval unless a reported URL fetch matches a saved domain. Saved read/search, command-prefix, and MCP rules are not applied to worker runs.</p></div>
   <a class="button" href="{% url 'acp_create' %}">Add ACP</a>
 </div>
+<section class="card">
+  <h2>Saved fetch-domain approval rules</h2>
+  <p>HTTP/HTTPS fetches to these exact hosts are automatically approved across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; rules do not enforce redirect destinations or sandbox network access.</p>
+  {% for domain in allowed_fetch_domains %}
+    <form method="post" action="{% url 'remove_fetch_domain' %}" class="actions">
+      {% csrf_token %}
+      <code>{{ domain }}</code>
+      <button type="submit" name="domain" value="{{ domain }}" class="secondary">Remove</button>
+    </form>
+  {% empty %}
+    <p>No fetch domains allowed. Save a domain from an eligible permission request.</p>
+  {% endfor %}
+</section>
 <section class="card">
   <h2>Saved repository read/search permissions</h2>
   <p>These settings are retained for existing configuration but are not applied to worker runs. The launcher cannot validate another machine's filesystem paths; approve worker permission requests manually.</p>

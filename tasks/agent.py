@@ -26,9 +26,12 @@ from .acp import mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .command_permissions import matching_command_prefixes
 from .mcp_permissions import matching_mcp_rule, reported_mcp_kind_mismatch, reported_mcp_tool
+from .network_permissions import matching_fetch_domain
 from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
-from .recommendations import architect_plan, developer_complete, final_agent_report, project_answer, question_text
+from .recommendations import (
+    architect_plan, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -259,15 +262,17 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
         # setting and cancellation cannot race this decision.
         if not active_run.update(cancel_requested=F("cancel_requested")):
             return None
-        if active_run.filter(acp_endpoint__isnull=False).exists():
-            return None
         repository_settings = RepositorySettings.objects.get(pk=1)
+        fetch_domain = matching_fetch_domain(tool_call, repository_settings.allowed_fetch_domains)
+        worker_run = active_run.filter(acp_endpoint__isnull=False).exists()
+        if worker_run and not fetch_domain:
+            return None
         mcp_mismatch = reported_mcp_tool(tool_call) and reported_mcp_kind_mismatch(tool_call)
-        prefixes = None if mcp_mismatch else matching_command_prefixes(tool_call, repository_settings.allowed_command_prefixes)
-        mcp_rule = matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
+        prefixes = None if worker_run or mcp_mismatch else matching_command_prefixes(tool_call, repository_settings.allowed_command_prefixes)
+        mcp_rule = None if worker_run else matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
         origin = tool_call.get("originToolCall")
         safe_read = (
-            not mcp_mismatch and repository_settings.allow_safe_operations
+            not worker_run and not mcp_mismatch and repository_settings.allow_safe_operations
             and tool_call.get("kind") in ("read", "search")
             and (
                 "originToolCall" not in tool_call
@@ -275,7 +280,7 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
             )
             and _safe_read_locations(tool_call, repository_settings.safe_read_paths)
         )
-        if not prefixes and not safe_read and not mcp_rule:
+        if not prefixes and not safe_read and not mcp_rule and not fetch_domain:
             return None
         permission = PermissionRequest.objects.create(
             run_id=run_id, tool_call=tool_call, options=options,
@@ -288,12 +293,14 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
                 "toolCall": tool_call,
                 "selectedOption": option,
                 "automatic": True,
-                "origin": "repository_mcp_policy" if mcp_rule else "repository_command_policy" if prefixes else "repository_safe_read_policy",
-                "reason": "The reported MCP tool matched a saved rule." if mcp_rule else
+                "origin": "repository_fetch_policy" if fetch_domain else "repository_mcp_policy" if mcp_rule else "repository_command_policy" if prefixes else "repository_safe_read_policy",
+                "reason": "The reported fetch URL matched an exact saved domain." if fetch_domain else
+                          "The reported MCP tool matched a saved rule." if mcp_rule else
                           "Every reported command matched a saved prefix." if prefixes else
                           "Every reported location resolved within the configured project directory "
                           "or matched an explicitly allowed file or directory.",
                 **({"allowedMcpRule": mcp_rule} if mcp_rule else {}),
+                **({"allowedFetchDomain": fetch_domain} if fetch_domain else {}),
                 **({"allowedCommandPrefixes": prefixes} if prefixes else {}),
                 **({"allowedCommandPrefix": prefixes[0]} if prefixes and len(prefixes) == 1 else {}),
             }, indent=2, ensure_ascii=False),
@@ -443,7 +450,7 @@ class RunClient(Client):
         )
         if (
             allow_once
-            and (details.get("kind") in ("read", "search", "execute") or reported_mcp_tool(details))
+            and (details.get("kind") in ("read", "search", "execute", "fetch") or reported_mcp_tool(details))
         ):
             selected = await auto_approve_safe_operation(self.run_id, details, choices, allow_once)
             if selected is not None:
@@ -535,6 +542,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             await save_event(run_id, "status", "ACP does not advertise session title support; title not set.")
         await stop_if_cancelled(run_id)
         monitor = asyncio.create_task(watch_cancel(connection, session_id, run_id))
+        format_retried = False
         while True:
             prompt_task = asyncio.ensure_future(connection.prompt(session_id=session_id, prompt=[TextContentBlock(text=prompt)]))
             done, _ = await asyncio.wait([prompt_task, monitor], return_when=asyncio.FIRST_COMPLETED)
@@ -575,9 +583,22 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             )
             if not question and complete:
                 break
+            plan_error = parse_architect_plan(text)[1] if stage == Task.Stage.ARCHITECT and not question else ""
+            if plan_error:
+                await save_event(run_id, "status", f"Architect plan block rejected: {plan_error}")
+            if plan_error and not format_retried:
+                format_retried = True
+                prompt = (
+                    f"Flamethrower could not accept your FLAMETHROWER_ARCHITECT_PLAN_JSON block: {plan_error}\n"
+                    "Do not change the design or do more investigation. Resend the same plan as exactly one block "
+                    "that ends your response: the start marker on its own line, valid JSON in the required format "
+                    "without a Markdown fence, then END_FLAMETHROWER_ARCHITECT_PLAN_JSON on its own line."
+                )
+                continue
             message = question or (
                 "The agent did not provide a recognized completion or question. "
-                "Its latest response is shown below when available. Review the run activity and provide guidance "
+                + (f"Its architect plan block was rejected: {plan_error} " if plan_error else "")
+                + "Its latest response is shown below when available. Review the run activity and provide guidance "
                 "or ask the agent to clarify its blocker before it continues."
             )
             question_id = await sync_to_async(create_question, thread_sensitive=True)(

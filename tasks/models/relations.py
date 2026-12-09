@@ -84,6 +84,7 @@ class RepositorySettings(models.Model):
     safe_read_paths = models.JSONField(default=list, blank=True)
     allowed_command_prefixes = models.JSONField(default=list, blank=True)
     allowed_mcp_tools = models.JSONField(default=list, blank=True)
+    allowed_fetch_domains = models.JSONField(default=list, blank=True)
 
     class Meta:
         constraints = [

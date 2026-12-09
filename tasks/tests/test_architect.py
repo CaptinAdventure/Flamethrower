@@ -346,6 +346,28 @@ class StructuredArchitectTests(TestCase):
         self.assertIn("## Unverified checks", source)
         self.assertNotIn("</script>", match.group(1))
 
+    def test_json_framing_tolerates_adjacent_marker_and_fence_and_explains_rejections(self):
+        from ..recommendations import parse_architect_plan
+        body = json.dumps(self.data)
+        start, end = "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+        for text in (
+            f"Done.\n{start}\n{body}{end}",
+            f"{start}\n```json\n{body}\n```\n{end}\n",
+        ):
+            self.assertEqual(parse_architect_plan(text), (self.data, ""))
+        self.assertEqual(parse_architect_plan("No plan here."), (None, ""))
+        cases = {
+            f"{start}\n{body}\n{end}\n{start}\n{body}\n{end}": "found 2 start and 2 end markers",
+            f"{start}\n{body}\n{end}\nThanks!": "Put nothing after",
+            f"{start}\n{{\"summary\": }}\n{end}": "not valid JSON: Expecting value at line 1",
+            self.report({key: value for key, value in self.data.items() if key != "risks"}): "Missing fields: risks",
+            self.report({**self.data, "diagrams": ["graph TD\n A-->B"]}): "exactly two",
+        }
+        for text, reason in cases.items():
+            plan, error = parse_architect_plan(text)
+            self.assertIsNone(plan)
+            self.assertIn(reason, error)
+
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_running_investigation_marks_check_in_current_and_historic_views(self, wake):
         check = self.finish_proposal()
@@ -502,6 +524,49 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         self.assertFalse(check.resolved)
         self.assertContains(self.client.get(reverse("architect_check_detail", args=[task.pk, check.pk])), "Evidence found.")
         self.assertContains(self.client.get(reverse("project_run_detail", args=[run.pk])), "Architect investigation")
+
+    def test_rejected_plan_block_is_retried_once_with_the_reason(self):
+        from ..agent import run_agent, save_event
+
+        endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        run = AgentRun.objects.create(
+            task=task, stage="architect", task_version=0, request_snapshot="Build it", plan_snapshot="", status="running",
+        )
+        data = {
+            "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
+            "risks": [], "permissions": [], "verification": [], "alternatives": [],
+            "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"], "unverified": [],
+        }
+        replies = [
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps({**data, "diagrams": []}) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+        ]
+        prompts = []
+        connection = MagicMock()
+        connection.initialize = AsyncMock(return_value=SimpleNamespace(
+            protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
+        ))
+        connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="architect-session"))
+        connection.close = AsyncMock()
+        connection.cancel = AsyncMock()
+
+        async def prompt(**kwargs):
+            prompts.append(kwargs["prompt"][0].text)
+            await save_event(run.pk, "message", replies[len(prompts) - 1])
+            return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+        connection.prompt = AsyncMock(side_effect=prompt)
+        writer = MagicMock()
+        writer.wait_closed = AsyncMock()
+        with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
+            patch("tasks.agent.connect_worker", return_value=connection):
+            async_to_sync(run_agent)(run.pk, "Design it", endpoint.pk, run.stage)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("exactly two non-empty Mermaid sources", prompts[1])
+        self.assertTrue(run.events.filter(kind="status", content__startswith="Architect plan block rejected:").exists())
 
 
 class ArchitectInvestigationSchedulingTests(TransactionTestCase):
