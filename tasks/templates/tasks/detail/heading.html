@@ -26,6 +26,7 @@
             {% endif %}
         </div>
         {% if inline_title_edit %}<p class="task-title-status muted" role="status" data-title-status aria-live="polite"></p>{% endif %}
+        <span class="badge">{{ task.get_kind_display }}</span>
         <span class="badge">{% include "tasks/components/work_type.html" with work_type=task.work_type show_title=True only %}</span>
         <span class="badge">{{ task.get_stage_display }}</span>
         <span class="badge">{{ task.get_status_display }}</span>

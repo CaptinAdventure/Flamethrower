@@ -78,7 +78,7 @@ class DeferredTaskTests(TestCase):
         text = "Mention `END_FLAMETHROWER_DEFERRED_TASKS`.\n" + block([{"title": "Later", "request": "Separate work"}])
         self.assertEqual(parse_deferred_tasks(text), ([("Later", "Separate work", "related")], ""))
 
-    def test_in_turn_prerequisite_and_follow_up_are_saved_with_correct_direction(self):
+    def test_in_turn_prerequisite_is_rejected_atomically_while_work_is_running(self):
         self.source.stage = Task.Stage.REVIEW
         self.source.save(update_fields=["stage"])
         text = block([
@@ -86,19 +86,26 @@ class DeferredTaskTests(TestCase):
             {"title": "Follow-up", "request": "Needed later", "relationship": "follow_up"},
         ])
         result = handle_deferred_block(self.run.pk, text)
+        self.assertIn("Stop the dependent task", result)
+        self.assertFalse(DeferredTask.objects.exists())
+        self.assertFalse(TaskLink.objects.exists())
+        self.assertTrue(self.run.events.filter(kind="task protocol").exists())
+
+    def test_in_turn_follow_up_is_saved_with_correct_direction(self):
+        self.source.stage = Task.Stage.REVIEW
+        self.source.save(update_fields=["stage"])
+        text = block([{"title": "Follow-up", "request": "Needed later", "relationship": "follow_up"}])
+        result = handle_deferred_block(self.run.pk, text)
         tasks = list(DeferredTask.objects.select_related("task").order_by("position"))
-        self.assertEqual([item.task.title for item in tasks], ["Prerequisite", "Follow-up"])
+        self.assertEqual([item.task.title for item in tasks], ["Follow-up"])
         self.assertTrue(TaskLink.objects.filter(
-            source=tasks[0].task, target=self.source, link_type__name="Blocks",
-        ).exists())
-        self.assertTrue(TaskLink.objects.filter(
-            source=self.source, target=tasks[1].task, link_type__name="Blocks",
+            source=self.source, target=tasks[0].task, link_type__name="Blocks",
         ).exists())
         self.assertIn(f'"taskId": {tasks[0].task_id}', result)
         self.assertTrue(self.run.events.filter(kind="task protocol").exists())
         self.report(block([{"title": "Another", "request": "Later"}]))
         complete_run(self.run.pk, "end_turn")
-        self.assertEqual(list(self.run.deferred_tasks.values_list("position", flat=True)), [0, 1, 2])
+        self.assertEqual(list(self.run.deferred_tasks.values_list("position", flat=True)), [0, 1])
 
     def test_in_turn_invalid_and_stale_blocks_do_not_create_tasks(self):
         self.source.stage = Task.Stage.REVIEW

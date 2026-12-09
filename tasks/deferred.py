@@ -1,6 +1,7 @@
 import json
 import re
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -122,15 +123,19 @@ def handle_deferred_block(run_id, text):
         if warning:
             result = {"error": warning}
         else:
-            created = _create_reported_tasks(run, tasks)
-            result = {"tasks": [
-                {"taskId": item.pk, "relationship": spec[2]} for item, spec in zip(created, tasks)
-            ]}
+            try:
+                with transaction.atomic():
+                    created = _create_reported_tasks(run, tasks)
+                result = {"tasks": [
+                    {"taskId": item.pk, "relationship": spec[2]} for item, spec in zip(created, tasks)
+                ]}
+            except ValidationError as error:
+                result = {"error": "; ".join(error.messages)}
         response = json.dumps(result, ensure_ascii=False)
         RunEvent.objects.create(run=run, kind="task protocol", content=response)
     return (
         f"Flamethrower deferred-task result:\n{response}\n\n"
-        "Drafts and links are saved immediately, but drafts require human approval and links do not enforce execution order. "
+        "Drafts and links are saved immediately, but drafts require human approval and dependency links enforce execution order. "
         "They do not complete the approved work. Correct errors or continue using the original question or completion format."
     )
 
@@ -166,4 +171,12 @@ def complete_run(run_id, stop_reason):
                 updated_at=timezone.now(),
             )
         if tasks and not warning:
-            _create_reported_tasks(run, tasks)
+            try:
+                with transaction.atomic():
+                    _create_reported_tasks(run, tasks)
+            except ValidationError as error:
+                AgentRun.objects.filter(pk=run_id).update(deferred_tasks_warning="; ".join(error.messages))
+                Task.objects.filter(pk=run.task_id, automatic_pause_reason="").update(
+                    automatic_pause_reason="Deferred-task report could not be applied. Inspect the run before continuing the workflow.",
+                    updated_at=timezone.now(),
+                )

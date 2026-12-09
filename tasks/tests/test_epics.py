@@ -1,0 +1,714 @@
+import json
+from unittest.mock import patch
+
+from django.core.exceptions import ValidationError
+from django.test import TestCase
+from django.urls import reverse
+
+from ..automation import continue_automatic_task
+from ..breakdown import END, START, parse_breakdown
+from ..dependencies import execution_block_reason, wake_dependents
+from ..models import AcpEndpoint, AgentRun, GateDecision, LinkType, RunEvent, Task, TaskLink
+from ..agent_scheduler import claim_next_run
+from ..architect_tasks import handle_task_block
+
+
+class EpicWorkflowTests(TestCase):
+    def setUp(self):
+        AcpEndpoint.objects.create(name="Worker", worker_id="worker", enabled=True)
+        self.epic = Task.objects.create(
+            kind=Task.Kind.EPIC, title="Epic", request="Change", plan="Design",
+            stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED,
+        )
+        self.data = {
+            "tasks": [
+                {"key": "a", "title": "First", "request": "First scope", "plan": "First plan"},
+                {"key": "b", "title": "Second", "request": "Second scope", "plan": "Second plan"},
+            ],
+            "links": [{"source": "a", "target": "b", "type": "blocks"}],
+        }
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_plan_to_approved_breakdown_and_dependencies(self, wake):
+        response = self.client.post(reverse("approve_plan", args=[self.epic.pk]), {"version": 0, "stage_version": 0})
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.BREAKDOWN)
+        run = self.epic.runs.get()
+        self.assertEqual(run.stage, Task.Stage.BREAKDOWN)
+        self.assertIn("FLAMETHROWER_BREAKDOWN", run.initial_prompt)
+        run.status = AgentRun.Status.COMPLETED
+        run.save(update_fields=["status"])
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        self.assertFalse(self.epic.children.exists())
+        response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(response, "Approve and create tasks")
+        self.assertContains(response, "<summary data-breakdown-summary>First</summary>", html=True)
+        self.assertContains(response, "<summary data-breakdown-summary>Second</summary>", html=True)
+        self.assertContains(response, "First scope")
+        self.assertContains(response, "First plan")
+        self.assertContains(response, "First (a)")
+        self.assertContains(response, "Second (b)")
+        self.assertContains(response, "Advanced: add or remove tasks or edit relationships")
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(self.data),
+        })
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
+        first = self.epic.children.get(title="First")
+        second = self.epic.children.get(title="Second")
+        self.assertEqual(second.state, Task.State.PLAN_APPROVED)
+        self.assertIn(str(first.pk), execution_block_reason(second))
+        first.status = Task.Status.DONE
+        first.finished = True
+        first.save(update_fields=["status", "finished"])
+        self.assertEqual(execution_block_reason(second), "")
+        index = self.client.get(reverse("task_list"))
+        epic_row = next(item["task"] for item in index.context["items"] if item["task"].pk == self.epic.pk)
+        self.assertEqual((epic_row.child_total, epic_row.child_done, epic_row.child_abandoned), (2, 1, 0))
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_collapsible_task_edits_are_approved_with_original_links(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        values = {
+            "version": self.epic.version, "stage_version": self.epic.stage_version, "run_id": run.pk,
+            "approval_mode": "details",
+            "task_0_title": "Edited first", "task_0_request": "Edited scope", "task_0_plan": "Edited plan",
+            "task_1_title": "Second", "task_1_request": "Second scope", "task_1_plan": "Second plan",
+        }
+        missing = dict(values)
+        del missing["task_1_plan"]
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), missing)
+        self.assertContains(response, "A task field is missing", status_code=400)
+        self.assertFalse(self.epic.children.exists())
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), values)
+        self.assertEqual(response.status_code, 302)
+        first = self.epic.children.get(title="Edited first")
+        second = self.epic.children.get(title="Second")
+        self.assertEqual(first.request, "Edited scope")
+        self.assertIn("Edited plan", first.plan)
+        self.assertTrue(TaskLink.objects.filter(source=first, target=second, link_type__is_dependency=True).exists())
+
+    def test_breakdown_preview_escapes_task_content(self):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        self.data["tasks"][0].update(title="<script>title</script>", request="</textarea><script>bad</script>")
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(response, "&lt;script&gt;title&lt;/script&gt;")
+        self.assertContains(response, "&lt;/textarea&gt;&lt;script&gt;bad&lt;/script&gt;")
+        self.assertNotContains(response, "<script>title</script>")
+
+    def test_rejects_bad_breakdown(self):
+        self.data["links"][0]["target"] = "missing"
+        _, error = parse_breakdown(f"{START}\n{json.dumps(self.data)}\n{END}")
+        self.assertIn("unknown", error)
+
+    def test_epic_tasks_use_linked_task_rows_and_show_blockers(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        first = Task.objects.create(title="First child", request="First scope", parent=self.epic)
+        second = Task.objects.create(title="Second child", request="Second scope", parent=self.epic)
+        TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
+        response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(response, 'aria-label="Epic tasks"')
+        self.assertContains(response, f'title="#{first.pk} First child" data-task-preview-trigger')
+        self.assertContains(response, "summary-task-row")
+        self.assertContains(response, f"Waiting for prerequisites: #{first.pk}")
+        self.assertContains(response, "0 done, 0 abandoned / 2 tasks")
+
+    def test_descriptive_parent_links_are_rejected_but_dependencies_are_preserved(self):
+        parent = Task.objects.create(title="Parent", request="Work")
+        child = Task.objects.create(title="Child", request="Work", parent=parent)
+        relates = LinkType.objects.get(name="Relates")
+        for source, target in ((parent, child), (child, parent)):
+            with self.subTest(source=source.pk):
+                with self.assertRaisesMessage(ValidationError, "already have a hierarchy relationship"):
+                    TaskLink.objects.create(source=source, target=target, link_type=relates)
+        response = self.client.post(reverse("add_task_link", args=[parent.pk]), {
+            "relation": f"{relates.pk}:out", "target": child.pk,
+        })
+        self.assertContains(response, "already have a hierarchy relationship", status_code=400)
+        link = TaskLink.objects.create(source=parent, target=child, link_type=LinkType.objects.get(is_dependency=True))
+        self.assertTrue(TaskLink.objects.filter(pk=link.pk).exists())
+
+    def test_existing_redundant_descriptive_links_are_removed_with_history(self):
+        from importlib import import_module
+        from types import SimpleNamespace
+
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        from ..models import TaskLinkEvent
+
+        parent = Task.objects.create(title="Parent", request="Work")
+        child = Task.objects.create(title="Child", request="Work", parent=parent)
+        other = Task.objects.create(title="Other", request="Work")
+        relates = LinkType.objects.get(name="Relates")
+        TaskLink.objects.bulk_create([
+            TaskLink(source=parent, target=child, link_type=relates),
+            TaskLink(source=child, target=parent, link_type=relates),
+        ])
+        other_link = TaskLink.objects.create(source=parent, target=other, link_type=relates)
+        dependency = TaskLink.objects.create(source=parent, target=child, link_type=LinkType.objects.get(is_dependency=True))
+        migration = import_module("tasks.migrations.0018_remove_redundant_parent_links")
+        historical_apps = MigrationExecutor(connection).loader.project_state(
+            [("tasks", "0017_alter_epicbreakdownlink_link_and_more")],
+        ).apps
+        migration.remove_redundant_links(historical_apps, SimpleNamespace(connection=connection))
+        self.assertFalse(TaskLink.objects.filter(link_type=relates, source=parent, target=child).exists())
+        self.assertFalse(TaskLink.objects.filter(link_type=relates, source=child, target=parent).exists())
+        self.assertTrue(TaskLink.objects.filter(pk=other_link.pk).exists())
+        self.assertTrue(TaskLink.objects.filter(pk=dependency.pk).exists())
+        self.assertEqual(TaskLinkEvent.objects.filter(action=TaskLinkEvent.Action.UNLINKED).count(), 2)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_breakdown_omits_redundant_parent_links(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        self.data["links"] = [
+            {"source": "a", "target": f"#{self.epic.pk}", "type": "relates"},
+            {"source": f"#{self.epic.pk}", "target": "b", "type": "relates"},
+            {"source": "a", "target": "b", "type": "relates"},
+        ]
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(self.data),
+        })
+        self.assertEqual(response.status_code, 302)
+        first, second = self.epic.children.order_by("pk")
+        self.assertEqual(TaskLink.objects.count(), 1)
+        self.assertTrue(TaskLink.objects.filter(source=first, target=second, link_type__name="Relates").exists())
+
+    def test_breakdown_agent_can_query_but_not_create_links(self):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        other = Task.objects.create(title="Other", request="Existing work")
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.RUNNING,
+        )
+        query = f'FLAMETHROWER_TASKQUERY\n[{{"queryId":{other.pk}}}]\nEND_FLAMETHROWER_TASKQUERY'
+        self.assertIn("Existing work", handle_task_block(run.pk, query))
+        link = f'FLAMETHROWER_TASKLINK\n[{{"destinationTaskId":{other.pk},"linkType":"relates to"}}]\nEND_FLAMETHROWER_TASKLINK'
+        self.assertIn("may not create links", handle_task_block(run.pk, link))
+        self.assertFalse(TaskLink.objects.exists())
+
+    def test_dependency_cycles_are_rejected(self):
+        first = Task.objects.create(title="First", request="First")
+        second = Task.objects.create(title="Second", request="Second")
+        blocks = LinkType.objects.get(is_dependency=True)
+        TaskLink.objects.create(source=first, target=second, link_type=blocks)
+        with self.assertRaises(ValidationError):
+            TaskLink.objects.create(source=second, target=first, link_type=blocks)
+
+    def test_unresolved_dependency_cannot_be_added_to_running_work(self):
+        source = Task.objects.create(title="Prerequisite", request="Work")
+        target = Task.objects.create(title="Target", request="Work")
+        blocks = LinkType.objects.get(is_dependency=True)
+        run = AgentRun.objects.create(
+            task=target, stage=Task.Stage.DEVELOPER, task_version=target.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        response = self.client.post(reverse("add_task_link", args=[source.pk]), {
+            "relation": f"{blocks.pk}:out", "target": target.pk,
+        })
+        self.assertContains(response, "Stop the dependent task", status_code=400)
+        self.assertFalse(TaskLink.objects.exists())
+        run.status = AgentRun.Status.INTERRUPTED
+        run.save(update_fields=["status"])
+        with self.assertRaisesMessage(ValidationError, "Stop the dependent task"):
+            TaskLink.objects.create(source=source, target=target, link_type=blocks)
+        source.status = Task.Status.DONE
+        source.save(update_fields=["status"])
+        TaskLink.objects.create(source=source, target=target, link_type=blocks)
+
+    def test_unresolved_dependency_cannot_be_added_to_epic_with_running_child(self):
+        source = Task.objects.create(title="Prerequisite", request="Work")
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        with self.assertRaisesMessage(ValidationError, "Stop the dependent task"):
+            TaskLink.objects.create(source=source, target=self.epic, link_type=LinkType.objects.get(is_dependency=True))
+
+    def test_breakdown_rejects_blocking_running_external_task_atomically(self):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        target = Task.objects.create(title="Running", request="Work")
+        AgentRun.objects.create(
+            task=target, stage=Task.Stage.DEVELOPER, task_version=target.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        self.data["links"] = [{"source": "a", "target": f"#{target.pk}", "type": "blocks"}]
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(self.data),
+        })
+        self.assertContains(response, "Stop the dependent task", status_code=400)
+        self.assertFalse(self.epic.children.exists())
+        self.assertFalse(TaskLink.objects.exists())
+
+    def test_cross_epic_reconciliation_preserves_shared_links(self):
+        from ..breakdown import accept_breakdown
+
+        other = Task.objects.create(kind=Task.Kind.EPIC, title="Other", request="Change", plan="Design")
+        for epic in (self.epic, other):
+            epic.stage, epic.state = Task.Stage.BREAKDOWN, Task.State.PLAN_APPROVED
+            epic.save()
+
+        def approve(epic, links):
+            epic.refresh_from_db()
+            epic.stage = Task.Stage.BREAKDOWN
+            epic.save(update_fields=["stage"])
+            run = AgentRun.objects.create(
+                task=epic, stage=Task.Stage.BREAKDOWN, task_version=epic.version,
+                work_cycle=epic.work_cycle, request_snapshot="Change", plan_snapshot="Design",
+                status=AgentRun.Status.COMPLETED,
+            )
+            previous = epic.children.first()
+            item = {"key": "a", "title": "Work", "request": "Scope", "plan": "Plan"}
+            if previous:
+                item["existing_id"] = previous.pk
+            accept_breakdown(epic, {"tasks": [item], "links": links}, run)
+
+        links = [{"source": f"#{self.epic.pk}", "target": f"#{other.pk}", "type": "blocks"}]
+        approve(self.epic, links)
+        approve(other, links)
+        link = TaskLink.objects.get(source=self.epic, target=other)
+        self.assertEqual(link.breakdown_origins.count(), 2)
+        approve(self.epic, [])
+        self.assertTrue(TaskLink.objects.filter(pk=link.pk).exists())
+        self.assertEqual(link.breakdown_origins.count(), 1)
+        approve(other, [])
+        self.assertFalse(TaskLink.objects.filter(pk=link.pk).exists())
+
+    def test_epic_prerequisite_applies_to_its_children(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        prerequisite = Task.objects.create(title="Prerequisite", request="Work")
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        blocks = LinkType.objects.get(is_dependency=True)
+        TaskLink.objects.create(source=prerequisite, target=self.epic, link_type=blocks)
+        self.assertIn(str(prerequisite.pk), execution_block_reason(child))
+        with self.assertRaises(ValidationError):
+            TaskLink.objects.create(source=child, target=self.epic, link_type=blocks)
+        with self.assertRaises(ValidationError):
+            TaskLink.objects.create(source=self.epic, target=child, link_type=blocks)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_breakdown_can_link_epic_to_external_prerequisite(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        prerequisite = Task.objects.create(title="Other", request="Existing work")
+        self.data["links"] = [{"source": f"#{prerequisite.pk}", "target": f"#{self.epic.pk}", "type": "blocks"}]
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+                "version": self.epic.version, "stage_version": self.epic.stage_version,
+                "run_id": run.pk, "breakdown": json.dumps(self.data),
+            })
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.epic.children.count(), 2)
+        self.assertFalse(AgentRun.objects.filter(task__parent=self.epic).exists())
+        self.assertIn(str(prerequisite.pk), execution_block_reason(self.epic.children.first()))
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_invalid_breakdown_is_atomic(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        self.data["links"].append({"source": "b", "target": "a", "type": "blocks"})
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(self.data),
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(self.epic.children.exists())
+        self.assertFalse(TaskLink.objects.exists())
+
+    def test_missing_breakdown_link_type_is_reported(self):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")
+        LinkType.objects.filter(is_dependency=True).update(is_dependency=False)
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(self.data),
+        })
+        self.assertContains(response, "Configure the required link types", status_code=400)
+        self.assertFalse(self.epic.children.exists())
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_dispatch_rechecks_dependencies(self, wake):
+        first = Task.objects.create(title="First", request="First")
+        second = Task.objects.create(
+            title="Second", request="Second", plan="Plan",
+            stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+        )
+        continue_automatic_task(second.pk)
+        pending = second.runs.get()
+        self.assertEqual(pending.status, AgentRun.Status.PENDING)
+        TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
+        self.assertIsNone(claim_next_run())
+        first.status = Task.Status.ABANDONED
+        first.save(update_fields=["status"])
+        self.assertEqual(claim_next_run().pk, pending.pk)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_reconcile_requires_stopped_children(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        response = self.client.post(reverse("reconcile_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version, "feedback": "Amend scope",
+        })
+        self.assertEqual(response.status_code, 409)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_dependency_release_launches_waiting_child(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        first = Task.objects.create(
+            title="First", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        second = Task.objects.create(
+            title="Second", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
+        continue_automatic_task(second.pk)
+        self.assertFalse(second.runs.exists())
+        first.status = Task.Status.DONE
+        first.finished = True
+        first.save(update_fields=["status", "finished"])
+        wake_dependents(first.pk)
+        self.assertEqual(second.runs.get().stage, Task.Stage.DEVELOPER)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_child_testing_pass_finishes_and_wakes_epic_testing(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(
+            title="Child", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.TESTING,
+            automatic_pause_reason="Assess testing",
+        )
+        page = self.client.get(reverse("task_detail", args=[child.pk]), {"next_action": "pass"})
+        self.assertNotIn(Task.Stage.REVIEW, [step["key"] for step in page.context["workflow_steps"]])
+        self.assertContains(page, "Saving finishes this task")
+        response = self.client.post(reverse("record_gate", args=[child.pk]), {
+            "version": child.version, "stage_version": child.stage_version,
+            "result": "passed", "evidence": "Checks passed", "action": "advance",
+        })
+        self.assertEqual(response.status_code, 302)
+        child.refresh_from_db()
+        self.epic.refresh_from_db()
+        self.assertEqual((child.stage, child.status, child.finished), (Task.Stage.FINISHED, Task.Status.DONE, True))
+        self.assertFalse(child.runs.filter(stage=Task.Stage.REVIEW).exists())
+        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.runs.get().stage, Task.Stage.TESTING)
+        self.assertContains(self.client.get(reverse("task_detail", args=[child.pk])), "Reopen to Testing")
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_epic_testing_pass_still_starts_epic_review(self, wake):
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Assess testing"
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
+        response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "result": "passed", "evidence": "Checks passed", "action": "advance",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.get().stage, Task.Stage.REVIEW)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_automatic_epic_testing_pass_still_starts_review(self, wake):
+        from ..automation import continue_automatic_run
+
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        recommendation = {
+            "result": "passed", "recommendation": "advance", "summary": "Passed",
+            "evidence": "Integration checks passed", "untested": "None", "reason": "Passed",
+        }
+        RunEvent.objects.create(run=run, kind="message", content=(
+            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        ))
+        continue_automatic_run(run.pk)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_automatic_child_testing_pass_releases_next_child(self, wake):
+        from ..automation import continue_automatic_run
+
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        first = Task.objects.create(
+            title="First", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.TESTING,
+        )
+        second = Task.objects.create(
+            title="Second", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
+        run = AgentRun.objects.create(
+            task=first, stage=Task.Stage.TESTING, task_version=first.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.COMPLETED,
+        )
+        recommendation = {
+            "result": "passed", "recommendation": "advance", "summary": "Passed",
+            "evidence": "Checks passed", "untested": "None", "reason": "Passed",
+        }
+        RunEvent.objects.create(run=run, kind="message", content=(
+            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        ))
+        with self.captureOnCommitCallbacks(execute=True):
+            continue_automatic_run(run.pk)
+        first.refresh_from_db()
+        self.assertEqual((first.stage, first.status), (Task.Stage.FINISHED, Task.Status.DONE))
+        self.assertEqual(second.runs.get().stage, Task.Stage.DEVELOPER)
+        self.assertFalse(first.runs.filter(stage=Task.Stage.REVIEW).exists())
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_removing_epic_prerequisite_wakes_its_children(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        prerequisite = Task.objects.create(title="Prerequisite", request="Work")
+        child = Task.objects.create(
+            title="Child", request="Work", plan="Plan", parent=self.epic,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        link = TaskLink.objects.create(
+            source=prerequisite, target=self.epic, link_type=LinkType.objects.get(is_dependency=True),
+        )
+        continue_automatic_task(child.pk)
+        self.assertFalse(child.runs.exists())
+        with self.captureOnCommitCallbacks(execute=True):
+            link.delete()
+        self.assertEqual(child.runs.get().stage, Task.Stage.DEVELOPER)
+
+    def test_cannot_reopen_prerequisite_while_dependent_epic_child_runs(self):
+        prerequisite = Task.objects.create(
+            title="Prerequisite", request="Work", plan="Plan", status=Task.Status.DONE,
+            state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED, finished=True,
+        )
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        TaskLink.objects.create(
+            source=prerequisite, target=self.epic, link_type=LinkType.objects.get(is_dependency=True),
+        )
+        AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        response = self.client.post(reverse("reopen_task", args=[prerequisite.pk]), {
+            "version": prerequisite.version, "stage_version": prerequisite.stage_version,
+        })
+        self.assertEqual(response.status_code, 409)
+        prerequisite.refresh_from_db()
+        self.assertEqual(prerequisite.status, Task.Status.DONE)
+
+    def test_epic_gate_cannot_be_waived(self):
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review gate"
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.ABANDONED)
+        response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "result": "failed", "evidence": "failure", "waiver": "skip", "action": "advance",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(GateDecision.objects.filter(task=self.epic).exists())
+
+    def test_epic_failure_requires_reconciliation_before_passing(self):
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review gate"
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.ABANDONED)
+        GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            work_cycle=self.epic.work_cycle, result=GateDecision.Result.FAILED, evidence="Failure", advanced=False,
+        )
+        response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "result": "passed", "evidence": "Pass", "action": "advance",
+        })
+        self.assertEqual(response.status_code, 409)
+
+    def test_edited_epic_waits_for_child_runs(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+        )
+        response = self.client.post(reverse("update_task_request", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version, "request": "New request",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.request, "Change")
+
+    def test_editing_approved_epic_pauses_unfinished_children(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        response = self.client.post(reverse("update_task_request", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version, "request": "New request",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.epic.refresh_from_db()
+        child.refresh_from_db()
+        self.assertEqual(self.epic.state, Task.State.DRAFT)
+        self.assertIn("Epic plan changed", child.automatic_pause_reason)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_reconciliation_preserves_history_and_reopens_changed_child(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(
+            title="Old", request="Old scope", plan="Old plan\n\nEpic approved plan:\nDesign",
+            parent=self.epic, state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED,
+            status=Task.Status.DONE, finished=True,
+        )
+        data = {"tasks": [{"key": "a", "existing_id": child.pk, "title": "New",
+                           "request": "New scope", "plan": "New plan"}], "links": []}
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(data)}\n{END}")
+        response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "run_id": run.pk, "breakdown": json.dumps(data),
+        })
+        self.assertEqual(response.status_code, 302)
+        child.refresh_from_db()
+        self.assertEqual(child.status, Task.Status.READY)
+        self.assertEqual(child.stage, Task.Stage.DEVELOPER)
+        self.assertFalse(child.finished)
+        self.assertEqual(child.request, "New scope")
+        self.assertEqual(self.epic.children.count(), 1)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_reconciliation_of_terminal_children_starts_epic_testing(self, wake):
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(
+            title="Child", request="Scope", plan="Work\n\nEpic approved plan:\nDesign",
+            parent=self.epic, state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED,
+            status=Task.Status.DONE, finished=True,
+        )
+        data = {"tasks": [{"key": "a", "existing_id": child.pk, "title": "Child",
+                           "request": "Scope", "plan": "Work"}], "links": []}
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(data)}\n{END}")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
+                "version": self.epic.version, "stage_version": self.epic.stage_version,
+                "run_id": run.pk, "breakdown": json.dumps(data),
+            })
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.TESTING)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_epic_gates_wait_for_all_terminal_children(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        continue_automatic_task(self.epic.pk)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
+        child.status = Task.Status.ABANDONED
+        child.save(update_fields=["status"])
+        continue_automatic_task(self.epic.pk)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.TESTING)
+        self.assertIn("Abandoned children are not", self.epic.runs.first().initial_prompt)

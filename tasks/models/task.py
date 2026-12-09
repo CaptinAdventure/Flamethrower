@@ -1,11 +1,15 @@
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Max, Subquery, Value
-from django.db.models.functions import Coalesce
+from django.db.models import Max
 
 from .work_type import default_work_type_id
 
 
 class Task(models.Model):
+    class Kind(models.TextChoices):
+        EPIC = "epic", "Epic"
+        TASK = "task", "Task"
+
     class AcpSelection(models.TextChoices):
         AUTO = "auto", "Automatic — highest-priority available ACP"
         EXPLICIT = "explicit", "Use selected ACP"
@@ -38,11 +42,15 @@ class Task(models.Model):
     class Stage(models.TextChoices):
         DRAFT = "draft", "Draft"
         ARCHITECT = "architect", "Architect"
+        BREAKDOWN = "breakdown", "Breakdown"
+        IMPLEMENTATION = "implementation", "Implementation"
         DEVELOPER = "developer", "Developer"
         TESTING = "testing", "Testing"
         REVIEW = "review", "Review"
         FINISHED = "finished", "Finished"
 
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.TASK)
+    parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
     title = models.CharField(max_length=200)
     work_type = models.ForeignKey("tasks.WorkType", on_delete=models.PROTECT, default=default_work_type_id)
     priority = models.PositiveIntegerField(default=0)
@@ -80,6 +88,10 @@ class Task(models.Model):
         ordering = ["-updated_at", "-id"]
         constraints = [
             models.CheckConstraint(
+                condition=~models.Q(parent=models.F("id")),
+                name="task_no_self_parent",
+            ),
+            models.CheckConstraint(
                 condition=(
                     models.Q(acp_selection="auto", selected_acp_endpoint__isnull=True)
                     | models.Q(acp_selection="explicit", selected_acp_endpoint__isnull=False)
@@ -88,19 +100,22 @@ class Task(models.Model):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+        parent_id = self.parent_id
+        seen = set()
+        while parent_id is not None:
+            if parent_id == self.pk or parent_id in seen:
+                raise ValidationError({"parent": "Task hierarchy cannot contain a cycle."})
+            seen.add(parent_id)
+            parent_id = Task.objects.filter(pk=parent_id).values_list("parent_id", flat=True).first()
+
     def save(self, *args, **kwargs):
         if self._state.adding and not self.priority:
             with transaction.atomic():
-                self.priority = next_priority(self.stage)
+                self.priority = next_priority()
                 return super().save(*args, **kwargs)
         return super().save(*args, **kwargs)
 
-def next_priority(stage, exclude_id=None):
-    tasks = Task.objects.filter(stage=stage)
-    if exclude_id is not None:
-        tasks = tasks.exclude(pk=exclude_id)
-    return (tasks.aggregate(value=Max("priority"))["value"] or 0) + 1
-
-def next_priority_expression(stage, exclude_id):
-    priorities = Task.objects.filter(stage=stage).exclude(pk=exclude_id).order_by("-priority").values("priority")
-    return Coalesce(Subquery(priorities[:1]), Value(0)) + Value(1)
+def next_priority():
+    return (Task.objects.aggregate(value=Max("priority"))["value"] or 0) + 1

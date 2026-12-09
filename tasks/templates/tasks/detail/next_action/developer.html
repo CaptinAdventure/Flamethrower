@@ -5,10 +5,12 @@
     </section>
 {% endif %}
 
-{% if not manual_workflow_actions_available %}
+{% if workflow_continue_block_reason and not current_run_active %}
+    <p role="status">{{ workflow_continue_block_reason }}</p>
+{% elif not manual_workflow_actions_available %}
     <p>The workflow will advance to Testing when the developer run completes.</p>
 {% elif developer_ready %}
-    <p>The developer turn ended. Inspect the work and approve or refuse it; testing and independent review are NOT_YET_VERIFIED.</p>
+    <p>The developer turn ended. Inspect the work and approve or refuse it; testing is NOT_YET_VERIFIED.</p>
     {% include "tasks/detail/approval_context/developer.html" %}
     {% include "tasks/detail/actions/developer.html" %}
 {% else %}

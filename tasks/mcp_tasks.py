@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.http import JsonResponse, QueryDict
@@ -45,6 +46,7 @@ def get_task(task_id):
 def task_data(task):
     result = {
         "id": task.pk, "title": task.title,
+        "kind": task.kind, "parent_id": task.parent_id,
         "status": task.status, "stage": task.stage, "state": task.state,
         "version": task.version, "stage_version": task.stage_version, "work_cycle": task.work_cycle,
         "severity": task.severity, "work_type_id": task.work_type_id, "work_type": task.work_type.title,
@@ -65,6 +67,7 @@ def link_data(link):
         "source_id": link.source_id, "target_id": link.target_id,
         "outward_description": link.link_type.outward_description,
         "inward_description": link.link_type.inward_description,
+        "is_dependency": link.link_type.is_dependency,
     }
 
 
@@ -128,14 +131,16 @@ def create_deferred_task(request, data):
 
 
 def list_tasks(request, data):
-    fields(data, set(), ("limit", "offset", "status", "stage"))
+    fields(data, set(), ("limit", "offset", "status", "stage", "kind", "parent_id"))
     limit, offset = page(data)
     tasks = Task.objects.select_related("work_type")
-    for key, choices in (("status", Task.Status.values), ("stage", Task.Stage.values)):
+    for key, choices in (("status", Task.Status.values), ("stage", Task.Stage.values), ("kind", Task.Kind.values)):
         if key in data:
             if not isinstance(data[key], str) or data[key] not in choices:
                 raise McpInputError(f"Invalid {key}.")
             tasks = tasks.filter(**{key: data[key]})
+    if "parent_id" in data:
+        tasks = tasks.filter(parent_id=integer(data["parent_id"], "parent_id"))
     rows = list(tasks.order_by("-updated_at", "-pk")[offset:offset + limit + 1])
     results = []
     for task in rows[:limit]:
@@ -153,6 +158,10 @@ def read_task(request, data):
     if task is None:
         return missing()
     result = task_data(task)
+    if task.kind == Task.Kind.EPIC:
+        children = list(task.children.order_by("pk").values("id", "title", "status", "stage")[:21])
+        result["children"] = children[:20]
+        result["children_has_more"] = len(children) > 20
     runs = list(task.runs.order_by("-id")[:21])
     decisions = list(task.gate_decisions.order_by("-id")[:21])
     result["runs"] = [run_data(run) for run in runs[:20]]
@@ -463,11 +472,15 @@ def similar_tasks(request, data):
 
 
 def create_task(request, data):
-    fields(data, {"title", "request"}, ("plan", "work_type_id"))
+    fields(data, {"title", "request"}, ("plan", "work_type_id", "kind"))
     for name in ("title", "request", "plan"):
         if name in data and (not isinstance(data[name], str) or len(data[name]) > 20000):
             raise McpInputError(f"{name} must be a string of at most 20000 characters.")
     values = {"title": data["title"], "request": data["request"], "plan": data.get("plan", "")}
+    if "kind" in data:
+        if data["kind"] not in Task.Kind.values:
+            raise McpInputError("kind must be epic or task.")
+        values["kind"] = data["kind"]
     if "work_type_id" in data:
         values["work_type"] = integer(data["work_type_id"], "work_type_id")
     form = TaskForm(values)
@@ -537,6 +550,7 @@ def relationship_types(request, data):
     items = list(LinkType.objects.all()[offset:offset + limit + 1])
     return JsonResponse({"results": [{
         "id": item.pk, "name": item.name, "outward_description": item.outward_description,
+        "is_dependency": item.is_dependency,
         "inward_description": item.inward_description,
     } for item in items[:limit]], "offset": offset, "has_more": len(items) > limit})
 
@@ -569,8 +583,11 @@ def link_task(request, data):
     source, target = (task, other) if direction == "out" else (other, task)
     if link_type.outward_description == link_type.inward_description and source.pk > target.pk:
         source, target = target, source
-    with transaction.atomic():
-        link, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+    try:
+        with transaction.atomic():
+            link, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+    except ValidationError as error:
+        return JsonResponse({"error": "; ".join(error.messages)}, status=409)
     if not created:
         return JsonResponse({"error": "This relationship already exists."}, status=409)
     return JsonResponse({"id": link.pk, "source_id": source.pk, "target_id": target.pk, "type_id": link_type.pk}, status=201)
@@ -644,16 +661,17 @@ def record_gate(request, data):
 
 
 def propose_external_history(request, data):
-    fields(data, {"task_id", "version", "stage_version", "events", "testing", "review"})
+    fields(data, {"task_id", "version", "stage_version", "events", "testing"}, {"review"})
     task = get_task(data["task_id"])
     if task is None:
         return missing()
     version = integer(data["version"], "version", 0)
     stage_version = integer(data["stage_version"], "stage_version", 0)
     try:
-        record = propose_external_work(task.pk, version, stage_version, {
-            "events": data["events"], "testing": data["testing"], "review": data["review"],
-        }, submitted_by="mcp")
+        payload = {"events": data["events"], "testing": data["testing"]}
+        if "review" in data:
+            payload["review"] = data["review"]
+        record = propose_external_work(task.pk, version, stage_version, payload, submitted_by="mcp")
     except ExternalWorkConflict as error:
         return JsonResponse({"error": str(error)}, status=409)
     except ValueError as error:

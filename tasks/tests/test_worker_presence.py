@@ -186,18 +186,55 @@ class PresencePageTests(TestCase):
         self.assertNotContains(response, ">Connected<")
         self.assertEqual(response.context["rows"][0]["presence_status"], "Discovery unavailable")
 
-    def test_add_discovered_is_csrf_protected_disabled_and_preserves_existing(self):
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=False)
+    def test_pending_indicators_and_status_include_stale_presence_when_discovery_is_unavailable(self, _available):
+        self.unknown.last_seen = self.now - timedelta(days=1)
+        self.unknown.save(update_fields=["last_seen"])
+
+        page = self.client.get(reverse("task_list"))
+        self.assertTrue(page.context["has_pending_acp"])
+        self.assertContains(page, 'data-pending-indicator="dot" aria-hidden="true">')
+        self.assertContains(page, 'data-pending-indicator="badge">New</span>')
+        self.assertEqual(
+            self.client.get(reverse("acp_pending_status")).json(),
+            {"pending": True},
+        )
+
+    def test_empty_pending_state_hides_indicators_and_status_only_allows_get(self):
+        self.unknown.delete()
+
+        page = self.client.get(reverse("task_list"))
+        self.assertFalse(page.context["has_pending_acp"])
+        self.assertContains(page, 'data-pending-indicator="dot" aria-hidden="true" hidden>')
+        self.assertContains(page, 'data-pending-indicator="badge" hidden>New</span>')
+        self.assertEqual(self.client.get(reverse("acp_pending_status")).json(), {"pending": False})
+        self.assertEqual(self.client.post(reverse("acp_pending_status")).status_code, 405)
+
+    def test_add_discovered_requires_csrf_approves_and_clears_pending_state(self):
         url = reverse("acp_add_discovered", args=[self.unknown.pk])
         self.assertEqual(Client(enforce_csrf_checks=True).post(url).status_code, 403)
         self.assertEqual(self.client.get(url).status_code, 405)
-        self.assertEqual(self.client.post(url).status_code, 302)
+        self.assertFalse(AcpEndpoint.objects.filter(worker_id="unknown").exists())
+        response = self.client.post(url, follow=True)
+        self.assertEqual(response.redirect_chain[-1][1], 302)
+        self.assertContains(response, "Worker approved and enabled. It can now receive runs.")
         endpoint = AcpEndpoint.objects.get(worker_id="unknown")
-        self.assertFalse(endpoint.enabled)
+        self.assertTrue(endpoint.enabled)
         self.assertEqual(endpoint.session_limit, 1)
         self.assertEqual(self.client.post(url).status_code, 409)
+        self.assertEqual(self.client.get(reverse("acp_pending_status")).json(), {"pending": False})
         self.known.refresh_from_db()
         self.assertTrue(self.known.enabled)
         self.assertEqual(AgentRun.objects.filter(acp_endpoint=endpoint).count(), 0)
+
+    def test_discovered_approval_handles_concurrent_duplicate(self):
+        from django.db import IntegrityError
+
+        url = reverse("acp_add_discovered", args=[self.unknown.pk])
+        with patch("tasks.views.acps.AcpEndpoint.objects.create", side_effect=IntegrityError):
+            response = self.client.post(url)
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(AcpEndpoint.objects.filter(worker_id="unknown").exists())
 
     def test_existing_endpoint_history_survives_stale_presence(self):
         run = AgentRun.objects.create(

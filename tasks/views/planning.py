@@ -13,7 +13,7 @@ from ..acp import AcpUnavailable, create_project_run, create_run
 from ..architect_checks import checks_plan_context, checks_snapshot, investigation_prompt, proposal_checks
 
 from ..forms import ArchitectRefinementForm, RecommendationForm, StageForm
-from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, Task, next_priority_expression
+from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, Task
 from ..recommendations import architect_plan, final_agent_report, structured_architect_plan
 from .api_support import action_error
 
@@ -121,12 +121,12 @@ def use_architect_plan(request, task_id, *, actor="human"):
             return action_error(request, "The proposed plan is no longer current. Reload first.", 409)
         context = checks_plan_context(proposal["checks"])
         approved_plan = proposal["plan"] + (f"\n\n{context}" if context else "")
+        next_stage = Task.Stage.BREAKDOWN if task.kind == Task.Kind.EPIC else Task.Stage.DEVELOPER
         changed = Task.objects.filter(
             pk=task.pk, state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
             version=task.version, stage_version=task.stage_version,
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-            plan=approved_plan, state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
-            priority=next_priority_expression(Task.Stage.DEVELOPER, task.pk),
+            plan=approved_plan, state=Task.State.PLAN_APPROVED, stage=next_stage,
             version=F("version") + 1, stage_version=F("stage_version") + 1,
             automatic_pause_reason="", updated_at=timezone.now(),
         )
@@ -140,7 +140,7 @@ def use_architect_plan(request, task_id, *, actor="human"):
     from ..automation import continue_automatic_task
 
     continue_automatic_task(task.pk)
-    messages.success(request, "Plan accepted and approved. Advanced to Developer.")
+    messages.success(request, "Plan accepted and approved.")
     return redirect("task_detail", task_id=task_id)
 
 

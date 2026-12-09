@@ -26,6 +26,8 @@
     return element.contains(document.activeElement) ||
       element.querySelector("[data-title-editor][data-title-editing='true'], [data-title-editor][data-title-saving='true'], [data-request-editor][data-request-editing='true'], [data-request-editor][data-request-saving='true']") ||
       element.querySelector("details[open], [data-action-editor]:not([hidden]), [data-link-error]") ||
+      [...element.querySelectorAll("[data-breakdown-editor] input, [data-breakdown-editor] textarea, [data-epic-reconcile] textarea")]
+        .some((field) => field.value !== field.defaultValue) ||
       hasSelection(element);
   }
 
@@ -41,7 +43,7 @@
       if (document.querySelector("main") !== main || version !== contentVersion || document.body.dataset.actionPending || document.body.classList.contains("task-dragging")) return;
       let held = false;
       const regions = isBoard ? ["task-board"] : isActivity ? ["task-heading", "session-activity-page", "run-history"] :
-        ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "work-type-suggestion", "task-suggestions", "task-links"];
+        ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "epic-tasks", "work-type-suggestion", "task-suggestions", "task-links"];
       const requestRegions = ["next-action", "task-request"].map((id) => ({
         current: document.getElementById(id), next: page.getElementById(id),
       }));

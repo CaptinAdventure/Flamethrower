@@ -97,16 +97,25 @@
                     {% endfor %}
                 {% endif %}
                 {% if command_approval_commands %}
+                    <p>Saved command rules apply across tasks {% if command_approval_worker %}and all workers{% else %}for local runs{% endif %}. Any matching arguments are allowed; interpreters can execute arbitrary code, read secrets, or change files. Agent-reported commands and executable paths are not independently verified. This is not a sandbox.</p>
+                    {% if command_approval_commands|length == 1 %}
+                        <form method="post" action="{% url 'resolve_permission' permission.id %}" class="permission-option">
+                            {% csrf_token %}
+                            <input type="hidden" name="command_prefix" value="{{ command_approval_commands.0.executable }}">
+                            <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ command_approval_commands.0.executable }}</button>
+                            <small>Allow this request once and save the executable prefix</small>
+                        </form>
+                    {% endif %}
                     <details>
                         <summary>Always allow command prefixes</summary>
-                        <p>Allow the entire request once and save the selected prefixes immediately across all tasks and ACP endpoints in this repository. Any matching arguments are allowed, and commands can execute project code or change files. Agent-reported commands are not independently verified; this is not a sandbox.</p>
-                        <p>Use complete arguments from the beginning of each command; clear a field to avoid saving that prefix. Future commands joined by <code>&amp;&amp;</code> or <code>||</code> are automatically approved only if every part matches a saved prefix. Other shell syntax, quotes, and expansions still require manual approval.</p>
+                        <p>Allow the entire request once and save the selected prefixes.</p>
+                        <p>Use complete unquoted arguments from the beginning of each command; clear a field to avoid saving that prefix. Commands joined by <code>&amp;&amp;</code> or <code>||</code> are automatically approved only if every part matches a saved prefix. Other shell operators and expansions outside single quotes require manual approval.</p>
                         <form method="post" action="{% url 'resolve_permission' permission.id %}">
                             {% csrf_token %}
                             {% for command in command_approval_commands %}
                                 <div class="field">
-                                    <label for="command-prefix-{{ forloop.counter }}">Prefix for <code>{{ command }}</code></label>
-                                    <input id="command-prefix-{{ forloop.counter }}" name="command_prefix" value="{{ command }}">
+                                    <label for="command-prefix-{{ forloop.counter }}">Prefix for <code>{{ command.display }}</code></label>
+                                    <input id="command-prefix-{{ forloop.counter }}" name="command_prefix" value="{{ command.prefix }}">
                                 </div>
                             {% endfor %}
                             <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Allow once and save prefixes</button>

@@ -51,29 +51,57 @@ If the application stops while waiting, the original question is cancelled and
 the interrupted run requires review. ACP form elicitation is an unstable
 protocol feature and depends on the agent supporting it.
 
-Worker permission requests require manual approval unless a reported HTTP/HTTPS
-fetch matches a saved domain. For eligible URL requests, choose **Allow once**,
+Worker permission requests require manual approval unless a saved rule matches.
+For eligible URL requests, choose **Allow once**,
 **Always allow &lt;domain&gt;**, or **Deny**. Domain rules apply to the exact host
 across tasks and workers in this repository, including any path and port, but
 not subdomains or shell commands. Remove saved domains under **ACPs**.
 URLs are agent-reported; rules do not enforce redirect destinations.
 
-Saved repository paths,
-command-prefix rules, and MCP-tool rules remain visible under **ACPs**, but
-Flamethrower does not apply them to worker runs: the launcher cannot validate
-another machine's filesystem paths. Copilot's own saved permissions remain in
-effect and may allow tools without a prompt. Neither permission handling nor
+For eligible shell commands, **Always allow** can save an executable or a more
+specific command prefix across tasks. Rules saved from worker runs apply to all
+workers; rules saved from local runs remain local. Quoted arguments are
+supported; shell expansions and unsupported operators still require manual
+approval. Every component of a command joined by `&&` or `||` must match a saved
+prefix. Executable paths and commands are agent-reported, not independently
+verified; allowing an interpreter permits arbitrary code. Remove saved rules
+under **ACPs**.
+
+Saved repository paths and other MCP-server rules are not applied to worker
+runs: the launcher cannot validate another machine's filesystem paths. The
+`flamethrower` MCP server is allowed by default, including
+on workers; its rule can be removed under **ACPs**. Server names are reported
+by the agent, not independently verified, and mismatched reported tool kinds
+still require separate approval. Copilot's own saved permissions remain
+in effect and may allow tools without a prompt. Neither permission handling nor
 the worker is a sandbox.
 
-The board shows **Draft → Architect → Developer → Testing → Review → Finished**.
+New change requests are **Epics**; standalone **Tasks** are also available.
+Epics use **Draft → Architect → Breakdown → Implementation → Testing →
+Review → Finished**; Tasks use **Draft → Architect → Developer → Testing →
+Finished**.
+Tasks already in Review retain that stage so existing runs and decisions are
+not interrupted. Reopening an approved finished Task returns it to Testing with
+a new work cycle.
+The Epic workflow assumes a fresh database; existing records are retained as
+standalone Tasks rather than converted into Epics.
 Attention labels identify tasks awaiting human input without moving them out
 of their stage. Approve the request before architecture. The Architect can
 propose a plan through a separate ACP session. Beneath a proposal, **Accept**
-approves the plan and advances to Developer, **Refine** collects feedback for a
+approves the plan and starts a breakdown for an Epic (or Developer for a
+standalone Task), **Refine** collects feedback for a
 new Architect run, and **Abandon** marks the task Abandoned. Accept and Abandon
 take effect immediately; Refine opens inline with Save/Cancel and records nothing
 until Save. These actions update the task page in place. A plan may
-also be entered and approved manually.
+also be entered and approved manually. After Epic plan approval, an agent
+proposes Tasks and links. Review and edit the JSON breakdown or ask the agent
+to refine it; approval creates the children and links atomically. The approved
+Epic plan and child scope authorize each child to run Developer and Testing.
+The Epic displays its child statuses and the index shows Done and
+Abandoned counts. After all children are Done or Abandoned, separate Epic
+Testing and Review assess the entire request and plan. Abandoned work is not
+evidence that the request was implemented. If an Epic gate fails, reconcile
+the breakdown to amend or add Tasks before rerunning the Epic gates.
 Editing the request requires renewed request approval; editing an approved
 plan requires renewed plan approval.
 After a workflow pause, a completed developer turn remains in Developer until
@@ -88,11 +116,12 @@ and an ACP may not provide thinking. Approvals, permissions, and run controls
 stay on the task page.
 
 Tasks have incrementing numeric IDs, severity (Blocker, Critical, Major, Minor or
-Trivial; default Major), a status, and a per-stage priority. Drag cards up or
-down within a lane, or use their arrow buttons; lower priority numbers come
-first. Reordering is disabled during search. Tasks entering a different stage
-are placed at the end of that lane; gaps in priority numbers can occur until
-the lane is reordered.
+Trivial; default Major), a status, and a global display priority. The index lists
+top-level Epics and Tasks with counts of direct children by status. Drag rows or
+use their arrow buttons to reorder them; lower priority numbers come first.
+Reordering is disabled during search, and child tasks can leave gaps in the
+displayed numbers. Stage changes preserve priority. This ordering does not
+change the scheduler's run-claim order.
 
 Tasks also have a work type, defaulting to **Task**, including existing tasks.
 The built-in types are Bug, Enabler, Story, Improvement, Task, Sub-task, Test,
@@ -119,8 +148,8 @@ advance or start runs. Finish or cancel an active run before blocking or
 abandoning its task. Set the status back to Ready, then continue the workflow
 if it is paused. Done is assigned on workflow
 completion, and reopening returns the task to Ready. Status does not replace
-Testing or Review gate results, and task links do not automatically block
-progress. During upgrade, existing finished tasks become Done; agent-created
+Testing or Review gate results. Dependency links prevent dependent work from
+starting or advancing until the prerequisite is Done or Abandoned. During upgrade, existing finished tasks become Done; agent-created
 drafts become Non-Accepted and other existing tasks become Ready.
 
 Use **Link task** in the task header or **Linked tasks** panel to open the
@@ -135,7 +164,7 @@ link history, preserving the relationship labels and titles at that time.
 Changes use standard POST submissions and redirect back to the management
 page; validation errors stay on that page with the submitted inputs.
 Without JavaScript, the existing-task picker uses a standard dropdown and
-form submission. Links remain descriptive and do not enforce execution order.
+form submission. Other links remain descriptive. Dependencies cannot form cycles.
 
 A normal **Link task** click opens the management page in a popover. Middle
 clicks, modifier clicks, and the browser's new-tab/window actions still open
@@ -168,21 +197,26 @@ similarity, maximum suggestions, and model token limit. Changing the token
 limit reindexes all tasks; changing the threshold or result limit takes effect
 immediately. Similar tasks are suggestions, not links: accept one to create a
 Relates link or dismiss it for that task. A dismissed suggestion can reappear
-after either task is edited or reindexed. Edits to titles or requests requeue
+after either task is edited or reindexed. Parent and child tasks already have a
+hierarchy relationship, so they are not suggested or linked descriptively to
+one another; existing dependency links are preserved. Edits to titles or requests requeue
 indexing; plan-only edits do not. Failed jobs show an error and a Retry button
 on the task page. Interrupted jobs are requeued on the next launch. The worker
 runs only in the `flamethrower` launcher, not when using `manage.py runserver`.
 On shutdown the launcher waits for the current model operation to finish.
 
-Workflow progression is automatic for every task. After request approval, it
+Workflow progression is automatic for eligible work. After request approval, it
 starts an Architect run if no plan exists, then waits for you to accept and
-approve the plan. It never approves the request or plan for you. After plan approval it runs
-Developer, Testing and Review, advances
+approve the plan. It never approves the request, plan, or Epic breakdown for you.
+Approved children and standalone Tasks run Developer and Testing, advancing
 on a structured passing gate recommendation, and sends a structured rework
 recommendation back to Developer. It pauses for ACP permission requests,
 agent errors or interruptions, unclear or held gate reports, request/plan
 changes, when no enabled ACP endpoint is free, or the third return to the same
 gate. An interruption reserves only its assigned endpoint until acknowledged.
+Independent child Tasks can run concurrently and edit the same checkout; their
+work is not isolated. An unresolved dependency cannot be added while the
+dependent Task is running or has an unacknowledged interrupted run.
 Agent recommendations are not independent verification; the ACP server remains
 trusted and can modify files or execute commands.
 
@@ -195,10 +229,10 @@ required action first; a simple pause with no outstanding decision can be
 continued explicitly. Existing approved tasks are not launched as a migration
 side effect; use **Continue workflow** on an eligible idle task after upgrading.
 
-Testing and Review can use manual evidence, separate Copilot ACP sessions, or
+Task Testing and Epic Testing and Review can use manual evidence, separate Copilot ACP sessions, or
 both. When automation pauses at a gate, record a human result and evidence; a
-failed or NOT_YET_VERIFIED result requires an explicit recorded waiver to
-advance. Saving results without advancing is supported. A completed agent
+failed or NOT_YET_VERIFIED Task result requires an explicit recorded waiver to
+advance. Epic gates require a passing result and cannot be waived. Saving results without advancing is supported. A completed agent
 turn does not prove the gate passed. Review sessions use the same configured server: independent
 review and read-only enforcement are NOT_YET_VERIFIED. Testing and review
 agents can modify files or execute commands; the server is trusted, not
@@ -221,10 +255,10 @@ evidence, but are not independently verified. Rework suggestions require human
 confirmation, and failed or unverified
 results still require a human waiver to advance. Older or malformed reports are
 shown without inferring a recommendation and can be assessed manually.
-Testing or Review can return a task to Developer under the same approved plan;
+Testing can return a Task to Developer under the same approved plan;
 the next developer prompt receives the rework reason and latest result from
 that stage. Each return starts a new work cycle requiring another developer
-run and new Testing and Review decisions; waivers remain available. Prior
+run and a new Testing decision; waivers remain available. Prior
 evidence remains in the history.
 
 The Architect is instructed to inspect context and propose a design without
@@ -264,8 +298,7 @@ block or create links with a `FLAMETHROWER_TASKLINK` block, without MCP. Link
 descriptions are from the current task's perspective; for example, "is blocked
 by" means the other task blocks this one. Links are saved immediately and
 audited, even if the run is interrupted or its plan is rejected. Review them
-alongside the Architect's proposal. Links record relationships but do not
-automatically enforce execution order.
+alongside the Architect's proposal. Dependency links enforce execution order.
 
 New Architect proposals separate their design, components, dependencies, risks,
 permissions, verification, alternatives and diagrams. Material unverified claims
@@ -278,14 +311,14 @@ Refinement receives the recorded findings and notes. Older free-form proposals
 remain available.
 
 Work performed outside Flamethrower can be recorded from the task's **External
-work** section. Enter an ordered, attributed timeline and actual Testing and
-Review evidence, then review and confirm the proposal. Failed or unverified
-gates require explicit waivers. Confirmation finishes the task without creating
+work** section. Enter an ordered, attributed timeline and actual Testing
+evidence, then review and confirm the proposal. Failed or unverified Testing
+requires an explicit waiver. Confirmation finishes the task without creating
 agent runs or inventing request or plan approvals; the submitted history and
 gate decisions remain visible. MCP can submit an external-work proposal, but
 only confirmation in the UI applies it. A changed task or active/interrupted run
-must be resolved before confirmation. External claims are not independently
-verified.
+must be resolved before confirmation. Epic integration gates cannot be replaced
+by an external-work record. External claims are not independently verified.
 
 The ACP server determines its own tools and saved permissions. The app does not
 sandbox the agent or technically enforce the plan; some operations may not
@@ -299,7 +332,10 @@ Task agents can create up to 20 unapproved Draft tasks per run using a
 `FLAMETHROWER_DEFERRED_TASKS` block, including prerequisites and follow-ups.
 When the block ends a turn, drafts and their links are saved immediately and
 the agent receives the result before continuing; they persist if the run is
-interrupted. Links record relationships but do not enforce execution order.
+interrupted. Dependency links enforce execution order.
+An unresolved prerequisite cannot be added to work already running; stop the
+dependent work before creating that link. A rejected in-turn block creates no
+drafts.
 The older final-report format is also supported: malformed final reports pause
 the workflow for inspection. Drafts require human review and are not
 automatically executed. Agents may miss or omit work; creating a draft does not
@@ -443,6 +479,10 @@ contain only the worker ID, a random process instance ID, and protocol version,
 not the broker URL, credentials, a separate hostname, or checkout path. The ID
 is operator-configured and should not contain sensitive information. The
 startup scripts' default worker ID includes the local hostname.
+
+Implementation decisions for the planned metadata extension, including field
+bounds, disclosure prerequisites, and rollout ordering, are recorded in
+[worker presence metadata decisions](docs/worker-presence-metadata-decisions.md).
 
 Use a dedicated vhost for each project: shared vhosts share discovery traffic.
 Broker publishers can claim worker IDs. The UI has no login, and adding a

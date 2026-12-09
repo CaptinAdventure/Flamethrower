@@ -1,10 +1,16 @@
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
 from .acp import AcpUnavailable, create_run
-from .models import AgentRun, Approval, GateDecision, Task, next_priority_expression
+from .models import AgentRun, Approval, GateDecision, Task
 from .recommendations import developer_complete, final_agent_report, recommendation_evidence
+
+
+def gate_advance_stage(task):
+    if task.kind == Task.Kind.EPIC and task.stage == Task.Stage.TESTING:
+        return Task.Stage.REVIEW
+    return Task.Stage.FINISHED
 
 
 def workflow_action_blocked(task):
@@ -38,6 +44,12 @@ def workflow_continue_block_reason(task, current_run):
         return ""
     if task.state != Task.State.PLAN_APPROVED:
         return "Approve the request and plan before continuing the workflow."
+    if task.kind == Task.Kind.TASK and task.stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
+        from .dependencies import execution_block_reason
+
+        reason = execution_block_reason(task)
+        if reason:
+            return reason
     if task.stage == Task.Stage.DEVELOPER and matching_run and task.automatic_pause_reason:
         return "Approve or refuse the completed Developer run before continuing the workflow."
     if task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
@@ -109,11 +121,35 @@ def continue_automatic_task(task_id):
             or not (
                 (task.state == Task.State.SCOPE_APPROVED and task.stage == Task.Stage.ARCHITECT)
                 or (task.state == Task.State.PLAN_APPROVED and task.stage in (
+                    Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION,
                     Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
                 ))
             )
         ):
             return
+        if task.stage == Task.Stage.IMPLEMENTATION:
+            from .dependencies import epic_gate_ready
+
+            if connection.vendor == "sqlite":
+                Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+            list(task.children.select_for_update())
+            if task.kind != Task.Kind.EPIC or not epic_gate_ready(task):
+                return
+            Task.objects.filter(pk=task.pk).update(
+                stage=Task.Stage.TESTING,
+                stage_version=F("stage_version") + 1, updated_at=timezone.now(),
+            )
+            task.refresh_from_db()
+        if task.kind == Task.Kind.TASK and task.stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
+            from .dependencies import execution_block_reason
+
+            if execution_block_reason(task):
+                return
+        if task.kind == Task.Kind.EPIC and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+            from .dependencies import epic_gate_ready
+
+            if not epic_gate_ready(task):
+                return
         current_run = task.runs.first()
         if current_run and current_run.status in AgentRun.ACTIVE:
             if current_run.status == AgentRun.Status.WAITING:
@@ -127,7 +163,7 @@ def continue_automatic_task(task_id):
 
         if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
             return
-        if task.stage == Task.Stage.ARCHITECT:
+        if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
             if (
                 current_run and current_run.status == AgentRun.Status.COMPLETED
                 and current_run.stage == task.stage and current_run.task_version == task.version
@@ -193,7 +229,6 @@ def _advance_to_gate(task, next_stage, *, is_return):
         stage=task.stage, version=task.version, stage_version=task.stage_version,
     ).update(
         stage=next_stage,
-        priority=next_priority_expression(next_stage, task.pk),
         stage_version=F("stage_version") + 1,
         automatic_gate_returns=counts,
         updated_at=timezone.now(),
@@ -237,15 +272,13 @@ def continue_automatic_run(run_id):
             return
         if task.automatic_pause_reason or task.finished or task.status != Task.Status.READY:
             return
-        if run.status == AgentRun.Status.COMPLETED:
-            processed = AgentRun.objects.filter(
-                pk=run.pk, automation_processed_at__isnull=True,
-            ).update(automation_processed_at=timezone.now())
-            if not processed:
-                return
-        if run.stage == Task.Stage.ARCHITECT:
+        if run.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
+            if run.status == AgentRun.Status.COMPLETED:
+                AgentRun.objects.filter(pk=run.pk, automation_processed_at__isnull=True).update(
+                    automation_processed_at=timezone.now(),
+                )
             if run.status != AgentRun.Status.COMPLETED:
-                _pause(task.pk, "The Architect run did not complete normally. Inspect it before continuing.")
+                _pause(task.pk, f"The {run.get_stage_display()} run did not complete normally. Inspect it before continuing.")
             return
         if task.state != Task.State.PLAN_APPROVED:
             _pause(task.pk, "The request and plan are not approved. Review and approve them before continuing.")
@@ -266,6 +299,22 @@ def continue_automatic_run(run_id):
             or run.work_cycle != task.work_cycle
         ):
             _pause(task.pk, "The completed run no longer matches the task's current stage or approved plan.")
+            return
+        if task.kind == Task.Kind.TASK:
+            from .dependencies import execution_block_reason
+
+            if execution_block_reason(task):
+                return
+        if task.kind == Task.Kind.EPIC and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+            from .dependencies import epic_gate_ready
+
+            if not epic_gate_ready(task):
+                _pause(task.pk, "Epic children changed. Reconcile them before running integration gates.")
+                return
+        processed = AgentRun.objects.filter(
+            pk=run.pk, automation_processed_at__isnull=True,
+        ).update(automation_processed_at=timezone.now())
+        if not processed:
             return
 
         if task.stage == Task.Stage.DEVELOPER:
@@ -289,7 +338,7 @@ def continue_automatic_run(run_id):
             ).first()
 
             if result == GateDecision.Result.PASSED and action == "advance":
-                next_stage = Task.Stage.REVIEW if task.stage == Task.Stage.TESTING else Task.Stage.FINISHED
+                next_stage = gate_advance_stage(task)
                 changed = Task.objects.filter(
                     pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage,
                     finished=False, status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
@@ -297,7 +346,6 @@ def continue_automatic_run(run_id):
                     stage=next_stage,
                     finished=next_stage == Task.Stage.FINISHED,
                     status=Task.Status.DONE if next_stage == Task.Stage.FINISHED else Task.Status.READY,
-                    priority=next_priority_expression(next_stage, task.pk),
                     stage_version=F("stage_version") + 1,
                     updated_at=timezone.now(),
                 )
@@ -322,8 +370,11 @@ def continue_automatic_run(run_id):
                 else:
                     Approval.objects.create(
                         task=task, kind=Approval.Kind.FINISH,
-                        content="Workflow finished the task after a passing Review recommendation.",
+                        content=f"Workflow finished the task after a passing {task.get_stage_display()} recommendation.",
                     )
+                    from .dependencies import wake_dependents
+
+                    transaction.on_commit(lambda task_id=task.pk: wake_dependents(task_id))
             else:
                 if not existing:
                     GateDecision.objects.create(

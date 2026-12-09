@@ -11,16 +11,11 @@ class ExternalWorkForm(StageForm):
     testing_result = forms.ChoiceField(label="External Testing result", choices=GateDecision.Result.choices, initial="unverified")
     testing_evidence = forms.CharField(label="Testing evidence or what is unverified", max_length=10000, widget=forms.Textarea(attrs={"rows": 3}))
     testing_waiver = forms.CharField(label="Testing waiver reason", max_length=10000, required=False, widget=forms.Textarea(attrs={"rows": 2}))
-    review_result = forms.ChoiceField(label="External Review result", choices=GateDecision.Result.choices, initial="unverified")
-    review_evidence = forms.CharField(label="Review evidence or what is unverified", max_length=10000, widget=forms.Textarea(attrs={"rows": 3}))
-    review_waiver = forms.CharField(label="Review waiver reason", max_length=10000, required=False, widget=forms.Textarea(attrs={"rows": 2}))
 
     def clean(self):
         values = super().clean()
-        for stage in ("testing", "review"):
-            result = values.get(f"{stage}_result")
-            if result in (GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED) and not values.get(f"{stage}_waiver"):
-                self.add_error(f"{stage}_waiver", "Explain the explicit waiver before finishing with a failed or unverified result.")
+        if values.get("testing_result") in (GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED) and not values.get("testing_waiver"):
+            self.add_error("testing_waiver", "Explain the explicit waiver before finishing with a failed or unverified result.")
         return values
 
 
@@ -43,7 +38,6 @@ def external_payload(form, entries):
     payload = {
         "events": events,
         "testing": {key: form.cleaned_data[f"testing_{key}"] for key in ("result", "evidence", "waiver")},
-        "review": {key: form.cleaned_data[f"review_{key}"] for key in ("result", "evidence", "waiver")},
     }
     if not events or len(events) > 50:
         raise ValueError("Provide between 1 and 50 timeline entries.")

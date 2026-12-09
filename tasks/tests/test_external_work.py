@@ -22,7 +22,6 @@ class ExternalWorkTests(TestCase):
                 {"stage": "testing", "actor": "Human", "when": "", "description": "Ran tests", "evidence": "10 passed"},
             ],
             "testing": {"result": "passed", "evidence": "10 tests passed externally", "waiver": ""},
-            "review": {"result": "unverified", "evidence": "No independent review was performed", "waiver": "Human accepts the risk"},
         }
 
     def propose(self, source="human"):
@@ -34,7 +33,7 @@ class ExternalWorkTests(TestCase):
             "events-TOTAL_FORMS": len(self.payload["events"]), "events-INITIAL_FORMS": "0",
             "events-MIN_NUM_FORMS": "1", "events-MAX_NUM_FORMS": "50",
         }
-        for stage in ("testing", "review"):
+        for stage in ("testing",):
             data.update({f"{stage}_{key}": value for key, value in self.payload[stage].items()})
         for index, event in enumerate(self.payload["events"]):
             data.update({f"events-{index}-{key}": value for key, value in event.items()})
@@ -50,7 +49,7 @@ class ExternalWorkTests(TestCase):
         self.assertEqual((self.task.stage, self.task.finished), (Task.Stage.DEVELOPER, False))
         page = self.client.get(response.url)
         self.assertContains(page, "Revised the design")
-        self.assertContains(page, "No independent review was performed")
+        self.assertNotContains(page, "Review result")
         self.assertContains(page, "not independently verified")
         decide_url = reverse("decide_external_work", args=[self.task.pk, record.pk])
         self.assertEqual(Client(enforce_csrf_checks=True).post(decide_url, {"action": "accept"}).status_code, 403)
@@ -63,19 +62,17 @@ class ExternalWorkTests(TestCase):
         self.assertEqual(record.payload["events"], self.payload["events"])
         self.assertFalse(self.task.runs.exists())
         self.assertEqual(self.task.state, Task.State.PLAN_APPROVED)
-        self.assertEqual(self.task.gate_decisions.count(), 2)
+        self.assertEqual(self.task.gate_decisions.count(), 1)
         testing = self.task.gate_decisions.get(stage=Task.Stage.TESTING)
-        review = self.task.gate_decisions.get(stage=Task.Stage.REVIEW)
-        self.assertEqual((testing.result, review.result), ("passed", "unverified"))
-        self.assertIn("Human accepts the risk", review.waiver)
-        self.assertEqual((testing.recorded_by, review.recorded_by), ("human", "human"))
+        self.assertEqual(testing.result, "passed")
+        self.assertEqual(testing.recorded_by, "human")
         self.assertIn("does not create agent runs", self.task.approvals.get(kind=Approval.Kind.FINISH).content)
         self.assertContains(self.client.get(reverse("task_detail", args=[self.task.pk])), f"Record #{record.pk}")
 
     def test_rejects_missing_evidence_and_unverified_waivers(self):
         invalid = self.form_data()
-        invalid["review_waiver"] = ""
-        invalid["testing_evidence"] = ""
+        invalid["testing_result"] = "unverified"
+        invalid["testing_waiver"] = ""
         response = self.client.post(reverse("create_external_work", args=[self.task.pk]), invalid)
         self.assertEqual(response.status_code, 400)
         self.assertContains(response, "explicit waiver", status_code=400)
@@ -90,7 +87,7 @@ class ExternalWorkTests(TestCase):
         copy = self.client.get(reverse("create_external_work", args=[self.task.pk]), {"copy": record.pk})
         self.assertContains(copy, "Revised the design")
         self.assertEqual(copy.context["form"].initial["stage_version"], 1)
-        self.assertEqual(copy.context["form"].initial["review_waiver"], "Human accepts the risk")
+        self.assertEqual(copy.context["form"].initial["testing_evidence"], "10 tests passed externally")
 
     def test_stale_and_active_runs_prevent_confirmation_but_not_rejection(self):
         record = self.propose()
@@ -169,7 +166,7 @@ class ExternalWorkTests(TestCase):
             url, data=json.dumps(values), content_type="application/json",
             HTTP_AUTHORIZATION="Bearer external-work-test-token", REMOTE_ADDR="127.0.0.1",
         )
-        invalid = {**data, "review": {**data["review"], "waiver": ""}}
+        invalid = {**data, "testing": {**data["testing"], "result": "unverified", "waiver": ""}}
         self.assertEqual(post(invalid).status_code, 400)
         invalid = {**data, "events": [{"stage": "developer", "actor": "Agent", "description": "Work", "unknown": "ignored?"}]}
         self.assertEqual(post(invalid).status_code, 400)
@@ -185,3 +182,15 @@ class ExternalWorkTests(TestCase):
                                           HTTP_AUTHORIZATION="Bearer external-work-test-token").status_code, 404)
         self.assertEqual(self.client.post(reverse("decide_external_work", args=[self.task.pk, record.pk]), {"action": "accept"}).status_code, 302)
         self.assertIn("submitted by mcp", self.task.gate_decisions.get(stage="testing").evidence)
+
+    def test_existing_review_evidence_is_preserved_as_history_not_a_gate(self):
+        self.payload["review"] = {
+            "result": "unverified", "evidence": "No independent review", "waiver": "Accepted",
+        }
+        record = self.propose()
+        self.assertContains(self.client.get(reverse("external_work_detail", args=[self.task.pk, record.pk])), "No independent review")
+        copy = self.client.get(reverse("create_external_work", args=[self.task.pk]), {"copy": record.pk})
+        self.assertContains(copy, "Review evidence remains")
+        decide_external_work(record.pk, "accept")
+        self.assertEqual(record.payload["review"]["evidence"], "No independent review")
+        self.assertFalse(self.task.gate_decisions.filter(stage=Task.Stage.REVIEW).exists())

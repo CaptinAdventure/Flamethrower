@@ -90,7 +90,7 @@ def resource(request, operations, **path_values):
                 if len(values) != 1:
                     raise ValueError(f"Duplicate query parameter: {key}.")
                 value = values[0]
-                if key in ("limit", "offset", "run_id", "decision_id"):
+                if key in ("limit", "offset", "run_id", "decision_id", "parent_id"):
                     if not re.fullmatch(r"[0-9]{1,19}", value):
                         raise ValueError(f"{key} must be an integer.")
                     value = int(value)

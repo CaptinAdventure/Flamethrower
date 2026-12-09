@@ -16,7 +16,7 @@ from .fake_worker import open_test_worker
 
 class AgentViewTests(TransactionTestCase):
     def setUp(self):
-        RepositorySettings.objects.get_or_create(pk=1)
+        RepositorySettings.objects.update_or_create(pk=1, defaults={"allowed_mcp_tools": []})
         self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Change", request="A request", plan="A plan", state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER, version=2,
@@ -495,7 +495,7 @@ class AgentViewTests(TransactionTestCase):
             "python manage.py test app.tests; touch /tmp/x",
             "python manage.py test $(whoami)",
             "python manage.py test app.tests\nwhoami",
-            'python manage.py test "app.tests"',
+            'python manage.py test "app.tests',
         ):
             with self.subTest(command=command):
                 permission.tool_call = {"kind": "execute", "rawInput": {"command": command}}
@@ -542,6 +542,62 @@ class AgentViewTests(TransactionTestCase):
         ):
             with self.subTest(tool_call=tool_call):
                 self.assertIsNone(matching_command_prefixes(tool_call, prefix))
+
+    def test_worker_can_save_executable_from_quoted_python_command(self):
+        from asgiref.sync import async_to_sync
+        from ..agent import auto_approve_safe_operation
+
+        run = AgentRun.objects.create(
+            task=self.task, acp_endpoint=self.endpoint, task_version=2,
+            request_snapshot="r", plan_snapshot="p", status="waiting",
+        )
+        option = {"optionId": "allow", "kind": "allow_once", "name": "Allow once"}
+        call = {"kind": "execute", "rawInput": {
+            "command": """python3 -c 'import os; print(os.pathconf("/", "PC_PATH_MAX"))'""",
+            "commands": ["python3"],
+        }}
+        permission = PermissionRequest.objects.create(run=run, tool_call=call, options=[option])
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, "Always allow python3")
+        self.assertContains(page, 'name="command_prefix" value="python3"')
+        self.assertContains(page, "interpreters can execute arbitrary code")
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
+            "option": "allow", "command_prefix": "python3",
+        }).status_code, 302)
+        settings = RepositorySettings.objects.get(pk=1)
+        self.assertEqual(settings.worker_allowed_command_prefixes, ["python3"])
+        self.assertEqual(settings.allowed_command_prefixes, [])
+        self.assertEqual(json.loads(run.events.get(kind="permission decision").content)["allowedCommandPrefix"], "python3")
+        approve = async_to_sync(auto_approve_safe_operation)
+        self.assertEqual(approve(run.pk, call, [option], option), "allow")
+        decision = json.loads(run.events.filter(kind="permission decision").last().content)
+        self.assertEqual((decision["origin"], decision["allowedCommandPrefix"]), ("repository_command_policy", "python3"))
+        for command in (
+            "python3 -c 'print(1)' && rm file",
+            "python3 -c $(whoami)",
+            'python3 -c "print($HOME)"',
+            "python3 -c 'print(1)'; rm file",
+            "python3 -c 'print(1)' > output",
+            "python3 -c 'print(1)'\nrm file",
+            "python3 -c 'unterminated",
+            "python3 -c 'print(1)' | rm file",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(approve(run.pk, {"kind": "execute", "rawInput": {"command": command}}, [option], option))
+        quoted = {"kind": "execute", "rawInput": {"command": """python3 -c 'print("&&", "$HOME")'"""}}
+        self.assertEqual(approve(run.pk, quoted, [option], option), "allow")
+        unsafe = PermissionRequest.objects.create(run=run, tool_call={
+            "kind": "execute", "rawInput": {"command": "python3 -c 'print(1)'; rm file"},
+        }, options=[option])
+        self.assertNotContains(self.client.get(reverse("task_detail", args=[self.task.pk])), "Always allow python3")
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[unsafe.pk]), {
+            "option": "allow", "command_prefix": "python3",
+        }).status_code, 400)
+        local = AgentRun.objects.create(task=self.task, task_version=2, request_snapshot="r", plan_snapshot="p", status="running")
+        self.assertIsNone(approve(local.pk, call, [option], option))
+        self.assertContains(self.client.get(reverse("acp_list")), "python3")
+        self.assertEqual(self.client.post(reverse("remove_command_prefix"), {"prefix": "python3", "scope": "worker"}).status_code, 302)
+        self.assertIsNone(approve(run.pk, call, [option], option))
 
     def test_compound_command_requires_every_part_to_match_a_prefix(self):
         from ..command_permissions import matching_command_prefixes
@@ -1166,9 +1222,17 @@ class AgentIntegrationTests(TransactionTestCase):
 
     def test_testing_and_review_use_distinct_sessions_and_recorded_evidence(self):
         task = Task.objects.create(
-            title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2,
+            kind=Task.Kind.EPIC, title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2,
         )
-        servers = [FakeACPServer("testing-session"), FakeACPServer("review-session")]
+        Task.objects.create(title="Child", request="Work", parent=task, status=Task.Status.DONE)
+        held = {
+            "result": "passed", "recommendation": "hold", "summary": "Tests passed",
+            "evidence": "Tests passed", "untested": "None", "reason": "Human assessment requested",
+        }
+        servers = [
+            FakeACPServer("testing-session", message="FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(held) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"),
+            FakeACPServer("review-session"),
+        ]
         for server in servers:
             server.start()
         for index, server in enumerate(servers):
@@ -1187,17 +1251,17 @@ class AgentIntegrationTests(TransactionTestCase):
             self.assertIsNone(server.error)
             if index == 0:
                 self.set_endpoint_port(servers[1].port)
-                self.assertEqual(self.client.post(reverse("record_gate", args=[task.pk]), {
-                    "version": 2, "stage_version": 0, "result": "failed", "evidence": "Regression test failed",
-                    "waiver": "Accepted for review", "action": "advance",
-                }).status_code, 302)
+                response = self.client.post(reverse("record_gate", args=[task.pk]), {
+                    "version": 2, "stage_version": 0, "result": "passed", "evidence": "Tests passed",
+                    "action": "advance",
+                })
+                self.assertEqual(response.status_code, 302, response.content.decode())
             else:
                 self.wait_for_automatic_pause(task)
                 self.wait_for_workers(task)
         self.assertIn("Test the implementation", servers[0].prompt)
         self.assertIn("Independently review", servers[1].prompt)
-        self.assertIn("Regression test failed", servers[1].prompt)
-        self.assertIn("Accepted for review", servers[1].prompt)
+        self.assertIn("Tests passed", servers[1].prompt)
         self.assertEqual(list(task.runs.order_by("id").values_list("stage", flat=True)), ["testing", "review"])
         self.assertEqual(list(task.runs.order_by("id").values_list("session_id", flat=True)), ["testing-session", "review-session"])
         task.refresh_from_db()
@@ -1217,7 +1281,6 @@ class AgentIntegrationTests(TransactionTestCase):
         first_run = task.runs.first()
         with patch("tasks.agent_scheduler.wake_scheduler") as review_worker:
             self.wait_for(lambda: PermissionRequest.objects.filter(run=first_run).exists())
-            AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(last_error="Hold queued review")
             permission = first_run.permissions.get()
             self.assertEqual(self.client.post(
                 reverse("resolve_permission", args=[permission.pk]), {"option": "no"},
@@ -1225,19 +1288,15 @@ class AgentIntegrationTests(TransactionTestCase):
             self.wait_for(lambda: AgentRun.objects.filter(
                 pk=first_run.pk, status=AgentRun.Status.COMPLETED,
             ).exists())
-            self.wait_for(lambda: AgentRun.objects.filter(
-                task=task, stage=Task.Stage.REVIEW,
-            ).exists())
-            review_run = AgentRun.objects.get(task=task, stage=Task.Stage.REVIEW)
-            self.assertEqual(review_run.stage, Task.Stage.REVIEW)
-            self.wait_for(lambda: review_worker.called)
-            review_worker.assert_called_once_with()
+            self.wait_for(lambda: Task.objects.filter(pk=task.pk, stage=Task.Stage.FINISHED).exists())
+            self.assertFalse(AgentRun.objects.filter(task=task, stage=Task.Stage.REVIEW).exists())
+            review_worker.assert_not_called()
         self.wait_for_workers(task)
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         self.assertIn("FLAMETHROWER_GATE_RECOMMENDATION", server.prompt)
         task.refresh_from_db()
-        self.assertEqual(task.stage, Task.Stage.REVIEW)
+        self.assertEqual(task.stage, Task.Stage.FINISHED)
         decision = task.gate_decisions.get()
         self.assertEqual(decision.source_run_id, first_run.pk)
         self.assertTrue(decision.automatic)

@@ -367,8 +367,11 @@ class QuestionIntegrationTests(TransactionTestCase):
                 server = QuestionACPServer(mode)
                 server.thread.start()
                 if mode == "prerequisite":
-                    LinkType.objects.get_or_create(
-                        name="Blocks", defaults={"outward_description": "blocks", "inward_description": "is blocked by"},
+                    LinkType.objects.update_or_create(
+                        name="Blocks", defaults={
+                            "outward_description": "blocks", "inward_description": "is blocked by",
+                            "is_dependency": True,
+                        },
                     )
                 endpoint = AcpEndpoint.objects.create(name=mode, worker_id=f"test-{server.port}")
                 task = Task.objects.create(
@@ -399,11 +402,8 @@ class QuestionIntegrationTests(TransactionTestCase):
                         if mode == "ambiguous":
                             self.assertIn("Review the run activity", question.message)
                         if mode == "prerequisite":
-                            prerequisite = run.deferred_tasks.get().task
-                            self.assertTrue(prerequisite.outgoing_links.filter(
-                                target=task, link_type__name="Blocks",
-                            ).exists())
-                            self.assertIn(f'"taskId": {prerequisite.pk}', server.prompts[1]["prompt"][0]["text"])
+                            self.assertFalse(run.deferred_tasks.exists())
+                            self.assertIn("Stop the dependent task", server.prompts[1]["prompt"][0]["text"])
                         value = {"answer-database": "postgres"} if mode == "form" else {"answer-answer": "Use PostgreSQL"}
                         self.assertEqual(self.client.post(reverse("answer_agent_question", args=[question.pk]), value).status_code, 302)
                         resume_agent.set()

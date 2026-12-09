@@ -23,6 +23,7 @@ class QuickTaskForm(forms.Form):
 
 
 class TaskForm(forms.ModelForm):
+    kind = forms.ChoiceField(choices=Task.Kind.choices, initial=Task.Kind.EPIC, required=False)
     work_type = forms.ModelChoiceField(
         queryset=WorkType.objects.all(), required=False, empty_label="Choose a work type",
         widget=forms.Select(attrs={"required": True}),
@@ -38,7 +39,7 @@ class TaskForm(forms.ModelForm):
 
     class Meta:
         model = Task
-        fields = ["work_type", "title", "request", "plan"]
+        fields = ["kind", "work_type", "title", "request", "plan"]
         labels = {"request": "Requested change", "plan": "Plan"}
         widgets = {
             "request": forms.Textarea(attrs={"rows": 7}),
@@ -55,6 +56,7 @@ class TaskForm(forms.ModelForm):
             )
         self.fields["selected_acp_endpoint"].queryset = endpoints.order_by("priority", "id")
         if self.instance and self.instance.pk:
+            self.fields.pop("kind")
             self.fields.pop("work_type")
             self.initial.setdefault("acp_selection", self.instance.acp_selection)
             self.initial.setdefault("selected_acp_endpoint", self.instance.selected_acp_endpoint_id)
@@ -62,6 +64,9 @@ class TaskForm(forms.ModelForm):
 
     def clean_work_type(self):
         return selected_work_type(self, self.instance.work_type_id)
+
+    def clean_kind(self):
+        return self.cleaned_data.get("kind") or Task.Kind.EPIC
 
     def clean(self):
         values = super().clean()

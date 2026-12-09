@@ -193,6 +193,18 @@ class McpApiTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.title, "New task")
 
+    def test_list_tasks_filters_by_kind_and_parent(self):
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        child = Task.objects.create(title="Child", request="r", parent=epic)
+        Task.objects.create(title="Other", request="r", parent=epic)
+        first = self.operation("list_tasks", parent_id=epic.pk, kind=Task.Kind.TASK, limit=1).json()
+        second = self.operation("list_tasks", parent_id=epic.pk, kind=Task.Kind.TASK, limit=1, offset=1).json()
+        self.assertTrue(first["has_more"])
+        self.assertFalse(second["has_more"])
+        self.assertIn(child.pk, {first["results"][0]["id"], second["results"][0]["id"]})
+        self.assertEqual(self.operation("list_tasks", parent_id="bad").status_code, 400)
+        self.assertEqual(self.operation("list_tasks", kind="bad").status_code, 400)
+
     def test_edit_rejects_run_started_after_initial_activity_check(self):
         original_is_valid = TaskForm.is_valid
 
@@ -456,8 +468,8 @@ class McpApiTests(TestCase):
         self.assertEqual(self.operation("list_gate_decisions", task_id=self.source.pk).json()["results"][0]["recorded_by"], "mcp")
         self.assertEqual(self.operation("get_gate_text", task_id=self.source.pk, decision_id=decision.pk, field="waiver").json()["content"], "Accepted risk")
         self.source.refresh_from_db()
-        self.assertEqual(self.source.stage, "review")
-        continuation.assert_called_once_with(self.source.pk)
+        self.assertEqual(self.source.stage, "finished")
+        continuation.assert_not_called()
 
 
 class McpClientTests(TestCase):
@@ -646,7 +658,6 @@ main()
                                 "stage_version": updated_task["stage_version"],
                                 "events": [{"stage": "developer", "actor": "External agent", "description": "Implemented"}],
                                 "testing": {"result": "passed", "evidence": "Tests passed", "waiver": ""},
-                                "review": {"result": "unverified", "evidence": "Not reviewed", "waiver": "Accepted"},
                             })
                             self.assertFalse(external.isError)
                             self.assertEqual(json.loads(external.content[0].text)["outcome"], "pending")

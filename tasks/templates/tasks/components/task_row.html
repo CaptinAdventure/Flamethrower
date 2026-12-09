@@ -1,8 +1,26 @@
-<tr class="summary-task-row" data-task-row>
-    <td class="task-work-type">{% include "tasks/components/work_type.html" with work_type=task.work_type only %}</td>
-    <td class="task-id"><a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>#{{ task.id }}</a></td>
+<tr
+        class="summary-task-row {% if run_status %}running{% endif %}{% if attention or children_needing_attention %} attention needs-attention{% endif %}{% if task.dependency_reason %} dependency{% endif %}"
+        data-task-row
+        {% if allow_reorder %}data-priority-row data-task-id="{{ task.id }}" draggable="true"{% endif %}
+>
+    <td class="task-id">
+        {% include "tasks/components/work_type.html" with work_type=task.work_type only %}
+        {% include "tasks/components/severity.html" with severity=task.severity only %}
+        <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>
+            #{{ task.id }}
+        </a>
+    </td>
     <td class="task-summary">
         <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>{{ task.title }}</a>
+        {% if children_needing_attention %}
+            {% with child=children_needing_attention.0 %}
+                <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>:
+                    {{ child.reason }}{% if children_needing_attention|length > 1 %} (and {{ children_needing_attention|length|add:"-1" }} more){% endif %}</div>
+            {% endwith %}
+        {% endif %}
+        {% if task.dependency_reason %}
+            <div class="muted">{{ task.dependency_reason }}</div>
+        {% endif %}
         <div class="task-preview" data-task-preview role="tooltip" hidden>
             <div class="task-preview-heading">
                 {% include "tasks/components/work_type.html" with work_type=task.work_type only %}
@@ -17,20 +35,40 @@
             <p>{{ task.request|truncatechars:240 }}</p>
         </div>
     </td>
-    <td><span class="task-stage badge" title="{{ task.get_stage_display }}">{{ task.get_stage_display }}</span></td>
+    {% if show_kind %}
+        <td class="task-kind">{{ task.get_kind_display }}</td>
+    {% endif %}
+    <td class="task-row-stage">{{ task.get_stage_display }}</td>
     <td class="task-row-status">{{ task.get_status_display }}</td>
-    <td class="task-severity">{% include "tasks/components/severity.html" with severity=task.severity only %}</td>
-    {% if show_similarity %}<td class="task-row-similarity" title="Similarity score">Similarity {{ similarity|floatformat:3 }}</td>{% endif %}
+    {% if show_child_counts %}
+        <td class="child-count">{{ task.child_non_accepted | add:task.child_blocked }}</td>
+        <td class="child-count">{{ task.child_ready }}</td>
+        <td class="child-count">{{ task.child_done | add:task.child_abandoned }}</td>
+    {% endif %}
+    {% if show_similarity %}
+        <td class="task-row-similarity" title="Similarity score">Similarity {{ similarity|floatformat:3 }}</td>
+    {% endif %}
     <td class="task-row-actions">
         <div class="task-row-action-list">
+            {% if allow_reorder %}
+                <form method="post" action="{% url 'reorder_task' task.id %}" class="priority-actions">
+                    {% csrf_token %}<input type="hidden" name="order_token" value="{{ order_token }}">
+                    <button type="submit" name="direction" value="up" aria-label="Move task #{{ task.id }} up"{% if first %} disabled{% endif %}>↑</button>
+                    <button type="submit" name="direction" value="down" aria-label="Move task #{{ task.id }} down"{% if last %} disabled{% endif %}>↓</button>
+                </form>
+            {% endif %}
             {% for action in actions %}
                 <form method="post" class="task-row-action{% if action.hide_popover %} hide-popover{% endif %}" action="{{ action.url }}">
                     {% csrf_token %}
                     {% for name, value in action.fields.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
-                    <button type="submit" class="task-row-action-button task-row-action-{{ action.style }}" aria-label="{{ action.label }}" title="{{ action.label }}"{% if action.name %} name="{{ action.name }}" value="{{ action.value }}"{% endif %}>
+                    <button type="submit" class="task-row-action-button task-row-action-{{ action.style }}" aria-label="{{ action.label }}" title="{{ action.label }}"
+                            {% if action.name %} name="{{ action.name }}" value="{{ action.value }}"{% endif %}>
                         {% if action.icon == "check" or action.icon == "remove" %}
-                            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                {% if action.icon == "check" %}<path d="m5 12 4 4L19 6"></path>{% else %}<path d="M6 6l12 12M18 6 6 18"></path>{% endif %}
+                            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                 stroke-linejoin="round">
+                                {% if action.icon == "check" %}
+                                    <path d="m5 12 4 4L19 6"></path>{% else %}
+                                    <path d="M6 6l12 12M18 6 6 18"></path>{% endif %}
                             </svg>
                         {% else %}{{ action.label }}{% endif %}
                     </button>

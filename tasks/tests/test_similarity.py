@@ -101,6 +101,16 @@ class SimilarityTests(TestCase):
         self.assertEqual((link.source_id, link.target_id), (self.task.pk, self.other.pk))
         self.assertEqual(self.review("accept").status_code, 409)
 
+    def test_parent_and_child_are_not_suggested_as_related(self):
+        self.other.parent = self.task
+        self.other.save(update_fields=["parent"])
+        self.done(self.task, vector(1))
+        self.done(self.other, vector(1))
+        self.assertEqual(suggestions(self.task, settings_instance()), [])
+        self.assertEqual(suggestions(self.other, settings_instance()), [])
+        self.assertEqual(self.review("accept").status_code, 409)
+        self.assertFalse(TaskLink.objects.exists())
+
 
     def test_stale_suggestion_cannot_be_accepted(self):
         self.done(self.task, vector(1))

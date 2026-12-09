@@ -56,7 +56,7 @@ class GuidedActionTests(TestCase):
     def test_pass_advances_only_on_save_and_rejects_duplicate_save(self, worker):
         self.assertEqual(self.save_gate("pass").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
         decision = self.task.gate_decisions.get()
         self.assertEqual((decision.result, decision.advanced), ("passed", True))
         stale = {
@@ -65,7 +65,7 @@ class GuidedActionTests(TestCase):
         }
         self.assertEqual(self.client.post(reverse("record_gate", args=[self.task.pk]), stale).status_code, 409)
         self.assertEqual(self.task.gate_decisions.count(), 1)
-        worker.assert_called_once_with()
+        worker.assert_not_called()
 
     def test_review_pass_finishes_on_save(self):
         Task.objects.filter(pk=self.task.pk).update(stage=Task.Stage.REVIEW)
@@ -89,9 +89,9 @@ class GuidedActionTests(TestCase):
         self.assertFalse(self.task.gate_decisions.exists())
         self.assertEqual(self.save_gate("waiver", waiver="Accept the documented risk").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
         self.assertEqual(self.task.gate_decisions.get().waiver, "Accept the documented risk")
-        worker.assert_called_once_with()
+        worker.assert_not_called()
 
     def test_missing_evidence_and_mismatched_intent_do_not_save(self):
         for overrides in ({"evidence": " "}, {"result": "failed"}, {"action": "save"}):
@@ -140,19 +140,17 @@ class GuidedActionTests(TestCase):
 
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_passing_paused_testing_resumes_automatic_review_and_confirms_save(self, worker):
+    def test_passing_paused_testing_finishes_and_confirms_save(self, worker):
         Task.objects.filter(pk=self.task.pk).update(
             automatic_pause_reason="The agent run did not complete normally.",
         )
         AgentRun.objects.filter(pk=self.run.pk).update(status=AgentRun.Status.ACKNOWLEDGED)
         self.assertEqual(self.save_gate("pass").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
         self.assertEqual(self.task.automatic_pause_reason, "")
-        review = self.task.runs.first()
-        self.assertEqual(review.stage, Task.Stage.REVIEW)
-        self.assertIn("Actual check output", review.context_snapshot)
-        worker.assert_called_once_with()
+        self.assertEqual(self.task.runs.count(), 1)
+        worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_fail_and_hold_do_not_clear_pause_or_restart_automation(self, worker):
@@ -165,18 +163,18 @@ class GuidedActionTests(TestCase):
         worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_manual_pass_confirms_transition_and_starts_review(self, worker):
+    def test_manual_pass_finishes_without_review(self, worker):
         self.assertEqual(self.save_gate("pass").status_code, 302)
-        self.assertEqual(self.task.runs.count(), 2)
-        worker.assert_called_once_with()
+        self.assertEqual(self.task.runs.count(), 1)
+        worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_waiver_advances_and_resumes_enabled_automation(self, worker):
         Task.objects.filter(pk=self.task.pk).update(automatic_pause_reason="Assess the report.")
         self.assertEqual(self.save_gate("waiver", waiver="Accept the documented risk").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.stage, self.task.automatic_pause_reason), (Task.Stage.REVIEW, ""))
-        worker.assert_called_once_with()
+        self.assertEqual((self.task.stage, self.task.automatic_pause_reason), (Task.Stage.FINISHED, ""))
+        worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_review_pass_finishes_without_starting_another_run(self, worker):
@@ -191,7 +189,8 @@ class GuidedActionTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler", side_effect=RuntimeError("Worker unavailable"))
     def test_failure_to_start_next_stage_records_a_new_pause(self, worker):
-        Task.objects.filter(pk=self.task.pk).update(automatic_pause_reason="Old gate pause.")
+        Task.objects.filter(pk=self.task.pk).update(kind=Task.Kind.EPIC, automatic_pause_reason="Old gate pause.")
+        Task.objects.create(title="Child", request="r", parent=self.task, status=Task.Status.DONE)
         self.assertEqual(self.save_gate("pass").status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual(self.task.stage, Task.Stage.REVIEW)

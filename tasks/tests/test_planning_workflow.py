@@ -159,7 +159,7 @@ class PlanningWorkflowTests(TestCase):
             "version": 0, "stage_version": 0, "title": self.task.title, "request": self.task.request, "plan": "Old edit",
         }).status_code, 409)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
         self.assertEqual(self.task.gate_decisions.count(), 1)
 
     def test_plan_edit_preserves_gate_history_but_requires_new_approval(self):
@@ -208,15 +208,12 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.client.post(gate, {
             "version": 1, "stage_version": 5, "result": "passed", "evidence": "New tests passed", "action": "advance",
         }).status_code, 302)
-        AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(enabled=True)
-        self.assertEqual(self.client.post(reverse("start_run", args=[self.task.pk]), {"version": 1, "stage_version": 6}).status_code, 302)
-        review = self.task.runs.first()
-        self.assertEqual(review.work_cycle, 1)
-        self.assertIn("New tests passed", review.context_snapshot)
-        self.assertNotIn("Regression failed", review.context_snapshot)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
+        self.assertFalse(self.task.runs.filter(stage=Task.Stage.REVIEW).exists())
         self.assertEqual(self.task.gate_decisions.count(), 2)
 
-    def test_finish_requires_testing_and_review_gates_and_can_reopen(self):
+    def test_finish_requires_testing_gate_and_can_reopen(self):
         self.approve(0)
         finish = reverse("finish_task", args=[self.task.pk])
         self.assertEqual(self.client.post(finish, {"version": 1}).status_code, 409)
@@ -231,15 +228,11 @@ class PlanningWorkflowTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual(self.task.stage, Task.Stage.TESTING)
         self.assertEqual(self.client.post(gate, {**failed, "stage_version": 3, "waiver": "Known failure accepted"}).status_code, 302)
-        self.assertEqual(self.client.post(gate, {
-            "version": 1, "stage_version": 4, "result": "unverified", "evidence": "No independent review",
-            "waiver": "Explicitly deferred", "action": "advance",
-        }).status_code, 302)
         self.task.refresh_from_db()
         self.assertTrue(self.task.finished)
         self.assertEqual(self.task.stage, Task.Stage.FINISHED)
-        self.assertEqual(self.client.post(reverse("reopen_task", args=[self.task.pk]), {"version": 1, "stage_version": 5}).status_code, 302)
+        self.assertEqual(self.client.post(reverse("reopen_task", args=[self.task.pk]), {"version": 1, "stage_version": 4}).status_code, 302)
         self.task.refresh_from_db()
         self.assertFalse(self.task.finished)
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
-        self.assertEqual(self.task.gate_decisions.count(), 3)
+        self.assertEqual(self.task.stage, Task.Stage.TESTING)
+        self.assertEqual(self.task.gate_decisions.count(), 2)

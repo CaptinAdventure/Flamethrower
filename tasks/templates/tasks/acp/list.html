@@ -2,12 +2,12 @@
 {% block title %}ACPs · Flamethrower{% endblock %}
 {% block content %}
 <div class="heading">
-  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval unless a reported URL fetch matches a saved domain. Saved read/search, command-prefix, and MCP rules are not applied to worker runs.</p></div>
+  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval unless a saved worker command, fetch-domain, or flamethrower MCP rule matches. Local command and read/search rules do not apply to workers.</p></div>
   <a class="button" href="{% url 'acp_create' %}">Add ACP</a>
 </div>
 <section class="card">
   <h2>Worker discovery</h2>
-  <p>Presence shows recent RabbitMQ connectivity, not Copilot readiness or run availability. Unknown workers cannot receive runs until added and explicitly enabled.</p>
+  <p>Presence shows recent RabbitMQ connectivity, not Copilot readiness or run availability. Unknown workers cannot receive runs until you approve and enable them. Approval enables the worker to receive runs.</p>
   {% if not discovery_available %}<p role="alert">Discovery unavailable. Last-seen information may be stale.</p>{% endif %}
   <table>
     <thead><tr><th>Unknown worker</th><th>Presence</th><th>Last seen</th><th>Action</th></tr></thead>
@@ -16,7 +16,7 @@
       <tr>
         <td><code>{{ row.presence.worker_id }}</code> · Pending</td>
         <td>{{ row.status }}</td><td>{{ row.presence.last_seen }}</td>
-        <td><form method="post" action="{% url 'acp_add_discovered' row.presence.id %}">{% csrf_token %}<button type="submit">Add disabled endpoint</button></form></td>
+        <td><form method="post" action="{% url 'acp_add_discovered' row.presence.id %}">{% csrf_token %}<button type="submit">Approve and enable</button></form></td>
       </tr>
       {% empty %}<tr><td colspan="4">No unknown workers seen.</td></tr>{% endfor %}
     </tbody>
@@ -64,7 +64,7 @@
 </section>
 <section class="card">
   <h2>Saved MCP tool approval rules</h2>
-  <p>These saved rules are not applied to worker runs. Names are agent-reported, not independently verified. An entire server can include tools that execute commands or change files.</p>
+  <p>Only rules for the flamethrower server apply to worker runs. Names are agent-reported, not independently verified. An entire server can include tools that execute commands or change files.</p>
   {% for rule in allowed_mcp_tools %}
     <form method="post" action="{% url 'remove_mcp_rule' %}" class="actions">
       {% csrf_token %}
@@ -128,8 +128,20 @@
 </section>
 <section class="card">
   <h2>Saved command-prefix approval rules</h2>
-  <p>These saved rules are not applied to worker runs. Worker permission requests require manual approval.</p>
+  <p>Local and worker rules are separate; worker rules apply to all workers.</p>
   <p class="automation-paused" role="note">Commands can execute project code and modify files, even when they look like tests. The command is agent-reported and not independently verified; this is not a sandbox.</p>
+  <h3>Worker rules</h3>
+  {% for prefix in worker_allowed_command_prefixes %}
+    <form method="post" action="{% url 'remove_command_prefix' %}" class="actions">
+      {% csrf_token %}
+      <input type="hidden" name="scope" value="worker">
+      <code>{{ prefix }}</code>
+      <button type="submit" name="prefix" value="{{ prefix }}" class="secondary">Remove</button>
+    </form>
+  {% empty %}
+    <p>No worker command prefixes allowed.</p>
+  {% endfor %}
+  <h3>Local rules</h3>
   {% for prefix in allowed_command_prefixes %}
     <form method="post" action="{% url 'remove_command_prefix' %}" class="actions">
       {% csrf_token %}

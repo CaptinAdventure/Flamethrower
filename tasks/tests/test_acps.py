@@ -26,7 +26,7 @@ class AcpEndpointTests(TestCase):
         self.assertContains(response, "First")
         self.assertContains(response, "Second")
 
-    def test_discovered_worker_is_not_dispatchable_until_enabled(self):
+    def test_explicit_approval_enables_discovered_worker_for_run_selection(self):
         import uuid
 
         AcpEndpoint.objects.update(enabled=False)
@@ -35,18 +35,11 @@ class AcpEndpointTests(TestCase):
         )
         with self.assertRaises(AcpUnavailable):
             self.create_run_for_task(self.run_task())
-        self.client.post(reverse("acp_add_discovered", args=[presence.pk]))
+        response = self.client.post(reverse("acp_add_discovered", args=[presence.pk]), follow=True)
         endpoint = AcpEndpoint.objects.get(worker_id="new-worker")
-        with self.assertRaises(AcpUnavailable):
-            self.create_run_for_task(self.run_task())
-        self.first.enabled = True
-        self.first.save(update_fields=["enabled"])
+        self.assertTrue(endpoint.enabled)
+        self.assertContains(response, "Worker approved and enabled. It can now receive runs.")
         run = self.create_run_for_task(self.run_task())
-        self.first.enabled = False
-        self.first.save(update_fields=["enabled"])
-        self.assertIsNone(claim_next_run())
-        endpoint.enabled = True
-        endpoint.save(update_fields=["enabled"])
         claimed = claim_next_run()
         self.assertEqual((claimed.pk, claimed.acp_endpoint_id), (run.pk, endpoint.pk))
 
@@ -279,13 +272,19 @@ class AcpEndpointTests(TestCase):
                     self.assertEqual(RepositorySettings.objects.get(pk=1).safe_read_paths, saved)
 
     def test_remove_command_prefix_requires_csrf_and_preserves_other_rules(self):
-        RepositorySettings.objects.filter(pk=1).update(allowed_command_prefixes=["python manage.py test", "git status"])
+        RepositorySettings.objects.filter(pk=1).update(
+            allowed_command_prefixes=["python manage.py test", "git status"],
+            worker_allowed_command_prefixes=["git status"],
+        )
         url = reverse("remove_command_prefix")
         self.assertEqual(self.client.get(url).status_code, 405)
         self.assertEqual(Client(enforce_csrf_checks=True).post(url, {"prefix": "git status"}).status_code, 403)
         self.assertEqual(self.client.post(url, {"prefix": "missing"}).status_code, 409)
         self.assertEqual(self.client.post(url, {"prefix": "git status"}).status_code, 302)
         self.assertEqual(RepositorySettings.objects.get(pk=1).allowed_command_prefixes, ["python manage.py test"])
+        self.assertEqual(RepositorySettings.objects.get(pk=1).worker_allowed_command_prefixes, ["git status"])
+        self.assertEqual(self.client.post(url, {"prefix": "git status", "scope": "worker"}).status_code, 302)
+        self.assertEqual(RepositorySettings.objects.get(pk=1).worker_allowed_command_prefixes, [])
 
     def test_csrf_is_required_for_endpoint_mutations(self):
         client = Client(enforce_csrf_checks=True)

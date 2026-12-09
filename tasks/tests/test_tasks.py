@@ -8,10 +8,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from flamethrower.launcher import prepare_storage
-from ..models import AgentRun, GateDecision, LinkType, RunEvent, Task, TaskLink, TaskLinkEvent
-from ..views.board import lane_order_token
-
-
+from ..models import AgentQuestion, AgentRun, GateDecision, LinkType, PermissionRequest, RunEvent, Task, TaskLink, TaskLinkEvent
 class TaskSearchTests(TestCase):
 
     def test_search_filters_title_request_and_plan_across_stages(self):
@@ -25,45 +22,28 @@ class TaskSearchTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["search_query"], "export")
-        lanes = {lane["name"]: [item["task"].pk for item in lane["tasks"]] for lane in response.context["lanes"]}
-        self.assertEqual(lanes["Draft"], [title_match.pk])
-        self.assertEqual(lanes["Review"], [request_match.pk])
-        self.assertNotIn("Finished", lanes)
-        self.assertEqual([item["task"].pk for item in response.context["finished_tasks"]], [plan_match.pk])
-        self.assertEqual([item["task"].pk for item in response.context["abandoned_tasks"]], [abandoned_match.pk])
-        self.assertContains(response, 'id="finished-tasks"')
-        self.assertContains(response, 'id="abandoned-tasks"')
-        self.assertContains(response, 'class="summary-task-row"')
+        self.assertEqual(
+            [item["task"].pk for item in response.context["items"]],
+            [title_match.pk, request_match.pk, plan_match.pk, abandoned_match.pk],
+        )
+        self.assertContains(response, 'aria-label="Top-level tasks"')
+        self.assertContains(response, 'class="summary-task-row ')
         self.assertContains(response, "#%s Plan match" % plan_match.pk)
         self.assertContains(response, "#%s Abandoned export" % abandoned_match.pk)
 
-    def test_task_list_shows_empty_finished_summary(self):
+    def test_task_list_shows_empty_message(self):
         response = self.client.get(reverse("task_list"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "No finished tasks")
+        self.assertContains(response, "No tasks")
 
-    def test_search_shows_empty_finished_summary_message(self):
+    def test_search_shows_empty_message(self):
         Task.objects.create(title="Unfinished export", request="request")
 
-        response = self.client.get(reverse("task_list"), {"q": "export"})
+        response = self.client.get(reverse("task_list"), {"q": "missing"})
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "No matching finished tasks")
-
-    def test_task_list_shows_empty_abandoned_summary(self):
-        response = self.client.get(reverse("task_list"))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "No abandoned tasks")
-
-    def test_search_shows_empty_abandoned_summary_message(self):
-        Task.objects.create(title="Unfinished export", request="request")
-
-        response = self.client.get(reverse("task_list"), {"q": "export"})
-
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "No matching abandoned tasks")
+        self.assertContains(response, "No matching tasks")
 
     def test_task_list_keeps_board_and_quick_task_without_acp_card(self):
         response = self.client.get(reverse("task_list"))
@@ -84,6 +64,7 @@ class TaskSearchTests(TestCase):
         response = self.client.get(reverse("task_list"))
 
         self.assertContains(response, '<details class="header-settings">', count=1)
+        self.assertContains(response, f'data-pending-status-url="{reverse("acp_pending_status")}"')
         self.assertContains(response, f'href="{reverse("admin:index")}"', count=1)
         self.assertContains(response, f'href="{reverse("acp_list")}"', count=1)
         disclosure = response.content.decode().split('<details class="header-settings">', 1)[1].split("</details>", 1)[0]
@@ -272,96 +253,125 @@ class AdminSiteTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
 
-class SwimlaneTests(TestCase):
-    def test_abandoned_tasks_are_out_of_lanes_and_below_finished_tasks(self):
-        abandoned = Task.objects.create(
-            title="Abandoned task", request="request", status=Task.Status.ABANDONED,
-            stage=Task.Stage.DEVELOPER, priority=1,
-        )
-        abandoned_finished = Task.objects.create(
-            title="Abandoned finished-stage task", request="request", status=Task.Status.ABANDONED,
-            stage=Task.Stage.FINISHED, priority=1,
-        )
-        finished = Task.objects.create(
-            title="Finished task", request="request", stage=Task.Stage.FINISHED, finished=True,
-        )
+class TaskIndexTests(TestCase):
+    def test_top_level_tasks_show_direct_child_status_counts(self):
+        epic = Task.objects.create(title="Epic", request="request", kind=Task.Kind.EPIC)
+        children = [
+            Task.objects.create(title=f"Child {status}", request="request", parent=epic, status=status)
+            for status in Task.Status.values
+        ]
+        Task.objects.create(title="Grandchild", request="request", parent=children[0], status=Task.Status.READY)
+        standalone = Task.objects.create(title="Standalone", request="request")
         response = self.client.get(reverse("task_list"))
-
-        lanes = {lane["name"]: [item["task"].pk for item in lane["tasks"]] for lane in response.context["lanes"]}
-        self.assertTrue(all(abandoned.pk not in task_ids for task_ids in lanes.values()))
-        self.assertTrue(all(abandoned_finished.pk not in task_ids for task_ids in lanes.values()))
+        self.assertEqual([item["task"].pk for item in response.context["items"]], [epic.pk, standalone.pk])
+        row = response.context["items"][0]["task"]
         self.assertEqual(
-            {item["task"].pk for item in response.context["abandoned_tasks"]},
-            {abandoned.pk, abandoned_finished.pk},
+            (row.child_total, row.child_non_accepted, row.child_ready, row.child_blocked, row.child_done, row.child_abandoned),
+            (5, 1, 1, 1, 1, 1),
         )
-        self.assertEqual([item["task"].pk for item in response.context["finished_tasks"]], [finished.pk])
-        page = response.content.decode()
-        self.assertLess(page.index('id="finished-tasks"'), page.index('id="abandoned-tasks"'))
+        self.assertContains(response, "<th scope=\"col\">Pending</th>")
+        self.assertContains(response, "<th scope=\"col\">Ready</th>")
+        self.assertContains(response, "<th scope=\"col\">Finished</th>")
+        self.assertNotContains(response, "Grandchild")
+        for child in children:
+            self.assertNotContains(response, child.title)
+        searched = self.client.get(reverse("task_list"), {"q": "Child"})
+        self.assertContains(searched, "No matching tasks")
+        searched = self.client.get(reverse("task_list"), {"q": "Epic"})
+        self.assertEqual(searched.context["items"][0]["task"].child_total, 5)
+        self.assertNotContains(searched, 'data-priority-row')
+        self.assertNotContains(searched, 'class="priority-actions"')
 
-    def test_abandoned_tasks_are_excluded_from_reorder_lane_tokens(self):
-        first = Task.objects.create(title="First", request="request", priority=1)
-        abandoned = Task.objects.create(
-            title="Abandoned", request="request", status=Task.Status.ABANDONED, priority=2,
-        )
-        second = Task.objects.create(title="Second", request="request", priority=3)
+    def test_all_statuses_share_global_order_and_keep_attention(self):
+        ready = Task.objects.create(title="Ready", request="r", stage=Task.Stage.REVIEW)
+        abandoned = Task.objects.create(title="Abandoned", request="r", status=Task.Status.ABANDONED)
+        finished = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE, stage=Task.Stage.FINISHED, finished=True)
+        AgentRun.objects.create(task=ready, task_version=ready.version, request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.WAITING)
         response = self.client.get(reverse("task_list"))
-        lane = next(lane for lane in response.context["lanes"] if lane["key"] == Task.Stage.DRAFT)
+        self.assertEqual([item["task"].pk for item in response.context["items"]], [ready.pk, abandoned.pk, finished.pk])
+        self.assertEqual(response.context["items"][0]["attention"], "Permission required")
+        self.assertContains(response, f'Move task #{finished.pk} up')
+        self.assertContains(response, 'name="csrfmiddlewaretoken"')
+        self.assertContains(response, f'name="order_token" value="{response.context["order_token"]}"')
 
-        self.assertEqual([item["task"].pk for item in lane["tasks"]], [first.pk, second.pk])
-        self.assertEqual(lane["order_token"], lane_order_token([first, second]))
-        reorder_response = self.client.post(reverse("reorder_task", args=[second.pk]), {
-            "order_token": lane["order_token"], "direction": "up",
-        })
-        self.assertEqual(reorder_response.status_code, 302)
-        first.refresh_from_db()
-        second.refresh_from_db()
-        self.assertEqual((second.priority, first.priority), (1, 2))
-        self.assertTrue(Task.objects.filter(pk=abandoned.pk).exists())
-
-    def test_abandoned_task_cannot_be_reordered(self):
-        abandoned = Task.objects.create(
-            title="Abandoned", request="request", status=Task.Status.ABANDONED, priority=1,
+    def test_epic_row_highlights_interrupted_child_and_clears_after_acknowledgement(self):
+        epic = Task.objects.create(
+            title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
+            state=Task.State.PLAN_APPROVED,
         )
-        task = Task.objects.create(title="Visible", request="request", priority=2)
-        response = self.client.post(reverse("reorder_task", args=[abandoned.pk]), {
-            "order_token": "invalid", "direction": "down",
-        })
-
-        self.assertEqual(response.status_code, 400)
-        abandoned.refresh_from_db()
-        task.refresh_from_db()
-        self.assertEqual((abandoned.priority, task.priority), (1, 2))
-
-    def test_tasks_stay_in_their_stage_with_attention_for_input(self):
-        def task(title, stage, finished=False, priority=0):
-            return Task.objects.create(title=title, request="request", plan="plan", stage=stage, finished=finished, priority=priority)
-
-        draft = task("draft", "draft")
-        architect = task("architect", "architect")
-        running = task("running", "developer")
-        waiting = task("waiting", "developer")
-        completed = task("completed", "developer")
-        testing = task("testing", "testing")
-        review = task("review", "review")
-        finished_lower_priority = task("finished lower priority", "finished", finished=True, priority=2)
-        finished_higher_priority = task("finished higher priority", "finished", finished=True, priority=1)
-        for item, status in ((running, "running"), (waiting, "waiting"), (completed, "completed")):
-            AgentRun.objects.create(task=item, task_version=item.version, request_snapshot="r", plan_snapshot="p", status=status)
-        response = self.client.get(reverse("task_list"))
-        lanes = {lane["name"]: [item["task"].pk for item in lane["tasks"]] for lane in response.context["lanes"]}
-        self.assertEqual(lanes["Draft"], [draft.pk])
-        self.assertEqual(lanes["Architect"], [architect.pk])
-        self.assertCountEqual(lanes["Developer"], [running.pk, waiting.pk, completed.pk])
-        self.assertEqual(lanes["Testing"], [testing.pk])
-        self.assertEqual(lanes["Review"], [review.pk])
-        self.assertNotIn("Finished", lanes)
-        self.assertEqual(
-            [item["task"].pk for item in response.context["finished_tasks"]],
-            [finished_higher_priority.pk, finished_lower_priority.pk],
+        child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
+        run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.INTERRUPTED,
         )
-        finished_section = response.content.decode().partition('id="finished-tasks"')[2]
-        self.assertIn('class="summary-task-row"', finished_section)
-        self.assertNotIn('class="priority-actions"', finished_section)
+        for query in ({}, {"q": "Epic"}):
+            page = self.client.get(reverse("task_list"), query)
+            self.assertContains(page, "attention needs-attention")
+            self.assertContains(page, f'<a href="{reverse("task_detail", args=[child.pk])}">#{child.pk}</a>: Inspect interruption')
+            self.assertEqual(page.context["items"][0]["children_needing_attention"][0]["task"].pk, child.pk)
+        self.client.post(reverse("acknowledge_run", args=[run.pk]))
+        page = self.client.get(reverse("task_list"))
+        self.assertContains(page, "Workflow paused")
+        self.assertNotContains(page, "Inspect interruption")
+        Task.objects.filter(pk=child.pk).update(automatic_pause_reason="")
+        page = self.client.get(reverse("task_list"))
+        self.assertNotContains(page, "needs-attention")
+        self.assertNotContains(page, "Inspect interruption")
+
+    def test_epic_child_attention_reflects_current_waits_and_pauses(self):
+        epic = Task.objects.create(
+            title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
+            state=Task.State.PLAN_APPROVED,
+        )
+        child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
+        run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.RUNNING,
+        )
+        self.assertNotContains(self.client.get(reverse("task_list")), "needs-attention")
+        permission = PermissionRequest.objects.create(run=run, tool_call={}, options=[])
+        self.assertContains(self.client.get(reverse("task_list")), "Permission required")
+        permission.resolved = True
+        permission.save(update_fields=["resolved"])
+        question = AgentQuestion.objects.create(run=run, message="Question", schema={}, source="fallback")
+        self.assertContains(self.client.get(reverse("task_list")), "Answer required")
+        question.outcome = AgentQuestion.Outcome.ANSWERED
+        question.save(update_fields=["outcome"])
+        Task.objects.filter(pk=child.pk).update(automatic_pause_reason="Inspect result")
+        self.assertContains(self.client.get(reverse("task_list")), "Workflow paused")
+        Task.objects.filter(pk=child.pk).update(automatic_pause_reason="", status=Task.Status.BLOCKED)
+        self.assertContains(self.client.get(reverse("task_list")), "Blocked")
+        Task.objects.filter(pk=child.pk).update(status=Task.Status.DONE)
+        self.assertNotContains(self.client.get(reverse("task_list")), "needs-attention")
+
+    def test_running_and_pending_children_do_not_trigger_attention(self):
+        epic = Task.objects.create(
+            title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
+            state=Task.State.PLAN_APPROVED,
+        )
+        child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
+        previous = AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.ACKNOWLEDGED,
+        )
+        AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.PENDING,
+        )
+        self.assertNotContains(self.client.get(reverse("task_list")), "needs-attention")
+        previous.status = AgentRun.Status.INTERRUPTED
+        previous.save(update_fields=["status"])
+        self.assertContains(self.client.get(reverse("task_list")), "Inspect interruption")
+
+    def test_multiple_attention_reasons_include_count(self):
+        epic = Task.objects.create(
+            title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
+            state=Task.State.PLAN_APPROVED,
+        )
+        child = Task.objects.create(title="First", request="r", parent=epic, status=Task.Status.BLOCKED)
+        Task.objects.create(title="Second", request="r", parent=epic, automatic_pause_reason="Review")
+        page = self.client.get(reverse("task_list"))
+        self.assertContains(page, f'<a href="{reverse("task_detail", args=[child.pk])}">#{child.pk}</a>: Blocked (and 1 more)')
 
 class GateRecommendationTests(TestCase):
     def setUp(self):
@@ -396,7 +406,7 @@ class GateRecommendationTests(TestCase):
 
         continue_automatic_run(run.pk)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
         decision = self.task.gate_decisions.get()
         self.assertEqual(decision.source_run, run)
         self.assertEqual(decision.result, GateDecision.Result.PASSED)
@@ -416,6 +426,21 @@ class GateRecommendationTests(TestCase):
         decision = self.task.gate_decisions.get()
         self.assertEqual(decision.source_run, run)
         self.assertTrue(decision.automatic)
+
+    def test_reopening_a_task_requires_fresh_testing_evidence(self):
+        run = self.run_with_report(self.recommendation())
+        from ..automation import continue_automatic_run
+
+        continue_automatic_run(run.pk)
+        self.task.refresh_from_db()
+        self.assertEqual(self.client.post(reverse("reopen_task", args=[self.task.pk]), {
+            "version": self.task.version, "stage_version": self.task.stage_version,
+        }).status_code, 302)
+        self.task.refresh_from_db()
+        self.assertEqual((self.task.stage, self.task.work_cycle), (Task.Stage.TESTING, 1))
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertIsNone(page.context["current_report"])
+        self.assertEqual(self.task.gate_decisions.get().work_cycle, 0)
 
     def test_old_report_is_visible_but_no_pass_is_inferred(self):
         run = self.run_with_report("34 tests passed. Browser rendering was not tested.")

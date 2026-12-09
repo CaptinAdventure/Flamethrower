@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shlex
 from django.conf import settings
 from django.db.models import Q
 from django.http import Http404
@@ -12,7 +13,7 @@ from ..acp import task_acp_state
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
-from ..command_permissions import reported_commands
+from ..command_permissions import command_tokens, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..network_permissions import reported_fetch_domain
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
@@ -118,7 +119,11 @@ def run_attention_context(current_run, question_form=None, question_form_questio
                 directory_approval_enabled = repository_settings.allow_safe_operations
                 commands = reported_commands(permission.tool_call)
                 if commands:
-                    command_approval_commands = [" ".join(command) for command in commands]
+                    command_approval_commands = [{
+                        "display": shlex.join(command),
+                        "executable": command[0],
+                        "prefix": " ".join(command) if command_tokens(" ".join(command)) == command else command[0],
+                    } for command in commands]
                 mcp_approval_tool = reported_mcp_tool(permission.tool_call)
     return {
         "permission": permission,
@@ -134,13 +139,20 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         "directory_approval_paths": directory_approval_paths,
         "directory_approval_enabled": directory_approval_enabled,
         "command_approval_commands": command_approval_commands,
+        "command_approval_worker": bool(current_run and current_run.acp_endpoint_id),
         "permission_summary": tool_call_summary(permission.tool_call) if permission else None,
         "permission_details": json.dumps(permission.tool_call, indent=2, ensure_ascii=False) if permission else "",
     }
 
 
 def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None):
+    from .breakdown import current_breakdown
+    from ..dependencies import execution_block_reason
+
     task = get_object_or_404(Task, pk=task_id)
+    children = list(task.children.select_related("parent", "work_type").order_by("pk"))
+    for child in children:
+        child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
     runs = task.runs.select_related("acp_endpoint")
     current_run = runs.first()
     selected_run = request.GET.get("run") if request.method == "GET" else None
@@ -222,9 +234,10 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     stages = [
         (Task.Stage.DRAFT, "Draft"),
         (Task.Stage.ARCHITECT, "Architect"),
-        (Task.Stage.DEVELOPER, "Dev"),
+        *(([(Task.Stage.BREAKDOWN, "Breakdown"), (Task.Stage.IMPLEMENTATION, "Implementation")]
+           if task.kind == Task.Kind.EPIC else [(Task.Stage.DEVELOPER, "Dev")])),
         (Task.Stage.TESTING, "Testing"),
-        (Task.Stage.REVIEW, "Review"),
+        *(([(Task.Stage.REVIEW, "Review")] if task.kind == Task.Kind.EPIC or task.stage == Task.Stage.REVIEW else [])),
         (Task.Stage.FINISHED, "Done"),
     ]
     current_stage_index = next(i for i, (stage, _) in enumerate(stages) if stage == task.stage)
@@ -261,6 +274,10 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     )
     return render(request, "tasks/detail.html", {
         "task": task,
+        "breakdown": current_breakdown(task) if task.stage == Task.Stage.BREAKDOWN else None,
+        "children": children,
+        "children_done": sum(child.status == Task.Status.DONE for child in children),
+        "children_abandoned": sum(child.status == Task.Status.ABANDONED for child in children),
         "inline_title_edit": True,
         "can_approve_request": can_approve_request,
         "show_next_action_request": show_next_action_request,

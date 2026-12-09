@@ -10,12 +10,12 @@ from django.conf import settings
 from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.db.models import F
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_http_methods, require_POST, require_safe
+from django.views.decorators.http import require_GET, require_http_methods, require_POST, require_safe
 
-from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status
+from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status, unmatched_worker_presences
 from ..forms import AcpEndpointForm, SafeReadPathsForm
 from ..models import AcpEndpoint, AgentRun, RepositorySettings, WorkerPresence
 from ..mcp_permissions import valid_mcp_kind
@@ -88,10 +88,9 @@ def acp_list(request, safe_read_paths_form=None):
             "presence": presences.get(endpoint.worker_id),
             "presence_status": presence_status(presences.get(endpoint.worker_id)),
         })
-    known_ids = {endpoint.worker_id for endpoint in endpoints}
     unknown_workers = [
         {"presence": presence, "status": presence_status(presence)}
-        for presence in presences.values() if presence.worker_id not in known_ids
+        for presence in unmatched_worker_presences()
     ]
     usage_now = timezone.localtime(timezone.now())
     usage_period_start = usage_now.replace(
@@ -140,12 +139,18 @@ def acp_list(request, safe_read_paths_form=None):
         "usage_period_start": usage_period_start,
         "allow_safe_operations": repository_settings.allow_safe_operations,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
+        "worker_allowed_command_prefixes": repository_settings.worker_allowed_command_prefixes,
         "allowed_mcp_tools": repository_settings.allowed_mcp_tools,
         "allowed_fetch_domains": repository_settings.allowed_fetch_domains,
         "safe_read_paths_form": safe_read_paths_form if safe_read_paths_form is not None else SafeReadPathsForm(initial={
             "safe_read_paths": "\n".join(entry["path"] for entry in repository_settings.safe_read_paths),
         }),
     })
+
+
+@require_GET
+def acp_pending_status(request):
+    return JsonResponse({"pending": unmatched_worker_presences().exists()})
 
 
 @require_POST
@@ -160,10 +165,10 @@ def acp_add_discovered(request, presence_id):
         name = f"{base} ({suffix})"
         suffix += 1
     try:
-        AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, session_limit=1, enabled=False)
+        AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, session_limit=1, enabled=True)
     except IntegrityError:
         return render(request, "tasks/error.html", {"message": "This worker or endpoint name was added concurrently. Refresh and retry."}, status=409)
-    messages.success(request, "Worker added as a disabled ACP endpoint. Enable it before use.")
+    messages.success(request, "Worker approved and enabled. It can now receive runs.")
     return redirect("acp_list")
 
 
@@ -226,14 +231,19 @@ def remove_fetch_domain(request):
 @require_POST
 def remove_command_prefix(request):
     prefix = request.POST.get("prefix")
+    scope = request.POST.get("scope", "local")
+    if scope not in ("local", "worker"):
+        return render(request, "tasks/error.html", {"message": "Invalid command rule scope."}, status=400)
+    field = "worker_allowed_command_prefixes" if scope == "worker" else "allowed_command_prefixes"
     with transaction.atomic():
         if not RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations")):
             return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
         repository_settings = RepositorySettings.objects.get(pk=1)
-        if prefix not in repository_settings.allowed_command_prefixes:
+        prefixes = getattr(repository_settings, field)
+        if prefix not in prefixes:
             return render(request, "tasks/error.html", {"message": "The command prefix is no longer saved."}, status=409)
-        repository_settings.allowed_command_prefixes.remove(prefix)
-        repository_settings.save(update_fields=["allowed_command_prefixes"])
+        prefixes.remove(prefix)
+        repository_settings.save(update_fields=[field])
     messages.success(request, "Command prefix removed.")
     return redirect("acp_list")
 

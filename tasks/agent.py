@@ -24,6 +24,7 @@ from flamethrower.rabbit_transport import connect_worker, open_worker
 from .deferred import complete_run, handle_deferred_block
 from .acp import mark_endpoint_checked
 from .architect_tasks import handle_task_block
+from .breakdown import parse_breakdown
 from .command_permissions import matching_command_prefixes
 from .mcp_permissions import matching_mcp_rule, reported_mcp_kind_mismatch, reported_mcp_tool
 from .network_permissions import matching_fetch_domain
@@ -265,11 +266,17 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
         repository_settings = RepositorySettings.objects.get(pk=1)
         fetch_domain = matching_fetch_domain(tool_call, repository_settings.allowed_fetch_domains)
         worker_run = active_run.filter(acp_endpoint__isnull=False).exists()
-        if worker_run and not fetch_domain:
-            return None
-        mcp_mismatch = reported_mcp_tool(tool_call) and reported_mcp_kind_mismatch(tool_call)
-        prefixes = None if worker_run or mcp_mismatch else matching_command_prefixes(tool_call, repository_settings.allowed_command_prefixes)
-        mcp_rule = None if worker_run else matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
+        identity = reported_mcp_tool(tool_call)
+        mcp_rule = (
+            matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
+            if not worker_run or (identity and identity["server"] == "flamethrower") else None
+        )
+        mcp_mismatch = identity and reported_mcp_kind_mismatch(tool_call)
+        command_rules = (
+            repository_settings.worker_allowed_command_prefixes if worker_run
+            else repository_settings.allowed_command_prefixes
+        )
+        prefixes = None if mcp_mismatch else matching_command_prefixes(tool_call, command_rules)
         origin = tool_call.get("originToolCall")
         safe_read = (
             not worker_run and not mcp_mismatch and repository_settings.allow_safe_operations
@@ -564,7 +571,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 raise RuntimeError(f"Agent turn ended with stop reason {response.stop_reason}; outcome is NOT_YET_VERIFIED.")
             report = await current_run_report(run_id)
             text = report["text"]
-            if stage in (Task.Stage.ARCHITECT, AgentRun.PROJECT):
+            if stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, AgentRun.PROJECT):
                 task_response = await sync_to_async(handle_task_block, thread_sensitive=True)(run_id, text)
                 if task_response is not None:
                     prompt = task_response
@@ -577,16 +584,21 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             question = question_text(text)
             complete = (
                 bool(architect_plan(text)) if stage == Task.Stage.ARCHITECT else
+                bool(parse_breakdown(text)[0]) if stage == Task.Stage.BREAKDOWN else
                 bool(project_answer(text)) if stage == AgentRun.PROJECT else
                 developer_complete(text) if stage == Task.Stage.DEVELOPER else
                 bool(report["recommendation"])
             )
             if not question and complete:
                 break
-            plan_error = parse_architect_plan(text)[1] if stage == Task.Stage.ARCHITECT and not question else ""
+            plan_error = (
+                parse_architect_plan(text)[1] if stage == Task.Stage.ARCHITECT and not question else
+                parse_breakdown(text)[1] if stage == Task.Stage.BREAKDOWN and not question else ""
+            )
             if plan_error:
-                await save_event(run_id, "status", f"Architect plan block rejected: {plan_error}")
-            if plan_error and not format_retried:
+                label = "Breakdown" if stage == Task.Stage.BREAKDOWN else "Architect plan"
+                await save_event(run_id, "status", f"{label} block rejected: {plan_error}")
+            if plan_error and stage == Task.Stage.ARCHITECT and not format_retried:
                 format_retried = True
                 prompt = (
                     f"Flamethrower could not accept your FLAMETHROWER_ARCHITECT_PLAN_JSON block: {plan_error}\n"
@@ -597,7 +609,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 continue
             message = question or (
                 "The agent did not provide a recognized completion or question. "
-                + (f"Its architect plan block was rejected: {plan_error} " if plan_error else "")
+                + (f"Its {'breakdown' if stage == Task.Stage.BREAKDOWN else 'architect plan'} block was rejected: {plan_error} " if plan_error else "")
                 + "Its latest response is shown below when available. Review the run activity and provide guidance "
                 "or ask the agent to clarify its blocker before it continues."
             )

@@ -1,10 +1,15 @@
+from importlib import import_module
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from django.apps import apps
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from ..automation import continue_automatic_task
 from ..models import AcpEndpoint, AgentRun, Task
-from ..views import lane_order_token
+from ..views import priority_order_token
 
 
 class TaskMetadataTests(TestCase):
@@ -141,7 +146,7 @@ class TaskMetadataTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.status, self.task.stage, self.task.finished), ("ready", "review", False))
+        self.assertEqual((self.task.status, self.task.stage, self.task.finished), ("ready", "testing", False))
 
     def test_blocked_task_cannot_advance_gate_or_request_rework(self):
         Task.objects.filter(pk=self.task.pk).update(
@@ -169,36 +174,57 @@ class TaskMetadataTests(TestCase):
 class PriorityTests(TestCase):
     def setUp(self):
         self.tasks = [Task.objects.create(title=f"Task {index}", request="r") for index in range(3)]
-        self.other = Task.objects.create(title="Other lane", request="r", stage=Task.Stage.ARCHITECT)
+        self.other = Task.objects.create(title="Other stage", request="r", stage=Task.Stage.ARCHITECT)
 
     def ordered(self):
-        return list(Task.objects.filter(stage=Task.Stage.DRAFT).order_by("priority", "pk"))
+        return list(Task.objects.filter(parent__isnull=True).order_by("priority", "pk"))
 
     def reorder(self, task, **fields):
         return self.client.post(reverse("reorder_task", args=[task.pk]), {
-            "order_token": lane_order_token(self.ordered()), **fields,
+            "order_token": priority_order_token(self.ordered()), **fields,
         })
 
-    def test_buttons_and_drag_reorder_per_lane(self):
-        self.assertEqual([task.priority for task in self.ordered()], [1, 2, 3])
+    def test_buttons_and_drag_reorder_across_stages(self):
+        self.assertEqual([task.priority for task in self.ordered()], [1, 2, 3, 4])
         self.assertEqual(self.reorder(self.tasks[2], direction="up").status_code, 302)
-        self.assertEqual([task.pk for task in self.ordered()], [self.tasks[0].pk, self.tasks[2].pk, self.tasks[1].pk])
+        self.assertEqual(self.reorder(self.other, direction="before", target=self.tasks[0].pk).status_code, 302)
         self.assertEqual(self.reorder(self.tasks[0], direction="after", target=self.tasks[1].pk).status_code, 302)
-        self.assertEqual([task.pk for task in self.ordered()], [self.tasks[2].pk, self.tasks[1].pk, self.tasks[0].pk])
-        self.other.refresh_from_db()
-        self.assertEqual(self.other.priority, 1)
+        self.assertEqual([task.pk for task in self.ordered()], [self.other.pk, self.tasks[2].pk, self.tasks[1].pk, self.tasks[0].pk])
 
-    def test_stale_and_cross_lane_moves_do_not_change_order(self):
+    def test_stale_and_invalid_moves_do_not_change_order(self):
         before = [task.pk for task in self.ordered()]
         self.assertEqual(self.client.post(reverse("reorder_task", args=[self.tasks[0].pk]), {
             "order_token": "stale", "direction": "down",
         }).status_code, 409)
-        self.assertEqual(self.reorder(self.tasks[0], direction="before", target=self.other.pk).status_code, 400)
+        self.assertEqual(self.reorder(self.tasks[0], direction="before", target=self.tasks[0].pk).status_code, 400)
         self.assertEqual([task.pk for task in self.ordered()], before)
+        old_token = priority_order_token(self.ordered())
+        self.assertEqual(self.reorder(self.other, direction="up").status_code, 302)
+        self.assertEqual(self.client.post(reverse("reorder_task", args=[self.tasks[0].pk]), {
+            "order_token": old_token, "direction": "down",
+        }).status_code, 409)
 
-    def test_stage_changes_append(self):
+    def test_children_are_not_reorderable_and_keep_relative_order(self):
+        child1 = Task.objects.create(title="Child 1", request="r", parent=self.tasks[0])
+        child2 = Task.objects.create(title="Child 2", request="r", parent=self.tasks[0])
+        Task.objects.filter(pk=child1.pk).update(priority=2)
+        Task.objects.filter(pk=child2.pk).update(priority=3)
+        self.assertEqual(self.reorder(child1, direction="up").status_code, 400)
+        self.assertEqual(self.reorder(self.tasks[0], direction="before", target=child1.pk).status_code, 400)
+        self.assertEqual(self.reorder(self.other, direction="up").status_code, 302)
+        self.assertEqual(list(Task.objects.filter(parent__isnull=False).order_by("priority").values_list("pk", "priority")), [(child1.pk, 3), (child2.pk, 5)])
+
+    def test_stage_changes_preserve_priority(self):
         self.assertEqual(self.client.post(reverse("advance_stage", args=[self.tasks[0].pk]), {
             "version": 0, "stage_version": 0,
         }).status_code, 302)
         self.tasks[0].refresh_from_db()
-        self.assertEqual(self.tasks[0].priority, 2)
+        self.assertEqual(self.tasks[0].priority, 1)
+
+    def test_migration_normalizes_duplicate_priorities_in_stable_order(self):
+        Task.objects.filter(pk__in=[self.tasks[0].pk, self.other.pk]).update(priority=1)
+        before = list(Task.objects.order_by("priority", "pk").values_list("pk", flat=True))
+        migration = import_module("tasks.migrations.0020_global_task_priority")
+        migration.normalize_priorities(apps, SimpleNamespace(connection=connection))
+        after = list(Task.objects.order_by("priority").values_list("pk", "priority"))
+        self.assertEqual(after, list(zip(before, range(1, len(before) + 1))))

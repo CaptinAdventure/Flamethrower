@@ -14,6 +14,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase
+from django.urls import reverse
 
 from flamethrower.rabbit_transport import connect_worker, open_worker, worker_queue
 from flamethrower.rabbit_worker import RabbitWorker, run_worker
@@ -107,11 +108,47 @@ class RabbitEndpointTests(TestCase):
         )
         RepositorySettings.objects.filter(pk=1).update(allowed_command_prefixes=["python"])
         result = async_to_sync(auto_approve_safe_operation)(
-            run.pk, {"kind": "execute", "title": "python example.py"},
+            run.pk, {"kind": "execute", "rawInput": {"command": "python example.py"}},
             [], {"optionId": "allow", "kind": "allow_once"},
         )
         self.assertIsNone(result)
         self.assertFalse(run.permissions.exists())
+
+    def test_worker_uses_removable_flamethrower_rule_but_not_other_mcp_rules(self):
+        from asgiref.sync import async_to_sync
+        from ..agent import auto_approve_safe_operation
+        endpoint = AcpEndpoint.objects.create(name="Mac", worker_id="mac", session_limit=1)
+        task = Task.objects.create(title="Demo", request="Demo")
+        run = AgentRun.objects.create(
+            task=task, acp_endpoint=endpoint, task_version=0, status=AgentRun.Status.RUNNING,
+            request_snapshot="Demo", plan_snapshot="Plan",
+        )
+        rule = {"server": "flamethrower", "tool": None}
+        RepositorySettings.objects.filter(pk=1).update(allowed_mcp_tools=[rule, {"server": "Other", "tool": None}])
+        approve = async_to_sync(auto_approve_safe_operation)
+        option = {"optionId": "allow", "kind": "allow_once"}
+
+        def call(server, tool, origin_kind="other"):
+            return {
+                "kind": "other", "title": tool, "rawInput": {"x": 1},
+                "originToolCall": {"kind": origin_kind, "title": f"{server}-{tool}", "rawInput": {"x": 1}},
+            }
+
+        for tool in ("get_task", "update_task"):
+            self.assertEqual(approve(run.pk, call("flamethrower", tool), [option], option), "allow")
+        decision = json.loads(run.events.filter(kind="permission decision").first().content)
+        self.assertEqual(decision["origin"], "repository_mcp_policy")
+        self.assertEqual(decision["allowedMcpRule"], rule)
+        self.assertIsNone(approve(run.pk, call("Other", "get_task"), [option], option))
+        self.assertIsNone(approve(run.pk, call("flamethrower-other", "get_task"), [option], option))
+        self.assertIsNone(approve(run.pk, call("flamethrower", "get_task", "read"), [option], option))
+        invalid = call("flamethrower", "get_task")
+        invalid["rawInput"] = {"x": 2}
+        self.assertIsNone(approve(run.pk, invalid, [option], option))
+        self.assertEqual(self.client.post(reverse("remove_mcp_rule"), {
+            "scope": "server", "server": "flamethrower",
+        }).status_code, 302)
+        self.assertIsNone(approve(run.pk, call("flamethrower", "get_task"), [option], option))
 
     def test_worker_identity_cannot_change_while_a_run_is_reserved(self):
         endpoint = AcpEndpoint.objects.create(

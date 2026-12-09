@@ -1,26 +1,59 @@
 import hashlib
 
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import Count, F, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from ..forms import QuickTaskForm
-from ..models import AgentRun, Task
+from ..models import AgentQuestion, AgentRun, PermissionRequest, Task
 from ..search import search_tasks
+
+
+def child_attention(child):
+    runs = list(child.runs.all())
+    run = next(iter(runs), None)
+    if any(item.status == AgentRun.Status.INTERRUPTED for item in runs):
+        return "Inspect interruption"
+    if run and run.status in AgentRun.ACTIVE and not run.cancel_requested:
+        if run.pending_questions or run.status == AgentRun.Status.WAITING_ANSWER:
+            return "Answer required"
+        if run.pending_permissions or run.status == AgentRun.Status.WAITING:
+            return "Permission required"
+    if child.status in (Task.Status.DONE, Task.Status.ABANDONED):
+        return ""
+    if child.status == Task.Status.NON_ACCEPTED:
+        return "Accept task"
+    if child.status == Task.Status.BLOCKED:
+        return "Blocked"
+    if child.automatic_pause_reason:
+        return "Workflow paused"
+    return ""
 
 
 def task_list(request, *, quick_form=None, status=200):
     search_query = request.GET.get("q", "").strip()
-    tasks = Task.objects.all()
-    if search_query:
-        tasks = search_tasks(search_query)
-    stages = [(stage, label) for stage, label in Task.Stage.choices if stage != Task.Stage.FINISHED]
-    lanes = [{"key": stage, "name": label, "tasks": []} for stage, label in stages]
-    by_stage = {stage: lane["tasks"] for (stage, _), lane in zip(stages, lanes)}
-    finished_tasks = []
-    abandoned_tasks = []
-    for task in tasks.select_related("work_type").order_by("stage", "priority", "pk").prefetch_related("runs", "gate_decisions"):
+    tasks = (search_tasks(search_query) if search_query else Task.objects.all()).filter(parent__isnull=True)
+    tasks = tasks.annotate(
+        child_total=Count("children"),
+        child_non_accepted=Count("children", filter=Q(children__status=Task.Status.NON_ACCEPTED)),
+        child_ready=Count("children", filter=Q(children__status=Task.Status.READY)),
+        child_blocked=Count("children", filter=Q(children__status=Task.Status.BLOCKED)),
+        child_done=Count("children", filter=Q(children__status=Task.Status.DONE)),
+        child_abandoned=Count("children", filter=Q(children__status=Task.Status.ABANDONED)),
+    )
+    items = []
+    child_runs = AgentRun.objects.only("id", "task_id", "status", "cancel_requested").prefetch_related(
+        Prefetch("permissions", queryset=PermissionRequest.objects.filter(resolved=False).only("id", "run_id"), to_attr="pending_permissions"),
+        Prefetch("questions", queryset=AgentQuestion.objects.filter(outcome=AgentQuestion.Outcome.PENDING).only("id", "run_id"), to_attr="pending_questions"),
+    )
+    children = Task.objects.only("id", "parent_id", "status", "automatic_pause_reason").order_by("pk").prefetch_related(
+        Prefetch("runs", queryset=child_runs),
+    )
+    for task in tasks.select_related("work_type").order_by("priority", "pk").prefetch_related(
+        "runs", "gate_decisions", Prefetch("children", queryset=children),
+    ):
         run = next(iter(task.runs.all()), None)
         run_status = ""
         if run and (
@@ -51,8 +84,18 @@ def task_list(request, *, quick_form=None, status=200):
                 attention = "Approve request"
             else:
                 attention = "Approve plan" if task.plan.strip() else "Prepare plan"
+        elif task.stage == Task.Stage.BREAKDOWN:
+            attention = "Review breakdown" if run and run.status == AgentRun.Status.COMPLETED else "Prepare breakdown"
+        elif task.stage == Task.Stage.IMPLEMENTATION:
+            from ..dependencies import blockers
+
+            attention = "Waiting for prerequisites" if blockers(task).exists() else ""
         elif task.stage == Task.Stage.DEVELOPER:
-            if run and run.stage == Task.Stage.DEVELOPER and run.status == AgentRun.Status.COMPLETED and run.task_version == task.version and run.work_cycle == task.work_cycle:
+            from ..dependencies import execution_block_reason
+
+            if execution_block_reason(task):
+                attention = "Waiting for prerequisites"
+            elif run and run.stage == Task.Stage.DEVELOPER and run.status == AgentRun.Status.COMPLETED and run.task_version == task.version and run.work_cycle == task.work_cycle:
                 attention = "Inspect development"
             else:
                 attention = "Start development"
@@ -69,25 +112,23 @@ def task_list(request, *, quick_form=None, status=200):
                 attention = "Record gate result"
         else:
             attention = ""
-        item = {"task": task, "attention": attention, "run_status": run_status}
-        if task.status == Task.Status.ABANDONED:
-            abandoned_tasks.append(item)
-        elif task.stage == Task.Stage.FINISHED:
-            finished_tasks.append(item)
-        else:
-            by_stage[task.stage].append(item)
-    for lane in lanes:
-        lane["order_token"] = lane_order_token([item["task"] for item in lane["tasks"]])
+        children_needing_attention = [
+            {"task": child, "reason": reason}
+            for child in task.children.all() if (reason := child_attention(child))
+        ]
+        items.append({
+            "task": task, "attention": attention, "run_status": run_status,
+            "children_needing_attention": children_needing_attention,
+        })
     return render(request, "tasks/list.html", {
-        "lanes": lanes,
-        "finished_tasks": finished_tasks,
-        "abandoned_tasks": abandoned_tasks,
+        "items": items,
+        "order_token": priority_order_token([item["task"] for item in items]) if not search_query else "",
         "project_path": settings.PROJECT_PATH,
         "search_query": search_query,
         "quick_form": quick_form if quick_form is not None else QuickTaskForm(),
     }, status=status)
 
-def lane_order_token(tasks):
+def priority_order_token(tasks):
     value = ",".join(f"{task.pk}:{task.priority}" for task in tasks)
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -95,31 +136,37 @@ def lane_order_token(tasks):
 def reorder_task(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-        if task.status == Task.Status.ABANDONED:
-            return render(request, "tasks/error.html", {"message": "Abandoned tasks cannot be reordered."}, status=400)
-        lane = list(Task.objects.filter(stage=task.stage).exclude(status=Task.Status.ABANDONED).order_by("priority", "pk"))
-        if lane_order_token(lane) != request.POST.get("order_token", ""):
-            return render(request, "tasks/error.html", {"message": "This lane changed. Reload before reordering."}, status=409)
-        index = next(i for i, item in enumerate(lane) if item.pk == task.pk)
+        if task.parent_id:
+            return render(request, "tasks/error.html", {"message": "Only top-level tasks can be reordered here."}, status=400)
+        if connection.vendor == "sqlite":
+            Task.objects.filter(pk=task.pk).update(priority=F("priority"))
+        all_tasks = list(Task.objects.select_for_update().order_by("priority", "pk"))
+        slots = [index for index, item in enumerate(all_tasks) if item.parent_id is None]
+        ordered = [all_tasks[index] for index in slots]
+        if priority_order_token(ordered) != request.POST.get("order_token", ""):
+            return render(request, "tasks/error.html", {"message": "The task order changed. Reload before reordering."}, status=409)
+        index = next(i for i, item in enumerate(ordered) if item.pk == task.pk)
         direction = request.POST.get("direction")
         if direction in ("up", "down"):
             new_index = index + (-1 if direction == "up" else 1)
-            if not 0 <= new_index < len(lane):
-                return render(request, "tasks/error.html", {"message": "The task is already at the edge of this lane."}, status=400)
-            lane.insert(new_index, lane.pop(index))
+            if not 0 <= new_index < len(ordered):
+                return render(request, "tasks/error.html", {"message": "The task is already at the edge of the list."}, status=400)
+            ordered.insert(new_index, ordered.pop(index))
         elif direction in ("before", "after"):
             try:
                 target_id = int(request.POST.get("target", ""))
             except ValueError:
                 return render(request, "tasks/error.html", {"message": "Invalid priority target."}, status=400)
-            if target_id == task.pk or not any(item.pk == target_id for item in lane):
-                return render(request, "tasks/error.html", {"message": "The target must be another task in the same lane."}, status=400)
-            moved = lane.pop(index)
-            target_index = next(i for i, item in enumerate(lane) if item.pk == target_id)
-            lane.insert(target_index + (direction == "after"), moved)
+            if target_id == task.pk or not any(item.pk == target_id for item in ordered):
+                return render(request, "tasks/error.html", {"message": "The target must be another top-level task."}, status=400)
+            moved = ordered.pop(index)
+            target_index = next(i for i, item in enumerate(ordered) if item.pk == target_id)
+            ordered.insert(target_index + (direction == "after"), moved)
         else:
             return render(request, "tasks/error.html", {"message": "Invalid priority direction."}, status=400)
-        for priority, item in enumerate(lane, 1):
+        for index, item in zip(slots, ordered):
+            all_tasks[index] = item
+        for priority, item in enumerate(all_tasks, 1):
             item.priority = priority
-        Task.objects.bulk_update(lane, ["priority"])
+        Task.objects.bulk_update(all_tasks, ["priority"])
     return redirect("task_list")

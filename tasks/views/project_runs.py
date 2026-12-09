@@ -1,5 +1,7 @@
 import json
 
+from django.core.exceptions import ValidationError
+
 from django import forms
 from django.db import transaction
 from django.db.models import F
@@ -102,9 +104,12 @@ def decide_project_link(request, proposal_id):
                 return render(request, "tasks/error.html", {
                     "message": "The tasks or relationship changed since this proposal. Review and request a new proposal.",
                 }, status=409)
-            link, created = TaskLink.objects.get_or_create(
-                source=proposal.source, target=proposal.target, link_type=proposal.link_type,
-            )
+            try:
+                link, created = TaskLink.objects.get_or_create(
+                    source=proposal.source, target=proposal.target, link_type=proposal.link_type,
+                )
+            except ValidationError as error:
+                return render(request, "tasks/error.html", {"message": "; ".join(error.messages)}, status=409)
             proposal.outcome = AgentLinkProposal.Outcome.ACCEPTED
             result = "created" if created else "already exists"
         else:

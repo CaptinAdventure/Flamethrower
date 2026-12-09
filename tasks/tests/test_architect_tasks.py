@@ -69,7 +69,7 @@ class ArchitectTaskProtocolTests(TestCase):
 
     def test_links_use_perspective_are_audited_and_idempotent(self):
         items = [
-            {"destinationTaskId": self.other.pk, "linkType": "is blocked by"},
+            {"destinationTaskId": self.other.pk, "linkType": "blocks"},
             {"destinationTaskId": self.done.pk, "linkType": "relates to"},
             {"destinationTaskId": self.task.pk, "linkType": "blocks"},
             {"destinationTaskId": 999999, "linkType": "blocks"},
@@ -80,13 +80,21 @@ class ArchitectTaskProtocolTests(TestCase):
         self.assertEqual([item.get("status") for item in results[:2]], ["created", "created"])
         self.assertTrue(all("error" in item for item in results[2:]))
         link = TaskLink.objects.get(link_type__name="Blocks")
-        self.assertEqual((link.source_id, link.target_id), (self.other.pk, self.task.pk))
+        self.assertEqual((link.source_id, link.target_id), (self.task.pk, self.other.pk))
         self.assertEqual(TaskLinkEvent.objects.count(), 2)
         repeat = handle_task_block(self.run.pk, block(LINK, items[:2]))
         self.assertEqual([item["status"] for item in json.loads(repeat.split("\n")[1])["results"]],
                          ["already exists", "already exists"])
         self.assertEqual(TaskLinkEvent.objects.count(), 2)
         self.assertEqual(self.run.events.filter(kind="task protocol").count(), 2)
+
+    def test_running_task_cannot_gain_unresolved_prerequisite(self):
+        response = handle_task_block(self.run.pk, block(LINK, [
+            {"destinationTaskId": self.other.pk, "linkType": "is blocked by"},
+        ]))
+        result = json.loads(response.split("\n")[1])["results"][0]
+        self.assertIn("Stop the dependent task", result["error"])
+        self.assertFalse(TaskLink.objects.exists())
 
     def test_invalid_or_ambiguous_link_never_creates_anything(self):
         LinkType.objects.create(name="Ambiguous", outward_description="blocks", inward_description="other")
@@ -179,8 +187,10 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
 
         other = Task.objects.create(title="Dependency", request="Dependency details")
         task = Task.objects.create(title="Architect", request="Request", stage=Task.Stage.ARCHITECT)
-        LinkType.objects.get_or_create(
-            name="Blocks", defaults={"outward_description": "blocks", "inward_description": "is blocked by"},
+        LinkType.objects.update_or_create(
+            name="Blocks", defaults={
+                "outward_description": "blocks", "inward_description": "is blocked by", "is_dependency": True,
+            },
         )
         server = TaskProtocolACPServer(other.pk)
         server.thread.start()
@@ -217,10 +227,10 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
         self.assertIn("Dependency details", prompts[1])
         self.assertIn("Task not found", prompts[1])
         self.assertIn("unknown or ambiguous", prompts[2])
-        self.assertIn('"status": "created"', prompts[3])
+        self.assertIn("Stop the dependent task", prompts[3])
         self.assertFalse(run.questions.exists())
         self.assertEqual(architect_plan(final_agent_report(list(run.events.all()))["text"]), "Proposed design")
-        self.assertTrue(TaskLink.objects.filter(source=other, target=task, link_type__name="Blocks").exists())
+        self.assertFalse(TaskLink.objects.filter(source=other, target=task, link_type__name="Blocks").exists())
         while time.monotonic() < deadline and not continuation.called:
             time.sleep(0.05)
         continuation.assert_called_once_with(run.pk)

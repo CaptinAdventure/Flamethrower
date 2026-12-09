@@ -75,7 +75,7 @@ class AutomationTests(TestCase):
         worker.assert_called_once_with()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_passing_testing_recommendation_advances_and_starts_review(self, worker):
+    def test_passing_testing_recommendation_finishes_task(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
@@ -87,13 +87,13 @@ class AutomationTests(TestCase):
 
         self.task.refresh_from_db()
         decision = self.task.gate_decisions.get()
-        review_run = self.task.runs.first()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
+        self.assertTrue(self.task.finished)
         self.assertTrue(decision.automatic)
         self.assertTrue(decision.advanced)
         self.assertEqual(decision.source_run, run)
-        self.assertEqual(review_run.stage, Task.Stage.REVIEW)
-        worker.assert_called_once_with()
+        self.assertEqual(self.task.runs.count(), 1)
+        worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_failed_gate_rework_pauses_for_human_decision(self, worker):
@@ -336,8 +336,8 @@ class AutomationTests(TestCase):
         self.completed_run(Task.Stage.TESTING, self.report())
         self.assertEqual(self.continue_workflow().status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.REVIEW)
-        worker.assert_called_once_with()
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
+        worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_advances_a_completed_developer_run(self, worker):
@@ -351,7 +351,7 @@ class AutomationTests(TestCase):
         worker.assert_called_once_with()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_accepting_recommendation_clears_old_pause_and_starts_review(self, worker):
+    def test_accepting_recommendation_clears_old_pause_and_finishes(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.automatic_pause_reason = "Review the completed report."
@@ -364,6 +364,6 @@ class AutomationTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.stage, self.task.automatic_pause_reason), (Task.Stage.REVIEW, ""))
+        self.assertEqual((self.task.stage, self.task.automatic_pause_reason), (Task.Stage.FINISHED, ""))
         self.assertEqual(self.task.gate_decisions.get().source_run, run)
-        worker.assert_called_once_with()
+        worker.assert_not_called()

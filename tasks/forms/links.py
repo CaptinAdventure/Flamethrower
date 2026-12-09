@@ -13,6 +13,7 @@ class TaskLinkForm(forms.Form):
 
     def __init__(self, *args, task, **kwargs):
         super().__init__(*args, **kwargs)
+        self.task = task
         choices = [("", "Select a relationship")]
         for link_type in LinkType.objects.all():
             choices.append((f"{link_type.pk}:out", link_type.outward_description))
@@ -23,6 +24,19 @@ class TaskLinkForm(forms.Form):
         self.fields["relation"].choices = choices
         if "target" in self.fields:
             self.fields["target"].queryset = Task.objects.exclude(pk=task.pk).order_by("title", "pk")
+
+    def clean(self):
+        values = super().clean()
+        if "target" not in values or not values.get("relation"):
+            return values
+        type_id, direction = values["relation"].split(":")
+        kind = LinkType.objects.get(pk=type_id)
+        if kind.is_dependency:
+            from ..breakdown import dependency_cycle
+            source, target = (self.task, values["target"]) if direction == "out" else (values["target"], self.task)
+            if dependency_cycle(source.pk, target.pk):
+                raise forms.ValidationError("Dependencies cannot contain a cycle.")
+        return values
 
 
 class LinkedTaskCreateForm(TaskLinkForm):

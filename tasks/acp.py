@@ -10,7 +10,7 @@ from django.utils import timezone
 from flamethrower.rabbit_transport import connect_worker, open_worker
 
 from .agent_prompts import build_initial_prompt
-from .models import AcpEndpoint, AgentRun, Task
+from .models import AcpEndpoint, AgentRun, Task, WorkerPresence
 
 
 class AcpUnavailable(Exception):
@@ -20,6 +20,10 @@ class AcpUnavailable(Exception):
 RESERVED_RUN_STATUSES = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
 
 
+def unmatched_worker_presences():
+    return WorkerPresence.objects.exclude(worker_id__in=AcpEndpoint.objects.values("worker_id"))
+
+
 def create_run(task, **values):
     """Prepare a durable run and its exact initial prompt in one transaction."""
     try:
@@ -27,6 +31,20 @@ def create_run(task, **values):
             task = Task.objects.select_for_update().get(pk=task.pk)
             if connection.vendor == "sqlite":
                 Task.objects.filter(pk=task.pk).update(priority=F("priority"))
+            stage = values.get("stage")
+            if task.kind == Task.Kind.TASK and stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
+                from .dependencies import execution_block_reason
+
+                reason = execution_block_reason(task)
+                if reason:
+                    raise AcpUnavailable(reason)
+            if task.kind == Task.Kind.EPIC and stage == Task.Stage.DEVELOPER:
+                raise AcpUnavailable("Epic work must be performed by child tasks.")
+            if task.kind == Task.Kind.EPIC and stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+                from .dependencies import epic_gate_ready
+
+                if not epic_gate_ready(task):
+                    raise AcpUnavailable("Finish or abandon all epic tasks before integration gates.")
             if task.acp_selection == Task.AcpSelection.EXPLICIT:
                 if not task.selected_acp_endpoint_id:
                     raise AcpUnavailable("Select an ACP endpoint before starting this task.")

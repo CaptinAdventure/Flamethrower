@@ -25,6 +25,69 @@
         {% endif %}
     {% elif task.stage == "architect" %}
         {% include "tasks/detail/next_action/architect.html" %}
+    {% elif task.stage == "breakdown" %}
+        <section class="card">
+            <h2>Review task breakdown</h2>
+            {% if breakdown %}
+                <p>Review and edit the proposed tasks before approval.</p>
+                <p>Omitted unfinished children will be abandoned; completed children remain in the history.</p>
+                <form method="post" action="{% url 'approve_breakdown' task.pk %}" data-breakdown-editor>
+                    {% csrf_token %}
+                    <input type="hidden" name="version" value="{{ task.version }}">
+                    <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+                    <input type="hidden" name="run_id" value="{{ breakdown.run.pk }}">
+                    {% for item in breakdown.data.tasks %}
+                        <details>
+                            <summary data-breakdown-summary>{{ item.title }}</summary>
+                            <p class="muted">Key: {{ item.key }}{% if item.existing_id %} · Existing task #{{ item.existing_id }}{% endif %}</p>
+                            <label for="task-{{ forloop.counter0 }}-title">Title</label>
+                            <input id="task-{{ forloop.counter0 }}-title" name="task_{{ forloop.counter0 }}_title" value="{{ item.title }}" maxlength="200" data-breakdown-title data-task-key="{{ item.key }}">
+                            <label for="task-{{ forloop.counter0 }}-request">Description</label>
+                            <textarea id="task-{{ forloop.counter0 }}-request" name="task_{{ forloop.counter0 }}_request" rows="5">{{ item.request }}</textarea>
+                            <label for="task-{{ forloop.counter0 }}-plan">Implementation guidance</label>
+                            <textarea id="task-{{ forloop.counter0 }}-plan" name="task_{{ forloop.counter0 }}_plan" rows="5">{{ item.plan }}</textarea>
+                        </details>
+                    {% endfor %}
+                    <h3>Relationships</h3>
+                    <p class="muted">Descriptive links between a parent and its child are redundant and will not be created.</p>
+                    {% for link in breakdown.links %}
+                        <p><span data-breakdown-reference="{{ link.source }}">{{ link.source_label }}</span> {% if link.type == "blocks" %}blocks{% else %}relates to{% endif %} <span data-breakdown-reference="{{ link.target }}">{{ link.target_label }}</span></p>
+                    {% empty %}
+                        <p>No proposed relationships.</p>
+                    {% endfor %}
+                    <button type="submit" name="approval_mode" value="details">Approve and create tasks</button>
+                    <details>
+                        <summary>Advanced: add or remove tasks or edit relationships</summary>
+                        <p>Edit the JSON below to add or remove tasks or change links. This approves the JSON, not the edits in the task sections above. A blocks link points from prerequisite to dependent; retain <code>existing_id</code> for existing children.</p>
+                        <label for="breakdown-json">Tasks and links (JSON)</label>
+                        <textarea id="breakdown-json" name="breakdown" rows="20">{{ breakdown.text }}</textarea>
+                        <button type="submit" name="approval_mode" value="json">Approve JSON and create tasks</button>
+                    </details>
+                </form>
+                <form method="post" action="{% url 'refine_breakdown' task.pk %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="version" value="{{ task.version }}">
+                    <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+                    <input type="hidden" name="run_id" value="{{ breakdown.run.pk }}">
+                    <label for="breakdown-feedback">Feedback for agent</label>
+                    <textarea id="breakdown-feedback" name="feedback" required></textarea>
+                    <button type="submit">Refine breakdown</button>
+                </form>
+            {% else %}
+                <p>Waiting for the breakdown agent. Check the run history for errors.</p>
+                {% if task.automatic_pause_reason %}
+                    <p role="alert">{{ task.automatic_pause_reason }}</p>
+                    {% if not workflow_continue_block_reason %}
+                        <form method="post" action="{% url 'continue_task' task.pk %}">
+                            {% csrf_token %}{{ stage_form }}
+                            <button type="submit">Continue breakdown</button>
+                        </form>
+                    {% endif %}
+                {% endif %}
+            {% endif %}
+        </section>
+    {% elif task.stage == "implementation" %}
+        <section class="card"><h2>Implementation</h2><p>Waiting for child tasks to finish or be abandoned.</p></section>
     {% elif task.stage == "developer" %}
         {% include "tasks/detail/next_action/developer.html" %}
     {% elif task.stage == "testing" or task.stage == "review" %}

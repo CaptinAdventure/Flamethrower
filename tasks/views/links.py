@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404, redirect, render
@@ -39,7 +40,11 @@ def add_task_link(request, task_id):
     source, target = (task, other) if direction == "out" else (other, task)
     if link_type.outward_description == link_type.inward_description and source.pk > target.pk:
         source, target = target, source
-    _, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+    try:
+        _, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+    except ValidationError as error:
+        form.add_error(None, error)
+        return render_task_links(request, task, link_form=form, status=400)
     if not created:
         form.add_error(None, "This relationship already exists.")
         return render_task_links(request, task, link_form=form, status=400)
@@ -53,12 +58,16 @@ def create_linked_task(request, task_id):
         return render_task_links(request, task, linked_task_create_form=form, status=400)
     type_id, direction = form.cleaned_data["relation"].split(":")
     link_type = get_object_or_404(LinkType, pk=type_id)
-    with transaction.atomic():
-        other = Task.objects.create(title=form.cleaned_data["title"], request=form.cleaned_data["request"])
-        source, target = (task, other) if direction == "out" else (other, task)
-        if link_type.outward_description == link_type.inward_description and source.pk > target.pk:
-            source, target = target, source
-        TaskLink.objects.create(link_type=link_type, source=source, target=target)
+    try:
+        with transaction.atomic():
+            other = Task.objects.create(title=form.cleaned_data["title"], request=form.cleaned_data["request"])
+            source, target = (task, other) if direction == "out" else (other, task)
+            if link_type.outward_description == link_type.inward_description and source.pk > target.pk:
+                source, target = target, source
+            TaskLink.objects.create(link_type=link_type, source=source, target=target)
+    except ValidationError as error:
+        form.add_error(None, error)
+        return render_task_links(request, task, linked_task_create_form=form, status=400)
     return redirect("task_links", task_id=task_id)
 
 
@@ -115,7 +124,10 @@ def review_suggestion(request, task_id, candidate_id):
         if action == "accept":
             link_type = get_object_or_404(LinkType, name="Relates")
             source, target = sorted((task, candidate), key=lambda item: item.pk)
-            TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+            try:
+                TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+            except ValidationError as error:
+                return render(request, "tasks/error.html", {"message": "; ".join(error.messages)}, status=409)
         else:
             DismissedSuggestion.objects.update_or_create(
                 task=task, candidate=candidate,

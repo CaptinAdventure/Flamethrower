@@ -62,6 +62,16 @@ def claim_next_run():
                 continue
             if task is not None and task.automatic_pause_reason:
                 continue
+            if task is not None and task.kind == Task.Kind.TASK and run.stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
+                from .dependencies import execution_block_reason
+
+                if execution_block_reason(task):
+                    continue
+            if task is not None and task.kind == Task.Kind.EPIC and run.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+                from .dependencies import epic_gate_ready
+
+                if not epic_gate_ready(task):
+                    continue
             if (
                 run.initial_prompt is None or (task is None and run.stage != AgentRun.PROJECT)
                 or (task is not None and (

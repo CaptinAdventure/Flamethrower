@@ -4,6 +4,7 @@ from django.contrib import admin
 from django.urls import path
 
 from tasks import local_api, views
+from tasks.views import breakdown
 from .api_routes import RESOURCES
 from . import skill_views
 
@@ -25,6 +26,7 @@ urlpatterns = [
     path("agent/project/proposals/<int:proposal_id>/", views.decide_project_link, name="decide_project_link"),
     path("", views.task_list, name="task_list"),
     path("acps/", views.acp_list, name="acp_list"),
+    path("acps/pending-status/", views.acp_pending_status, name="acp_pending_status"),
     path("acps/safe-operations/", views.set_safe_operations, name="set_safe_operations"),
     path("acps/safe-read-paths/", views.set_safe_read_paths, name="set_safe_read_paths"),
     path("acps/remove-command-prefix/", views.remove_command_prefix, name="remove_command_prefix"),
@@ -59,6 +61,9 @@ urlpatterns = [
     path("tasks/<int:task_id>/approve/", views.approve_plan, name="approve_plan"),
     path("tasks/<int:task_id>/approve/", views.approve_plan, name="approve_combined"),
     path("tasks/<int:task_id>/refine/", views.refine_plan, name="refine_plan"),
+    path("tasks/<int:task_id>/breakdown/approve/", breakdown.approve_breakdown, name="approve_breakdown"),
+    path("tasks/<int:task_id>/breakdown/refine/", breakdown.refine_breakdown, name="refine_breakdown"),
+    path("tasks/<int:task_id>/breakdown/reconcile/", breakdown.reconcile_breakdown, name="reconcile_breakdown"),
     path("tasks/<int:task_id>/use-architect-plan/", views.use_architect_plan, name="use_architect_plan"),
     path("tasks/<int:task_id>/refine-architect-plan/", views.refine_architect_plan, name="refine_architect_plan"),
     path("tasks/<int:task_id>/abandon-architect-plan/", views.abandon_architect_plan, name="abandon_architect_plan"),

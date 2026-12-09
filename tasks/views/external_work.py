@@ -11,6 +11,7 @@ from ..models import ExternalWorkRecord, Task
 def create_external_work(request, task_id):
     task = get_object_or_404(Task, pk=task_id)
     status = 200
+    copied_review_record = None
     if request.method == "POST":
         form = ExternalWorkForm(request.POST)
         entries = ExternalWorkEntryFormSet(request.POST, prefix="events")
@@ -40,13 +41,14 @@ def create_external_work(request, task_id):
             except ValueError:
                 raise Http404
             original = get_object_or_404(ExternalWorkRecord, pk=copy_id, task=task)
-            for stage in ("testing", "review"):
-                initial.update({f"{stage}_{key}": value for key, value in original.payload[stage].items()})
+            if "review" in original.payload:
+                copied_review_record = original
+            initial.update({f"testing_{key}": value for key, value in original.payload["testing"].items()})
             event_initial = original.payload["events"]
         form = ExternalWorkForm(initial=initial)
         entries = ExternalWorkEntryFormSet(initial=event_initial, prefix="events")
     return render(request, "tasks/external_work_form.html", {
-        "task": task, "form": form, "entries": entries,
+        "task": task, "form": form, "entries": entries, "copied_review_record": copied_review_record,
     }, status=status)
 
 
@@ -63,8 +65,10 @@ def external_work_detail(request, task_id, record_id):
     return render(request, "tasks/external_work_detail.html", {
         "task": task, "record": record, "stale": stale, "run_needs_attention": run_needs_attention,
         "status_needs_attention": task.status not in (Task.Status.READY, Task.Status.NON_ACCEPTED),
-        "gates": [{"name": "Testing", "data": record.payload["testing"]},
-                  {"name": "Review", "data": record.payload["review"]}],
+        "gates": [{"name": "Testing", "data": record.payload["testing"]}] + (
+            [{"name": "Review (historical)", "data": record.payload["review"]}]
+            if "review" in record.payload else []
+        ),
     })
 
 

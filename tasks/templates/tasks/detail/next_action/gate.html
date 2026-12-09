@@ -44,7 +44,9 @@
                 <p>A passing recommendation is not a recorded human decision.</p>
             {% elif current_report.recommendation.recommendation == "rework" %}
                 <p>
-                    {% if not manual_workflow_actions_available and not workflow_continue_block_reason %}
+                    {% if task.kind == "epic" %}
+                        Reconcile the Epic breakdown to amend or add child tasks.
+                    {% elif not manual_workflow_actions_available and not workflow_continue_block_reason %}
                         The workflow will return this task to Developer for rework.
                     {% else %}
                         Choose Return to Developer to review the suggested rework reason.
@@ -52,7 +54,7 @@
                 </p>
             {% else %}
                 <p>This recommendation requires a manual assessment.</p>
-                {% if current_report.recommendation.result != "passed" %}
+                {% if current_report.recommendation.result != "passed" and task.kind != "epic" %}
                     <p>Advancing a failed or unverified gate requires an explicit Waiver / Force decision.</p>
                 {% endif %}
             {% endif %}
@@ -107,7 +109,7 @@
                 {% elif workflow_action == "waiver" %}<p>Explicitly accept the risk of advancing a failed or unverified gate.</p>{% endif %}
 
                 {% if workflow_action == "pass" or workflow_action == "waiver" %}
-                    <p>Saving {% if task.stage == "testing" %}advances to Review{% else %}finishes this task{% endif %}.</p>
+                    <p>Saving {% if task.stage == "testing" and task.kind == "epic" %}advances to Review{% else %}finishes this task{% endif %}.</p>
                 {% endif %}
 
                 <p>An agent turn completing does not establish a passing result. Record the actual evidence and your assessment.</p>
@@ -163,7 +165,7 @@
         {% elif workflow_action == "rework" %}
             <div data-action-editor>
                 <h3>Return to Developer</h3>
-                <p>Saving returns this task for another Developer run and new Testing and Review decisions. The reason and latest result from this stage will be included
+                <p>Saving returns this task for another Developer run and a new Testing decision. The reason and latest result from this stage will be included
                     in the next developer prompt.</p>
                 <form method="post" action="{% url 'return_to_developer' task.id %}">
                     {% csrf_token %}{{ rework_form.version }}{{ rework_form.stage_version }}{{ rework_form.non_field_errors }}
@@ -178,11 +180,11 @@
             {% include "tasks/detail/actions/run.html" %}
         {% else %}
             <div class="actions">
-                <a class="button secondary{% if current_report.recommendation.recommendation == 'rework' %} button-recommended{% endif %}"
+                {% if task.kind != "epic" %}<a class="button secondary{% if current_report.recommendation.recommendation == 'rework' %} button-recommended{% endif %}"
                    href="?next_action=rework#next-action">
                     Return to Developer
                     {% if current_report.recommendation.recommendation == 'rework' %} (Agent recommended){% endif %}
-                </a>
+                </a>{% endif %}
 
                 {% if not busy and not acp_issue %}
                     <a class="button secondary" href="?next_action=run#next-action">
@@ -202,7 +204,7 @@
                 <a class="button secondary" href="?next_action=fail#next-action">Fail</a>
                 <a class="button secondary{% if current_report.recommendation.recommendation == 'hold' %} button-recommended{% endif %}"
                    href="?next_action=hold#next-action">Hold{% if current_report.recommendation.recommendation == 'hold' %} (Agent recommended){% endif %}</a>
-                <a class="button secondary" href="?next_action=waiver#next-action">Waiver / Force</a>
+                {% if task.kind != "epic" %}<a class="button secondary" href="?next_action=waiver#next-action">Waiver / Force</a>{% endif %}
             </div>
         {% endif %}
     {% endif %}

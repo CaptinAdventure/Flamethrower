@@ -1,9 +1,11 @@
+import json
+
 from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
 from .forms.external_work import ExternalWorkEntryForm, ExternalWorkForm, external_payload
-from .models import AgentRun, Approval, ArchitectInvestigation, ExternalWorkRecord, GateDecision, Task, next_priority_expression
+from .models import AgentRun, Approval, ArchitectInvestigation, ExternalWorkRecord, GateDecision, Task
 
 
 class ExternalWorkConflict(ValueError):
@@ -11,14 +13,13 @@ class ExternalWorkConflict(ValueError):
 
 
 def validate_external_payload(version, stage_version, payload):
-    if not isinstance(payload, dict) or set(payload) != {"events", "testing", "review"}:
-        raise ValueError("Provide timeline entries and Testing and Review results.")
+    if not isinstance(payload, dict) or not {"events", "testing"} <= set(payload) or set(payload) - {"events", "testing", "review"}:
+        raise ValueError("Provide timeline entries and a Testing result.")
     values = {"version": version, "stage_version": stage_version}
-    for stage in ("testing", "review"):
-        gate = payload[stage]
-        if not isinstance(gate, dict) or set(gate) != {"result", "evidence", "waiver"} or not all(isinstance(value, str) for value in gate.values()):
-            raise ValueError(f"{stage} must contain string result, evidence, and waiver fields.")
-        values.update({f"{stage}_{key}": value for key, value in gate.items()})
+    gate = payload["testing"]
+    if not isinstance(gate, dict) or set(gate) != {"result", "evidence", "waiver"} or not all(isinstance(value, str) for value in gate.values()):
+        raise ValueError("testing must contain string result, evidence, and waiver fields.")
+    values.update({f"testing_{key}": value for key, value in gate.items()})
     form = ExternalWorkForm(values)
     if not form.is_valid():
         raise ValueError(form.errors.as_text())
@@ -37,7 +38,21 @@ def validate_external_payload(version, stage_version, payload):
         if not entry.is_valid():
             raise ValueError(entry.errors.as_text())
         normalized.append(entry.cleaned_data)
-    return external_payload(form, normalized)
+    result = external_payload(form, normalized)
+    if "review" in payload:
+        review = payload["review"]
+        if (
+            not isinstance(review, dict) or set(review) != {"result", "evidence", "waiver"}
+            or not all(isinstance(value, str) for value in review.values())
+            or review["result"] not in GateDecision.Result.values
+            or not review["evidence"].strip() or len(review["evidence"]) > 10000 or len(review["waiver"]) > 10000
+            or (review["result"] in (GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED) and not review["waiver"].strip())
+        ):
+            raise ValueError("Invalid optional external Review result.")
+        result["review"] = review
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 60000:
+            raise ValueError("External work history is too large; keep the combined record under 60000 bytes.")
+    return result
 
 
 def _lock_task(task_id):
@@ -82,6 +97,8 @@ def decide_external_work(record_id, action):
         if action == "reject":
             record.outcome = ExternalWorkRecord.Outcome.REJECTED
         elif action == "accept":
+            from .dependencies import execution_block_reason, wake_dependents
+
             if (
                 task.version != record.task_version or task.stage_version != record.stage_version
                 or task.work_cycle != record.work_cycle or task.stage != record.source_stage
@@ -90,6 +107,11 @@ def decide_external_work(record_id, action):
                 raise ExternalWorkConflict("The task changed since this proposal. Create a new proposal.")
             if task.status not in (Task.Status.READY, Task.Status.NON_ACCEPTED):
                 raise ExternalWorkConflict("Set the task to Ready before importing external work.")
+            if task.kind == Task.Kind.EPIC:
+                raise ExternalWorkConflict("Epic integration gates cannot be replaced by external work.")
+            reason = execution_block_reason(task)
+            if reason:
+                raise ExternalWorkConflict(reason)
             if task_has_work_needing_attention(task):
                 raise ExternalWorkConflict("Finish or cancel active runs and acknowledge interruptions before importing external work.")
             changed = Task.objects.filter(
@@ -98,18 +120,16 @@ def decide_external_work(record_id, action):
                 status=record.source_status, finished=False,
             ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
                 stage=Task.Stage.FINISHED, status=Task.Status.DONE, finished=True, blocked_reason="",
-                priority=next_priority_expression(Task.Stage.FINISHED, task.pk),
                 stage_version=F("stage_version") + 1, automatic_pause_reason="", updated_at=timezone.now(),
             )
             if not changed:
                 raise ExternalWorkConflict("The task changed or a run needs attention. Reload first.")
-            for stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
-                gate = record.payload[stage]
-                GateDecision.objects.create(
-                    task=task, stage=stage, task_version=task.version, work_cycle=task.work_cycle,
-                    result=gate["result"], evidence=f"Human-confirmed external report (submitted by {record.submitted_by}):\n{gate['evidence']}",
-                    waiver=gate["waiver"], advanced=True, recorded_by="human",
-                )
+            gate = record.payload["testing"]
+            GateDecision.objects.create(
+                task=task, stage=Task.Stage.TESTING, task_version=task.version, work_cycle=task.work_cycle,
+                result=gate["result"], evidence=f"Human-confirmed external report (submitted by {record.submitted_by}):\n{gate['evidence']}",
+                waiver=gate["waiver"], advanced=True, recorded_by="human",
+            )
             Approval.objects.create(
                 task=task, kind=Approval.Kind.FINISH,
                 content=(
@@ -120,6 +140,7 @@ def decide_external_work(record_id, action):
                 ),
             )
             record.outcome = ExternalWorkRecord.Outcome.ACCEPTED
+            transaction.on_commit(lambda: wake_dependents(task.pk))
         else:
             raise ValueError("Invalid external-work decision.")
         record.decided_at = timezone.now()

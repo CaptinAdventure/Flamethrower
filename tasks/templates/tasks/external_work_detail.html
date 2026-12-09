@@ -14,7 +14,7 @@
             {% if event.evidence %}<p>Evidence: {{ event.evidence|linebreaksbr }}</p>{% endif %}
         </section>
     {% endfor %}
-    <h2>Testing and Review</h2>
+    <h2>Reported results</h2>
     {% for gate in gates %}
         <section class="card">
             <h3>{{ gate.name }}: {{ gate.data.result }}</h3>

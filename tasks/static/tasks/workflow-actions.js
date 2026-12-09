@@ -1,4 +1,14 @@
 (() => {
+  document.addEventListener("input", (event) => {
+    if (!event.target.matches("[data-breakdown-title]")) return;
+    const title = event.target.value.trim() || "Untitled task";
+    const key = event.target.dataset.taskKey;
+    event.target.closest("details").querySelector("[data-breakdown-summary]").textContent = title;
+    for (const reference of event.target.form.querySelectorAll("[data-breakdown-reference]")) {
+      if (reference.dataset.breakdownReference === key) reference.textContent = `${title} (${key})`;
+    }
+  });
+
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("[data-copy-proposal]");
     if (!button) return;

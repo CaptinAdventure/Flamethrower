@@ -4,7 +4,7 @@
         <span class="card-extra"><a href="{% url 'task_links' task.id %}" data-popover data-popover-refresh="task-links">Link task</a></span>
     </h2>
 
-    <p class="muted">Links describe relationships; they do not automatically prevent a blocked task from advancing.</p>
+    <p class="muted">Dependency links prevent development until the prerequisite is Done or Abandoned. Other links are descriptive.</p>
 
     {% for description, items in linked_task_groups.items %}
         <h3>{{ description }}</h3>

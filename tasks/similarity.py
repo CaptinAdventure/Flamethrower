@@ -103,7 +103,10 @@ def suggestions(task, config):
     }
     results = []
     for candidate in Task.objects.filter(relates_indexing=Task.IndexingStatus.DONE).select_related("work_type").exclude(pk=task.pk):
-        if candidate.pk in linked_ids or dismissed.get(candidate.pk) == candidate.indexing_revision:
+        if (
+            candidate.pk in linked_ids or dismissed.get(candidate.pk) == candidate.indexing_revision
+            or candidate.pk == task.parent_id or candidate.parent_id == task.pk
+        ):
             continue
         if not candidate.embedding or len(candidate.embedding) != len(task.embedding):
             continue

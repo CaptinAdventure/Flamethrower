@@ -2,17 +2,17 @@
   let dragged = null;
 
   document.addEventListener("dragstart", (event) => {
-    const card = event.target.closest(".task-card[draggable]");
-    if (!card) return;
-    dragged = card;
+    const row = event.target.closest("[data-priority-row][draggable]");
+    if (!row) return;
+    dragged = row;
     document.body.classList.add("task-dragging");
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", card.dataset.taskId);
+    event.dataTransfer.setData("text/plain", row.dataset.taskId);
   });
 
   document.addEventListener("dragover", (event) => {
-    const target = event.target.closest(".task-card[draggable]");
-    if (!dragged || !target || target === dragged || target.closest(".lane") !== dragged.closest(".lane")) return;
+    const target = event.target.closest("[data-priority-row][draggable]");
+    if (!dragged || !target || target === dragged || target.closest("tbody") !== dragged.closest("tbody")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     document.querySelectorAll(".drag-target").forEach((item) => item.classList.remove("drag-target"));
@@ -20,8 +20,8 @@
   });
 
   document.addEventListener("drop", (event) => {
-    const target = event.target.closest(".task-card[draggable]");
-    if (!dragged || !target || target === dragged || target.closest(".lane") !== dragged.closest(".lane")) return;
+    const target = event.target.closest("[data-priority-row][draggable]");
+    if (!dragged || !target || target === dragged || target.closest("tbody") !== dragged.closest("tbody")) return;
     event.preventDefault();
     const form = dragged.querySelector("form").cloneNode(true);
     for (const button of form.querySelectorAll("button")) button.remove();

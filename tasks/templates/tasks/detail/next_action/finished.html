@@ -4,6 +4,6 @@
     <form method="post" action="{% url 'reopen_task' task.id %}">
         {% csrf_token %}
         {{ stage_form }}
-        <button type="submit" class="secondary">Reopen to Review</button>
+        <button type="submit" class="secondary">Reopen{% if task.state == "plan_approved" %} to {% if task.kind == "epic" %}Review{% else %}Testing{% endif %}{% endif %}</button>
     </form>
 </section>

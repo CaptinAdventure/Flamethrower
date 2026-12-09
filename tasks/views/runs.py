@@ -169,10 +169,12 @@ def resolve_permission(request, permission_id):
             repository_settings.safe_read_paths.append({"path": directory, "kind": "directory"})
             repository_settings.save(update_fields=["safe_read_paths"])
         elif command_rule:
+            command_field = "worker_allowed_command_prefixes" if permission.run.acp_endpoint_id else "allowed_command_prefixes"
+            saved_prefixes = getattr(repository_settings, command_field)
             for prefix in command_prefixes:
-                if prefix not in repository_settings.allowed_command_prefixes:
-                    repository_settings.allowed_command_prefixes.append(prefix)
-            repository_settings.save(update_fields=["allowed_command_prefixes"])
+                if prefix not in saved_prefixes:
+                    saved_prefixes.append(prefix)
+            repository_settings.save(update_fields=[command_field])
         elif mcp_rule:
             if mcp_rule not in repository_settings.allowed_mcp_tools:
                 repository_settings.allowed_mcp_tools.append(mcp_rule)
@@ -214,7 +216,8 @@ def resolve_permission(request, permission_id):
             message += " Automatic approvals remain disabled."
         messages.success(request, message)
     elif command_rule:
-        messages.success(request, f"Allowed this request once and enabled command prefixes: {', '.join(command_prefixes)}")
+        scope = "worker" if permission.run.acp_endpoint_id else "local"
+        messages.success(request, f"Allowed this request once and enabled {scope} command prefixes: {', '.join(command_prefixes)}")
     elif mcp_rule:
         target = f"{mcp_rule['server']}-{mcp_rule['tool']}" if mcp_rule["tool"] else f"all tools on {mcp_rule['server']}"
         messages.success(request, f"Allowed this request once and enabled automatic approval for {target}.")

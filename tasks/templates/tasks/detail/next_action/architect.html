@@ -18,8 +18,7 @@
 
         <h3>Actions</h3>
         {% if architect_unresolved %}<p role="alert">This plan has unresolved checks. Accepting it does not verify them.</p>{% endif %}
-        <p>Accept approves this plan and advances to Developer; Refine requests changes; Abandon stops this task.</p>
-        <p>Accept starts Developer work automatically when possible.</p>
+        <p>Accept approves this plan and {% if task.kind == "epic" %}starts a task breakdown{% else %}advances to Developer{% endif %}; Refine requests changes; Abandon stops this task.</p>
         <p>Accept and Abandon take effect immediately.</p>
 
         <div data-architect-actions>

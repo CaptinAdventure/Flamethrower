@@ -159,25 +159,28 @@ def wait_for_task_reply(task_id: int, nickname: str, comment_id: int, timeout: f
 @server.tool()
 def propose_external_work(
     task_id: int, version: int, stage_version: int, events: list[dict[str, str]],
-    testing: dict[str, str], review: dict[str, str],
+    testing: dict[str, str], review: dict[str, str] | None = None,
 ) -> dict:
     """Propose external work for human review; this never changes task state.
 
     Events are ordered and each needs stage (planning, architect, developer, testing, review, finished,
-    or other), actor, and description; when and evidence are optional strings. Testing and review each
-    require result (passed, failed, or unverified), evidence, and waiver; waiver must be nonempty for
-    failed or unverified results. Never claim checks passed without actual evidence.
+    or other), actor, and description; when and evidence are optional strings. Testing requires result
+    (passed, failed, or unverified), evidence, and waiver; waiver must be nonempty for failed or
+    unverified results. Optional legacy review evidence is retained as history, not a gate.
+    Never claim checks passed without actual evidence.
     """
     return task_operation(
         "propose_external_work", task_id=task_id, version=version, stage_version=stage_version,
-        events=events, testing=testing, review=review,
+        events=events, testing=testing, **({"review": review} if review is not None else {}),
     )
 
 
 @server.tool()
-def list_tasks(limit: int = 20, offset: int = 0, status: str | None = None, stage: str | None = None) -> dict:
-    """List tasks, optionally filtered by status or stage. Paginate with offset and has_more."""
-    return task_operation("list_tasks", limit=limit, offset=offset, status=status, stage=stage)
+def list_tasks(limit: int = 20, offset: int = 0, status: str | None = None, stage: str | None = None,
+               kind: str | None = None, parent_id: int | None = None) -> dict:
+    """List tasks, optionally filtered by status, stage, kind, or parent. Paginate with offset and has_more."""
+    return task_operation("list_tasks", limit=limit, offset=offset, status=status, stage=stage,
+                          kind=kind, parent_id=parent_id)
 
 
 @server.tool()
@@ -288,9 +291,9 @@ def find_similar_tasks(task_id: int, limit: int = 20, offset: int = 0) -> dict:
 
 
 @server.tool()
-def create_task(title: str, request: str, plan: str = "", work_type_id: int | None = None) -> dict:
-    """Create a Ready draft task. Creation does not approve its request or start an agent."""
-    return task_operation("create_task", title=title, request=request, plan=plan, work_type_id=work_type_id)
+def create_task(title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic") -> dict:
+    """Create a Ready draft Epic or standalone Task without approving it."""
+    return task_operation("create_task", title=title, request=request, plan=plan, work_type_id=work_type_id, kind=kind)
 
 
 @server.tool()

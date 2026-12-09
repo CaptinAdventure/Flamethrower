@@ -1,4 +1,5 @@
-from django.db import models, transaction
+from django.core.exceptions import ValidationError
+from django.db import connection, models, transaction
 from django.db.models import F, Q
 
 from .task import Task
@@ -8,9 +9,13 @@ class LinkType(models.Model):
     name = models.CharField(max_length=100, unique=True)
     outward_description = models.CharField(max_length=100)
     inward_description = models.CharField(max_length=100)
+    is_dependency = models.BooleanField(default=False)
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(fields=["is_dependency"], condition=Q(is_dependency=True), name="one_dependency_link_type"),
+        ]
 
     def __str__(self):
         return self.name
@@ -37,14 +42,43 @@ class TaskLink(models.Model):
     def save(self, *args, **kwargs):
         creating = self._state.adding
         with transaction.atomic():
+            if creating and not self.link_type.is_dependency and Task.objects.filter(
+                Q(pk=self.source_id, parent_id=self.target_id) | Q(pk=self.target_id, parent_id=self.source_id),
+            ).exists():
+                raise ValidationError("Parent and child tasks already have a hierarchy relationship.")
+            if creating and self.link_type.is_dependency:
+                from ..breakdown import dependency_cycle
+                from ..dependencies import TERMINAL
+                from .workflow import AgentRun
+
+                if connection.vendor == "sqlite":
+                    Task.objects.filter(pk__in=[self.source_id, self.target_id]).update(priority=F("priority"))
+                if self.source_id == self.target_id or dependency_cycle(self.source_id, self.target_id):
+                    raise ValidationError("Dependencies cannot contain a cycle.")
+                source_status = Task.objects.values_list("status", flat=True).get(pk=self.source_id)
+                target = Task.objects.get(pk=self.target_id)
+                unsafe_statuses = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
+                if source_status not in TERMINAL and (
+                    target.runs.filter(status__in=unsafe_statuses).exists()
+                    or (target.kind == Task.Kind.EPIC and target.children.filter(
+                        runs__status__in=unsafe_statuses,
+                    ).exists())
+                ):
+                    raise ValidationError("Stop the dependent task and its running Epic children, and acknowledge interrupted runs, before adding an unresolved prerequisite.")
             super().save(*args, **kwargs)
             if creating:
                 self.record_event(TaskLinkEvent.Action.LINKED)
 
     def delete(self, *args, **kwargs):
         with transaction.atomic():
+            dependent_id = self.target_id if self.link_type.is_dependency else None
             self.record_event(TaskLinkEvent.Action.UNLINKED)
-            return super().delete(*args, **kwargs)
+            result = super().delete(*args, **kwargs)
+            if dependent_id:
+                from ..dependencies import wake_task
+
+                transaction.on_commit(lambda: wake_task(dependent_id))
+            return result
 
 
 class TaskLinkEvent(models.Model):
@@ -65,6 +99,16 @@ class TaskLinkEvent(models.Model):
         ordering = ["-created_at", "-id"]
 
 
+class EpicBreakdownLink(models.Model):
+    epic = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="breakdown_links")
+    link = models.ForeignKey(TaskLink, on_delete=models.CASCADE, related_name="breakdown_origins")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["epic", "link"], name="unique_epic_breakdown_link"),
+        ]
+
+
 class SimilaritySettings(models.Model):
     threshold = models.FloatField(default=0.75)
     max_results = models.PositiveSmallIntegerField(default=5)
@@ -78,12 +122,17 @@ class SimilaritySettings(models.Model):
         return "Similarity settings"
 
 
+def default_mcp_rules():
+    return [{"server": "flamethrower", "tool": None}]
+
+
 class RepositorySettings(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     allow_safe_operations = models.BooleanField(default=False)
     safe_read_paths = models.JSONField(default=list, blank=True)
     allowed_command_prefixes = models.JSONField(default=list, blank=True)
-    allowed_mcp_tools = models.JSONField(default=list, blank=True)
+    worker_allowed_command_prefixes = models.JSONField(default=list, blank=True)
+    allowed_mcp_tools = models.JSONField(default=default_mcp_rules, blank=True)
     allowed_fetch_domains = models.JSONField(default=list, blank=True)
 
     class Meta:
