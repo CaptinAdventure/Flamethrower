@@ -17,34 +17,25 @@ class SimilaritySettingsForm(forms.ModelForm):
 
 class SafeReadPathsForm(forms.Form):
     safe_read_paths = forms.CharField(
-        required=False, label="Additional auto-approved read/search paths",
-        widget=forms.Textarea(attrs={"rows": 4}),
-        help_text="One absolute, existing file or directory per line. Directories include descendants. "
-                  "Symlinks are saved as their resolved targets. Clear the list to remove all additional paths.",
+        label="New allowed path",
+        help_text="An absolute, existing file or directory. Symlinks are saved as their resolved targets.",
     )
 
     def clean_safe_read_paths(self):
-        entries = []
-        for line in self.cleaned_data["safe_read_paths"].splitlines():
-            value = line.strip()
-            if not value:
-                continue
-            path = Path(value)
-            if not path.is_absolute():
-                raise forms.ValidationError("Use an absolute path: %(path)s", params={"path": value})
-            try:
-                resolved = path.resolve(strict=True)
-                if resolved.is_dir():
-                    kind = "directory"
-                elif resolved.is_file():
-                    kind = "file"
-                else:
-                    raise forms.ValidationError("Not a regular file or directory: %(path)s", params={"path": value})
-            except (OSError, RuntimeError, ValueError) as error:
-                raise forms.ValidationError(
-                    "Cannot access path %(path)s: %(error)s", params={"path": value, "error": str(error)},
-                ) from error
-            entry = {"path": str(resolved), "kind": kind}
-            if entry not in entries:
-                entries.append(entry)
-        return entries
+        value = self.cleaned_data["safe_read_paths"]
+        path = Path(value)
+        if not path.is_absolute():
+            raise forms.ValidationError("Use an absolute path: %(path)s", params={"path": value})
+        try:
+            resolved = path.resolve(strict=True)
+            if resolved.is_dir():
+                kind = "directory"
+            elif resolved.is_file():
+                kind = "file"
+            else:
+                raise forms.ValidationError("Not a regular file or directory: %(path)s", params={"path": value})
+        except (OSError, RuntimeError, ValueError) as error:
+            raise forms.ValidationError(
+                "Cannot access path %(path)s: %(error)s", params={"path": value, "error": str(error)},
+            ) from error
+        return {"path": str(resolved), "kind": kind}

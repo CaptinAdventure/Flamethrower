@@ -370,7 +370,7 @@ class PresencePageTests(TestCase):
             worker_id="unknown", instance_id=uuid.uuid4(), version=1, last_seen=self.now,
         )
 
-    def test_worker_metadata_is_last_reported_in_both_lists_even_when_stale_or_unavailable(self):
+    def test_worker_metadata_is_last_reported_on_list_and_detail_even_when_stale_or_unavailable(self):
         self.known_presence.os = "<b>Linux</b>"
         self.known_presence.hostname = "known&host"
         self.known_presence.project_folder = "/known/<script>path</script>"
@@ -384,12 +384,12 @@ class PresencePageTests(TestCase):
 
         with patch("flamethrower.rabbit_presence.discovery_available", return_value=True):
             response = self.client.get(reverse("acp_list"))
+            detail = self.client.get(reverse("acp_detail", args=[self.known.pk]))
         self.assertEqual(response.context["rows"][0]["presence_status"], "Stale / offline")
         self.assertEqual(response.context["unknown_workers"][0]["status"], "Stale / offline")
-        for value in (
-            "&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;",
-            "&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;",
-        ):
+        for value in ("&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;"):
+            self.assertContains(detail, value)
+        for value in ("&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;"):
             self.assertContains(response, value)
         self.assertNotContains(response, "<script>path</script>")
         self.assertContains(response, "Last-reported OS")
@@ -398,17 +398,19 @@ class PresencePageTests(TestCase):
 
         with patch("flamethrower.rabbit_presence.discovery_available", return_value=False):
             unavailable_response = self.client.get(reverse("acp_list"))
+            unavailable_detail = self.client.get(reverse("acp_detail", args=[self.known.pk]))
         self.assertEqual(unavailable_response.context["rows"][0]["presence_status"], "Discovery unavailable")
         self.assertEqual(unavailable_response.context["unknown_workers"][0]["status"], "Discovery unavailable")
-        for value in (
-            "&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;",
-            "&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;",
-        ):
+        for value in ("&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;"):
+            self.assertContains(unavailable_detail, value)
+        for value in ("&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;"):
             self.assertContains(unavailable_response, value)
 
-    def test_null_worker_metadata_shows_explicit_placeholders_in_both_lists(self):
+    def test_null_worker_metadata_shows_explicit_placeholders_on_list_and_detail(self):
         response = self.client.get(reverse("acp_list"))
-        self.assertEqual(response.content.decode().count('class="worker-metadata">Not reported</td>'), 6)
+        self.assertEqual(response.content.decode().count('class="worker-metadata">Not reported</td>'), 3)
+        detail = self.client.get(reverse("acp_detail", args=[self.known.pk]))
+        self.assertContains(detail, "Not reported", count=3)
 
     @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
     def test_known_unknown_and_stale_status(self, _available):

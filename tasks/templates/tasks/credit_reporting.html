@@ -1,0 +1,36 @@
+{% extends "tasks/base.html" %}
+{% block title %}Credit reporting · Flamethrower{% endblock %}
+{% block content %}
+<h1>Credit reporting</h1>
+<section class="card">
+  <h2>Month-to-date reported usage</h2>
+  <p>Runs are attributed by their creation date from {{ usage_period_start|date:"Y-m-d" }}. Costs are ACP-reported and kept separate by currency; no billing estimate is calculated. Missing reports are not counted as zero.</p>
+  <div class="summary-task-list-scroll">
+    <table class="summary-task-list index-task-list" aria-label="Month-to-date reported usage">
+      <thead><tr><th scope="col">ACP endpoint</th><th scope="col">Reported cost by currency</th><th scope="col">Reported token totals</th><th scope="col">Runs without cost reports</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr class="summary-task-row">
+          <td><a href="{% url 'acp_detail' row.endpoint.pk %}">{{ row.endpoint.name }}</a></td>
+          <td>
+            {% for currency, total in row.usage.costs.items %}
+              {{ total.formatted_amount }} {{ currency }} (
+              {% for run in total.runs %}{% include "tasks/components/run_link.html" with run=run only %}{% if not forloop.last %}, {% endif %}{% endfor %})<br>
+            {% empty %}Not reported{% endfor %}
+          </td>
+          <td>
+            {% if row.usage.total_tokens != None %}
+              {{ row.usage.total_tokens }} total · {% if row.usage.input_tokens != None %}{{ row.usage.input_tokens }}{% else %}Not reported{% endif %} input · {% if row.usage.output_tokens != None %}{{ row.usage.output_tokens }}{% else %}Not reported{% endif %} output tokens ({{ row.usage.token_runs }} runs)
+            {% else %}Not reported{% endif %}
+          </td>
+          <td>
+            {{ row.usage.runs_without_cost|length }}
+            {% for run in row.usage.runs_without_cost %}<br>{% include "tasks/components/run_link.html" with run=run only %}{% empty %} —{% endfor %}
+          </td>
+        </tr>
+        {% empty %}<tr class="summary-task-row"><td colspan="4">No ACP endpoints configured.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

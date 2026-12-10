@@ -73,6 +73,8 @@ class TaskSearchTests(TestCase):
         disclosure = response.content.decode().split(details_start, 1)[1].split("</details>", 1)[0]
         self.assertIn(f'href="{reverse("admin:index")}"', disclosure)
         self.assertIn(f'href="{reverse("acp_list")}"', disclosure)
+        self.assertIn(f'href="{reverse("permission_settings")}"', disclosure)
+        self.assertIn(f'href="{reverse("credit_reporting")}"', disclosure)
         for choice in ("light", "dark", "system"):
             self.assertIn(f'name="theme" value="{choice}"', disclosure)
 

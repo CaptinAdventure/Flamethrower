@@ -28,8 +28,9 @@ and unacknowledged interrupted runs count toward the limit.
 Automatic endpoint selection
 chooses again for every new run. Concurrent agents can modify the same project files.
 ACP status is derived from run history and the last
-successful/failed ACP initialization; use **Check connection** on the endpoint
-list to refresh it. The endpoint list links busy endpoints to their run and task.
+successful/failed ACP initialization; use **Check connection** on an endpoint's
+detail page to refresh it. The detail page links reserved runs and their tasks.
+The gear menu's **Credit reporting** page shows month-to-date reported usage.
 Approve the request, then generate or enter and approve a plan. The workflow
 starts eligible agent runs automatically and displays their activity and
 one-time permission requests. The agent can send project content to its
@@ -53,7 +54,7 @@ assisted-permission judgment or a saved rule approves them.
 For eligible URL requests, choose **Allow once**,
 **Always allow &lt;domain&gt;**, or **Deny**. Domain rules apply to the exact host
 across tasks and workers in this repository, including any path and port, but
-not subdomains or shell commands. Remove saved domains under **ACPs**.
+not subdomains or shell commands. Remove saved domains under **Permissions** in the gear menu.
 URLs are agent-reported; rules do not enforce redirect destinations.
 
 For eligible shell commands, **Always allow** can save an executable or a more
@@ -63,12 +64,12 @@ supported; shell expansions and unsupported operators still require manual
 approval. Every component of a command joined by `&&` or `||` must match a saved
 prefix. Executable paths and commands are agent-reported, not independently
 verified; allowing an interpreter permits arbitrary code. Remove saved rules
-under **ACPs**.
+under **Permissions**.
 
 Saved repository paths and other MCP-server rules are not applied to worker
 runs: the launcher cannot validate another machine's filesystem paths. The
 `flamethrower` MCP server is allowed by default, including
-on workers; its rule can be removed under **ACPs**. Server names are reported
+on workers; its rule can be removed under **Permissions**. Server names are reported
 by the agent, not independently verified, and mismatched reported tool kinds
 still require separate approval. Copilot's own saved permissions remain
 in effect and may allow tools without a prompt. Neither permission handling nor

@@ -6,7 +6,7 @@
     </h2>
 
     {% if run.error %}<p role="alert">{{ run.error }}</p>{% endif %}
-    {% if run.acp_endpoint %}<p>ACP endpoint: <a href="{% url 'acp_list' %}">{{ run.acp_endpoint.name }} ({{ run.acp_endpoint.address }})</a></p>{% endif %}
+    {% if run.acp_endpoint %}<p>ACP endpoint: <a href="{% url 'acp_detail' run.acp_endpoint.pk %}">{{ run.acp_endpoint.name }} ({{ run.acp_endpoint.address }})</a></p>{% endif %}
     {% if run.session_id %}<p class="muted">Session: {{ run.session_id }}</p>{% endif %}
 
     <h3>ACP-reported usage</h3>

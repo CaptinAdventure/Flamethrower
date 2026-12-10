@@ -279,6 +279,7 @@ button, .button { display: inline-block; background: var(--accent); color: var(-
 .index-task-list .child-count, .index-task-list .task-priority { text-align: center; }
 .index-task-list [data-priority-row] { cursor: grab; }
 .index-task-list .drag-target { outline: 2px solid var(--accent); }
+.summary-task-list .table-actions { width: 1%; padding-right: 0; text-align: right; white-space: nowrap; }
 .summary-task-row td:last-child { padding-right: 0; }
 .summary-task-row .task-work-type, .summary-task-row .task-severity { line-height: 1; }
 .summary-task-row .task-id, .summary-task-row .task-row-status, .summary-task-row .task-row-similarity { white-space: nowrap; }
@@ -286,7 +287,7 @@ button, .button { display: inline-block; background: var(--accent); color: var(-
 .summary-task-row .task-summary > a { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .summary-task-row .task-stage { white-space: nowrap; border-radius: .3rem; padding: .2rem .45rem; }
 .summary-task-row .task-row-status { color: var(--text-muted); font-size: .85rem; }
-.task-row-action-list { display: flex; gap: .55rem; }
+.task-row-action-list { display: flex; justify-content: flex-end; gap: .55rem; }
 .summary-task-row form { margin: 0; }
 .task-row-similarity { color: var(--text-muted); font-size: .8rem; }
 .task-row-action-button { display: flex; align-items: center; justify-content: center; min-width: 2rem; min-height: 2rem; padding: .4rem; background: transparent; color: var(--text-muted); }

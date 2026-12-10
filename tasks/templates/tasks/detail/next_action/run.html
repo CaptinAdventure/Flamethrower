@@ -72,7 +72,7 @@
                         <input type="hidden" name="fetch_domain" value="{{ fetch_approval_domain }}">
                         <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ fetch_approval_domain }}</button>
                     </form>
-                    <p>Allow this request once and automatically approve future HTTP/HTTPS fetches to this exact host across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; this rule does not enforce redirect destinations or sandbox network access. Remove saved domains in <a href="{% url 'acp_list' %}">ACP settings</a>.</p>
+                    <p>Allow this request once and automatically approve future HTTP/HTTPS fetches to this exact host across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; this rule does not enforce redirect destinations or sandbox network access. Remove saved domains in <a href="{% url 'permission_settings' %}">permission settings</a>.</p>
                 {% endif %}
                 {% if mcp_approval_tool %}
                     <p>Allow this request once and save a rule across tasks and ACP endpoints. Tool names and arguments are agent-reported, not independently verified. An entire server may include tools that execute commands or change files.</p>

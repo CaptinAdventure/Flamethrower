@@ -1,13 +1,23 @@
 {% if run %}
     <section class="card" id="run-history">
         <h2>Run history</h2>
-        {% for past in runs %}
-            <p>
-                <a href="{% url 'run_activity' task.id past.id %}">{{ past.get_stage_display }} run #{{ past.id }}</a>
-                · cycle {{ past.work_cycle }} ·
-                {{ past.get_status_display }}
-                {% if past.acp_endpoint %} · ACP: {{ past.acp_endpoint.name }}{% endif %}
-            </p>
-        {% endfor %}
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Run history">
+                <thead>
+                    <tr><th scope="col">Run</th><th scope="col">Stage</th><th scope="col">Cycle</th><th scope="col">Status</th><th scope="col">ACP</th></tr>
+                </thead>
+                <tbody>
+                    {% for past in runs %}
+                        <tr class="summary-task-row">
+                            <td><a href="{% url 'run_activity' task.id past.id %}" aria-label="{{ past.get_stage_display }} run #{{ past.id }}">#{{ past.id }}</a></td>
+                            <td>{{ past.get_stage_display }}</td>
+                            <td>{{ past.work_cycle }}</td>
+                            <td>{{ past.get_status_display }}</td>
+                            <td>{% if past.acp_endpoint %}<a href="{% url 'acp_detail' past.acp_endpoint.pk %}">{{ past.acp_endpoint.name }}</a>{% else %}—{% endif %}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     </section>
 {% endif %}

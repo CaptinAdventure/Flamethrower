@@ -78,7 +78,7 @@ class ProjectRunTests(TestCase):
         create_project_run("Question")
         run = claim_next_run()
         ACPUsageSnapshot.objects.create(run=run, cost_amount="0.5", cost_currency="USD")
-        response = self.client.get(reverse("acp_list"))
+        response = self.client.get(reverse("credit_reporting"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse("project_run_detail", args=[run.pk]))
 

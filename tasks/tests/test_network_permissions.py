@@ -108,7 +108,7 @@ class FetchPermissionTests(TransactionTestCase):
         self.assertEqual(automatic["allowedFetchDomain"], "agentclientprotocol.com")
 
         remove = reverse("remove_fetch_domain")
-        self.assertContains(self.client.get(reverse("acp_list")), "agentclientprotocol.com")
+        self.assertContains(self.client.get(reverse("permission_settings")), "agentclientprotocol.com")
         self.assertEqual(Client(enforce_csrf_checks=True).post(remove, {
             "domain": "agentclientprotocol.com",
         }).status_code, 403)

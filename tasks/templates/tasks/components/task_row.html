@@ -51,7 +51,7 @@
     {% if show_similarity %}
         <td class="task-row-similarity" title="Similarity score">Similarity {{ similarity|floatformat:3 }}</td>
     {% endif %}
-    <td class="task-row-actions">
+    <td class="task-row-actions table-actions">
         <div class="task-row-action-list">
             {% if allow_reorder %}
                 <form method="post" action="{% url 'reorder_task' task.id %}" class="priority-actions">

@@ -595,7 +595,7 @@ class AgentViewTests(TransactionTestCase):
         }).status_code, 400)
         local = AgentRun.objects.create(task=self.task, task_version=2, request_snapshot="r", plan_snapshot="p", status="running")
         self.assertIsNone(approve(local.pk, call, [option], option))
-        self.assertContains(self.client.get(reverse("acp_list")), "python3")
+        self.assertContains(self.client.get(reverse("permission_settings")), "python3")
         self.assertEqual(self.client.post(reverse("remove_command_prefix"), {"prefix": "python3", "scope": "worker"}).status_code, 302)
         self.assertIsNone(approve(run.pk, call, [option], option))
 

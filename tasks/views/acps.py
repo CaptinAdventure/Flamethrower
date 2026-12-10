@@ -8,6 +8,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib import messages
+from django.core.paginator import Paginator
 from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.http import HttpResponse, JsonResponse
@@ -24,6 +25,26 @@ from ..mcp_permissions import valid_mcp_kind
 from .usage import format_cost_amount
 
 logger = logging.getLogger(__name__)
+
+
+def _presence_status(presence, *, available, cutoff):
+    if not available:
+        return "Discovery unavailable"
+    if presence is None:
+        return "Not seen"
+    return "Connected" if presence.last_seen >= cutoff else "Stale / offline"
+
+
+def _endpoint_row(endpoint, presence, reserved_runs, *, available, cutoff):
+    capacity, capacity_reason = worker_capacity(endpoint, presence, discovery=available)
+    return {
+        "endpoint": endpoint,
+        "runs": reserved_runs,
+        "status": capacity_reason if endpoint.enabled and capacity_reason else endpoint_status(endpoint, len(reserved_runs), limit=capacity),
+        "presence": presence,
+        "presence_status": _presence_status(presence, available=available, cutoff=cutoff),
+        "capacity": capacity,
+    }
 
 
 @require_safe
@@ -57,22 +78,14 @@ def agent_mcp_configuration(request):
     )
 
 
-def acp_list(request, safe_read_paths_form=None):
+def acp_list(request):
     from flamethrower.presence_protocol import TIMEOUT
     from flamethrower.rabbit_presence import discovery_available
 
-    repository_settings = RepositorySettings.objects.get(pk=1)
     endpoints = list(AcpEndpoint.objects.all())
     available = discovery_available()
     cutoff = timezone.now() - timedelta(seconds=TIMEOUT)
     presences = {presence.worker_id: presence for presence in WorkerPresence.objects.all()}
-
-    def presence_status(presence):
-        if not available:
-            return "Discovery unavailable"
-        if presence is None:
-            return "Not seen"
-        return "Connected" if presence.last_seen >= cutoff else "Stale / offline"
 
     runs = AgentRun.objects.filter(
         acp_endpoint__in=endpoints, status__in=RESERVED_RUN_STATUSES,
@@ -84,19 +97,21 @@ def acp_list(request, safe_read_paths_form=None):
     for endpoint in endpoints:
         reserved_runs = current_runs[endpoint.pk]
         presence = presences.get(endpoint.worker_id)
-        capacity, capacity_reason = worker_capacity(endpoint, presence, discovery=available)
-        rows.append({
-            "endpoint": endpoint,
-            "runs": reserved_runs,
-            "status": capacity_reason if endpoint.enabled and capacity_reason else endpoint_status(endpoint, len(reserved_runs), limit=capacity),
-            "presence": presence,
-            "presence_status": presence_status(presence),
-            "capacity": capacity,
-        })
+        rows.append(_endpoint_row(endpoint, presence, reserved_runs, available=available, cutoff=cutoff))
     unknown_workers = [
-        {"presence": presence, "status": presence_status(presence)}
+        {"presence": presence, "status": _presence_status(presence, available=available, cutoff=cutoff)}
         for presence in unmatched_worker_presences()
     ]
+    return render(request, "tasks/acp/list.html", {
+        "rows": rows,
+        "discovery_available": available,
+        "unknown_workers": unknown_workers,
+    })
+
+
+@require_GET
+def credit_reporting(request):
+    endpoints = list(AcpEndpoint.objects.all())
     usage_now = timezone.localtime(timezone.now())
     usage_period_start = usage_now.replace(
         day=1, hour=0, minute=0, second=0, microsecond=0,
@@ -135,22 +150,45 @@ def acp_list(request, safe_read_paths_form=None):
             currency_summary["runs"].append(run)
         else:
             summary["runs_without_cost"].append(run)
-    for row in rows:
-        row["usage"] = usage_by_endpoint[row["endpoint"].pk]
-    return render(request, "tasks/acp/list.html", {
-        "rows": rows,
-        "discovery_available": available,
-        "unknown_workers": unknown_workers,
+    return render(request, "tasks/credit_reporting.html", {
+        "rows": [{"endpoint": endpoint, "usage": usage_by_endpoint[endpoint.pk]} for endpoint in endpoints],
         "usage_period_start": usage_period_start,
+    })
+
+
+def _render_permission_settings(request, safe_read_paths_form=None, status=200):
+    repository_settings = RepositorySettings.objects.get(pk=1)
+    return render(request, "tasks/permission_settings.html", {
         "allow_safe_operations": repository_settings.allow_safe_operations,
         "permission_judge_enabled": settings.PERMISSION_JUDGE_ENABLED,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
         "worker_allowed_command_prefixes": repository_settings.worker_allowed_command_prefixes,
         "allowed_mcp_tools": repository_settings.allowed_mcp_tools,
         "allowed_fetch_domains": repository_settings.allowed_fetch_domains,
-        "safe_read_paths_form": safe_read_paths_form if safe_read_paths_form is not None else SafeReadPathsForm(initial={
-            "safe_read_paths": "\n".join(entry["path"] for entry in repository_settings.safe_read_paths),
-        }),
+        "safe_read_paths": repository_settings.safe_read_paths,
+        "safe_read_paths_form": safe_read_paths_form if safe_read_paths_form is not None else SafeReadPathsForm(),
+    }, status=status)
+
+
+@require_GET
+def permission_settings(request):
+    return _render_permission_settings(request)
+
+
+@require_GET
+def acp_detail(request, endpoint_id):
+    from flamethrower.presence_protocol import TIMEOUT
+    from flamethrower.rabbit_presence import discovery_available
+
+    endpoint = get_object_or_404(AcpEndpoint, pk=endpoint_id)
+    available = discovery_available()
+    cutoff = timezone.now() - timedelta(seconds=TIMEOUT)
+    presence = WorkerPresence.objects.filter(worker_id=endpoint.worker_id).first()
+    runs = endpoint.runs.select_related("task").order_by("-id")
+    reserved_runs = list(runs.filter(status__in=RESERVED_RUN_STATUSES))
+    return render(request, "tasks/acp/detail.html", {
+        "row": _endpoint_row(endpoint, presence, reserved_runs, available=available, cutoff=cutoff),
+        "recent_runs": Paginator(runs, 25).get_page(request.GET.get("page")),
     })
 
 
@@ -198,26 +236,44 @@ def set_safe_operations(request):
         "Automatic safe read/search approvals enabled." if enabled
         else "Automatic safe read/search approvals disabled.",
     )
-    return redirect("acp_list")
+    return redirect("permission_settings")
 
 
 @require_POST
 def set_safe_read_paths(request):
     form = SafeReadPathsForm(request.POST)
     if not form.is_valid():
-        response = acp_list(request, safe_read_paths_form=form)
-        response.status_code = 400
-        return response
+        return _render_permission_settings(request, safe_read_paths_form=form, status=400)
     with transaction.atomic():
-        changed = RepositorySettings.objects.filter(pk=1).update(
-            safe_read_paths=form.cleaned_data["safe_read_paths"],
-        )
+        changed = RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations"))
         if not changed:
             return render(request, "tasks/error.html", {
                 "message": "Repository settings are unavailable.",
             }, status=409)
-    messages.success(request, "Additional automatic read/search paths saved.")
-    return redirect("acp_list")
+        repository_settings = RepositorySettings.objects.get(pk=1)
+        entry = form.cleaned_data["safe_read_paths"]
+        if any(saved["path"] == entry["path"] for saved in repository_settings.safe_read_paths):
+            form.add_error("safe_read_paths", "This resolved path is already saved.")
+            return _render_permission_settings(request, safe_read_paths_form=form, status=400)
+        repository_settings.safe_read_paths.append(entry)
+        repository_settings.save(update_fields=["safe_read_paths"])
+    messages.success(request, "Additional automatic read/search path saved.")
+    return redirect("permission_settings")
+
+
+@require_POST
+def remove_safe_read_path(request):
+    entry = {"path": request.POST.get("path"), "kind": request.POST.get("kind")}
+    with transaction.atomic():
+        if not RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations")):
+            return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
+        repository_settings = RepositorySettings.objects.get(pk=1)
+        if entry not in repository_settings.safe_read_paths:
+            return render(request, "tasks/error.html", {"message": "The path is no longer saved."}, status=409)
+        repository_settings.safe_read_paths.remove(entry)
+        repository_settings.save(update_fields=["safe_read_paths"])
+    messages.success(request, "Additional automatic read/search path removed.")
+    return redirect("permission_settings")
 
 
 @require_POST
@@ -232,7 +288,7 @@ def remove_fetch_domain(request):
         repository_settings.allowed_fetch_domains.remove(domain)
         repository_settings.save(update_fields=["allowed_fetch_domains"])
     messages.success(request, "Fetch domain removed.")
-    return redirect("acp_list")
+    return redirect("permission_settings")
 
 
 @require_POST
@@ -252,7 +308,7 @@ def remove_command_prefix(request):
         prefixes.remove(prefix)
         repository_settings.save(update_fields=[field])
     messages.success(request, "Command prefix removed.")
-    return redirect("acp_list")
+    return redirect("permission_settings")
 
 
 @require_POST
@@ -286,7 +342,7 @@ def remove_mcp_rule(request):
         settings.allowed_mcp_tools.remove(rule)
         settings.save(update_fields=["allowed_mcp_tools"])
     messages.success(request, "MCP rule removed.")
-    return redirect("acp_list")
+    return redirect("permission_settings")
 
 
 @require_http_methods(["GET", "POST"])

@@ -6,7 +6,7 @@ from asgiref.sync import async_to_sync
 from django.test import TestCase
 from django.urls import reverse
 
-from ..models import ACPUsageSnapshot, AgentRun, RunEvent, Task
+from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RunEvent, Task
 from ..views.activity import format_activity
 
 
@@ -58,6 +58,29 @@ class RunActivityPageTests(TestCase):
         )
         page = self.client.get(self.activity_url)
         self.assertEqual(page.context["run"].pk, self.run.pk)
+
+    def test_run_history_table_shows_each_run_and_its_details(self):
+        endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-worker")
+        previous = AgentRun.objects.create(
+            task=self.task, stage=Task.Stage.ARCHITECT, task_version=self.task.version,
+            work_cycle=2, request_snapshot="r", plan_snapshot="p",
+            status=AgentRun.Status.COMPLETED, acp_endpoint=endpoint,
+        )
+        response = self.client.get(self.detail_url)
+        self.assertContains(response, '<table class="summary-task-list index-task-list" aria-label="Run history">')
+        self.assertContains(response, '<th scope="col">Stage</th>', html=True)
+        self.assertContains(response, f'''
+            <tr class="summary-task-row">
+                <td><a href="{reverse("run_activity", args=[self.task.pk, previous.pk])}" aria-label="Architect run #{previous.pk}">#{previous.pk}</a></td>
+                <td>Architect</td><td>2</td><td>Agent turn complete</td><td><a href="{reverse("acp_detail", args=[endpoint.pk])}">Test ACP</a></td>
+            </tr>
+        ''', html=True)
+        self.assertContains(response, f'''
+            <tr class="summary-task-row">
+                <td><a href="{self.activity_url}" aria-label="Developer run #{self.run.pk}">#{self.run.pk}</a></td>
+                <td>Developer</td><td>{self.run.work_cycle}</td><td>Running</td><td>—</td>
+            </tr>
+        ''', html=True)
 
     def test_activity_page_renders_formatted_and_unformatted_tool_events(self):
         RunEvent.objects.create(

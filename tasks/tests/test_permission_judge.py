@@ -64,7 +64,7 @@ class JudgePermissionTests(TransactionTestCase):
     def test_acp_page_shows_effective_environment_setting_without_toggle(self):
         for enabled in (True, False):
             with self.subTest(enabled=enabled), override_settings(PERMISSION_JUDGE_ENABLED=enabled):
-                response = self.client.get(reverse("acp_list"))
+                response = self.client.get(reverse("permission_settings"))
                 self.assertContains(response, f'Currently {"enabled" if enabled else "disabled"}.')
                 self.assertNotContains(response, 'name="enabled" value="true"')
 
