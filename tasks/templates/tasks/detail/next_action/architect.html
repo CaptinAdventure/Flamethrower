@@ -1,3 +1,4 @@
+{% load markdown_rendering %}
 <section class="card">
     {% if architect_proposal %}
         <h2>
@@ -12,7 +13,7 @@
         </h2>
         {{ architect_proposal_source|json_script:"architect-proposal-source" }}
 
-        {% include "tasks/components/plan.html" with plan_text=architect_proposal only %}
+        <div class="markdown">{{ architect_proposal|render_markdown }}</div>
 
         {% include "tasks/detail/architect_checks.html" %}
 

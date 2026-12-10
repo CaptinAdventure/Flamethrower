@@ -10,69 +10,43 @@
 
     {% include "tasks/detail/heading.html" %}
     {% include "tasks/detail/progress.html" %}
-    {% include "tasks/detail/next_action/index.html" %}
-
     <p id="live-status" role="status" class="muted"></p>
-    <div class="grid">
-        <div>
-            {% if not show_next_action_request %}{% include "tasks/detail/request.html" %}{% endif %}
-            {% include "tasks/detail/plan.html" %}
-            {% if task.kind == "epic" %}
-                <section class="card" id="epic-tasks">
-                    <h2>Epic tasks</h2>
-                    <p>{{ children_done }} done, {{ children_abandoned }} abandoned / {{ children|length }} tasks.</p>
-                    {% if children %}
-                        <div class="summary-task-list-scroll"><table class="summary-task-list" aria-label="Epic tasks">
-                            {% include "tasks/components/task_row_header.html" %}
-                            <tbody>
-                                {% for child in children %}
-                                    {% include "tasks/components/task_row.html" with task=child only %}
-                                {% endfor %}
-                            </tbody>
-                        </table></div>
-                    {% else %}<p>No approved child tasks yet.</p>{% endif %}
-                    {% if task.state == "plan_approved" and task.stage != "breakdown" and not task.finished %}
-                        <form method="post" action="{% url 'reconcile_breakdown' task.pk %}" data-epic-reconcile>
-                            {% csrf_token %}
-                            <input type="hidden" name="version" value="{{ task.version }}">
-                            <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
-                            <label for="reconciliation-feedback">Amend or add tasks</label>
-                            <textarea id="reconciliation-feedback" name="feedback" required></textarea>
-                            <button type="submit">Reconcile breakdown</button>
-                        </form>
-                        <form method="post" action="{% url 'revise_plan' task.pk %}" data-epic-revise-plan>
-                            {% csrf_token %}
-                            <input type="hidden" name="version" value="{{ task.version }}">
-                            <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
-                            <label for="plan-revision-feedback">Revise plan</label>
-                            <textarea id="plan-revision-feedback" name="feedback" placeholder="Optional: what changed. When provided, the Architect starts revising immediately."></textarea>
-                            <p class="muted">Returns this epic to Architect and pauses unfinished child tasks until the revised breakdown is approved.</p>
-                            <button type="submit" class="secondary">Revise plan</button>
-                        </form>
-                    {% endif %}
-                </section>
-            {% elif task.parent %}
-                <p>Parent: <a href="{% url 'task_detail' task.parent.pk %}">#{{ task.parent.pk }} {{ task.parent.title }}</a></p>
-            {% endif %}
-            {% include "tasks/detail/work_type_suggestion.html" %}
-            {% include "tasks/detail/suggestions.html" %}
-            {% include "tasks/detail/links.html" %}
-            <section class="card">
-                <h2>Conversation</h2>
-                <p>Comments for humans and agents on this task.</p>
-                <a href="{% url 'task_conversation' task.pk %}">Open conversation</a>
-            </section>
-        </div>
 
-        <aside>
+    <div data-task-tabs>
+        <nav class="task-tabs" aria-label="Task detail sections" data-task-tab-list>
+            <a id="tab-overview" href="#overview" data-task-tab="overview">Overview</a>
+            <a id="tab-plan" href="#plan" data-task-tab="plan">Plan</a>
+            <a id="tab-history" href="#history" data-task-tab="history">History</a>
+            <a id="tab-links" href="#links" data-task-tab="links">Links</a>
+            <a id="tab-conversation" href="#conversation" data-task-tab="conversation">Conversation</a>
+        </nav>
+        <div id="overview" data-task-tab-panel>
+            {% if task.kind == "epic" and task.stage == "implementation" %}{% include "tasks/detail/epic_board.html" %}{% endif %}
+            {% if not show_next_action_request %}{% include "tasks/detail/request.html" %}{% endif %}
+            {% include "tasks/detail/next_action/index.html" %}
             {% include "tasks/detail/history/deferred_origin.html" %}
+        </div>
+        <div id="plan" data-task-tab-panel>
+            {% include "tasks/detail/plan.html" %}
+            {% include "tasks/detail/work_type_suggestion.html" %}
+        </div>
+        <div id="history" data-task-tab-panel>
             {% include "tasks/detail/history/runs.html" %}
             {% include "tasks/detail/history/external_work.html" %}
             {% include "tasks/detail/history/decisions.html" %}
             {% include "tasks/detail/history/gates.html" %}
-        </aside>
+        </div>
+        <div id="links" data-task-tab-panel>
+            {% if task.kind == "epic" %}{% include "tasks/detail/epic_tasks.html" %}{% endif %}
+            {% include "tasks/detail/suggestions.html" %}
+            {% include "tasks/detail/links.html" %}
+        </div>
+        <div id="conversation" data-task-tab-panel>
+            {% include "tasks/detail/conversation.html" with embedded=True %}
+        </div>
     </div>
 
+    <script src="{% static 'tasks/task-tabs.js' %}" defer></script>
     <script src="{% static 'tasks/diagrams.js' %}" data-renderer-url="{% static 'tasks/mermaid-renderer.js' %}" defer></script>
     <script src="{% static 'tasks/workflow-actions.js' %}" defer></script>
     <script src="{% static 'tasks/live.js' %}" defer></script>

@@ -61,6 +61,36 @@ class ConversationTests(TestCase):
         resumed = self.post(f"/api/tasks/{self.task.pk}/participants/", {"nickname": second})
         self.assertEqual(resumed.json()["nickname"], second)
 
+    def test_detail_conversation_post_pagination_and_errors(self):
+        detail = reverse("task_detail", args=[self.task.pk])
+        TaskComment.objects.bulk_create([
+            TaskComment(task=self.task, sender="Human", subject=f"Message {i}", body="Text")
+            for i in range(51)
+        ])
+        browser = Client()
+        page = browser.get(detail)
+        self.assertContains(page, 'id="conversation" data-task-tab-panel')
+        self.assertContains(page, "?conversation_page=1#conversation")
+        self.assertContains(page, "Message 50")
+        self.assertNotContains(page, "Message 0")
+        page = browser.get(detail, {"conversation_page": 1})
+        self.assertContains(page, "Message 0")
+        self.assertContains(page, "?conversation_page=2#conversation")
+        response = browser.post(detail, {
+            "conversation_submit": "1", "return_to": "detail", "subject": "New", "body": "Hello",
+        })
+        self.assertRedirects(response, detail + "#conversation")
+        self.assertTrue(self.task.comments.filter(subject="New").exists())
+        response = browser.post(detail, {
+            "conversation_submit": "1", "return_to": "detail", "subject": "Bad", "body": "Text", "reply_to": 999999,
+        })
+        self.assertContains(response, "The reply must refer to a comment on this task.", status_code=400)
+        self.assertContains(response, 'id="conversation" data-task-tab-panel', status_code=400)
+        self.assertContains(response, 'value="Bad"', status_code=400)
+        self.assertEqual(self.client.post(detail, {
+            "conversation_submit": "1", "return_to": "detail", "subject": "CSRF", "body": "Text",
+        }).status_code, 403)
+
     def test_validates_task_boundaries_csrf_and_byte_limit(self):
         nickname = self.join()
         foreign = TaskComment.objects.create(task=self.other, sender="Human", subject="Other", body="Text")

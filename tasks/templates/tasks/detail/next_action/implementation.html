@@ -1,23 +1,4 @@
 <section class="card">
     <h2>Implementation</h2>
     <p>Waiting for child tasks to finish or be abandoned. {{ children_done }} done, {{ children_abandoned }} abandoned / {{ children|length }} tasks.</p>
-    <div class="swimlanes" aria-label="Epic tasks by status">
-        {% for lane in epic_swimlanes %}
-            <section class="swimlane swimlane-{{ lane.key }}" aria-labelledby="swimlane-{{ lane.key }}">
-                <h3 id="swimlane-{{ lane.key }}">{{ lane.label }} <span class="swimlane-count">{{ lane.children|length }}</span></h3>
-                <ul>
-                    {% for item in lane.children %}
-                        <li class="swimlane-card{% if item.attention %} needs-attention{% endif %}{% if item.run_status %} running{% endif %}{% if item.task.status == "abandoned" %} abandoned{% endif %}">
-                            <a href="{% url 'task_detail' item.task.pk %}">#{{ item.task.pk }} {{ item.task.title }}</a>
-                            <span class="swimlane-meta">{{ item.task.get_stage_display }}{% if item.task.status != "ready" %} · {{ item.task.get_status_display }}{% endif %}{% if item.run_status %} · {{ item.run_status }}{% endif %}</span>
-                            {% if item.attention %}<span class="attention-label">{{ item.attention }}</span>
-                            {% elif item.task.dependency_reason %}<span class="swimlane-meta">{{ item.task.dependency_reason }}</span>{% endif %}
-                        </li>
-                    {% empty %}
-                        <li class="swimlane-empty muted">None</li>
-                    {% endfor %}
-                </ul>
-            </section>
-        {% endfor %}
-    </div>
 </section>

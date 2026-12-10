@@ -14,7 +14,7 @@
             {% endfor %}
         </tbody></table></div>
     {% empty %}
-        <p>No linked tasks. <a href="{% url 'task_links' task.id %}" class="hide-popover" data-popover data-popover-refresh="task-links">Link existing work or create a related task.</a></p>
+        <p>No linked tasks.</p>
     {% endfor %}
 
     <details>

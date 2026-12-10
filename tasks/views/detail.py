@@ -297,10 +297,13 @@ def _gate_initial_values(stage_initial, latest_decision, current_report, workflo
     return gate_initial, rework_initial
 
 
-def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None):
+def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None, conversation_form=None):
     from .breakdown import current_breakdown
+    from .conversations import conversation_context, task_conversation
     from ..dependencies import execution_block_reason
 
+    if request.method == "POST" and request.POST.get("conversation_submit") == "1" and conversation_form is None:
+        return task_conversation(request, task_id)
     task = get_object_or_404(Task.objects.select_related("parent"), pk=task_id)
     runs = task.runs.select_related("acp_endpoint")
     selected_run = request.GET.get("run") if request.method == "GET" else None
@@ -340,7 +343,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         relates_indexing__in=[Task.IndexingStatus.PENDING, Task.IndexingStatus.IN_PROGRESS],
     ).exists()
     current_run_active = bool(current_run and current_run.status in AgentRun.ACTIVE)
-    epic_swimlanes = _epic_swimlanes(children) if task.stage == Task.Stage.IMPLEMENTATION else None
+    epic_swimlanes = _epic_swimlanes(children) if task.kind == Task.Kind.EPIC else None
     children_active = any(item["run_status"] for lane in epic_swimlanes or () for item in lane["children"])
     show_next_action_request = (
         not current_run_active
@@ -361,6 +364,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     )
     return render(request, "tasks/detail.html", {
         "task": task,
+        **conversation_context(task, request.GET.get("conversation_page"), conversation_form),
         "breakdown": current_breakdown(task) if task.stage == Task.Stage.BREAKDOWN else None,
         "children": children,
         "epic_swimlanes": epic_swimlanes,
@@ -403,4 +407,4 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "runs": runs,
         **run_attention_context(current_run, question_form, question_form_question_id),
         **task_acp_state(task),
-    })
+    }, status=400 if conversation_form is not None and conversation_form.errors else 200)

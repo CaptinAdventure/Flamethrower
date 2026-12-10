@@ -141,6 +141,11 @@ a { color: var(--link); }
 .task-request-display:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: .15rem; }
 .task-request-editor textarea { min-height: 12rem; resize: vertical; }
 .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 1.2rem; }
+.task-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+.task-tabs a { padding: .6rem .9rem; color: var(--text-muted); text-decoration: none; border-bottom: 2px solid transparent; }
+.task-tabs a[aria-selected="true"] { color: var(--link); border-color: var(--link); font-weight: 700; }
+.task-tabs a:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+[data-task-tab-panel][hidden] { display: none; }
 .card > .grid { grid-template-columns: minmax(0, 5fr) minmax(0, 2fr); gap: 0; margin: -1.25rem; }
 .card > h2:first-of-type + .grid { margin-top: -1rem; }
 .card > .grid > * { min-width: 0; padding: 1.25rem; }
@@ -205,6 +210,8 @@ header .header-settings-panel a:hover, .theme-switcher label:hover { background:
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; padding: 1.25rem; margin-bottom: 1.2rem; }
 .card > h2:first-of-type { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin: -1.25rem -1.25rem 1rem; padding: .8rem 1.25rem; background: var(--surface-muted); border-bottom: 1px solid var(--border); border-radius: .6rem .6rem 0 0; font-size: 1.1rem; font-weight: 600; }
 .card > h3 { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin: 1.25rem -1.25rem .75rem; padding: .5rem 1.25rem; background: color-mix(in srgb, var(--surface-muted) 50%, var(--surface)); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 1rem; font-weight: 600; }
+#plan .card > h2:not(:first-of-type) { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; margin: 1.25rem -1.25rem 1rem; padding: .8rem 1.25rem; background: var(--surface-muted); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-size: 1.1rem; font-weight: 600; }
+#plan .card.markdown > h2:not(:first-of-type):last-child { margin-bottom: 0; }
 .card h4, .field h4 { margin: 1.25rem 0 .75rem; padding: .5rem .75rem; background: color-mix(in srgb, var(--surface-muted) 50%, var(--surface)); border-bottom: 1px solid var(--border); font-size: .95rem; font-weight: 600; }
 .field.resolved > h4 { background: color-mix(in srgb, var(--success-bg) 75%, var(--surface)); }
 .field.unresolved > h4 { background: color-mix(in srgb, var(--warning-bg) 75%, var(--surface)); }
@@ -285,6 +292,7 @@ button, .button { display: inline-block; background: var(--accent); color: var(-
 .task-row-action-button { display: flex; align-items: center; justify-content: center; min-width: 2rem; min-height: 2rem; padding: .4rem; background: transparent; color: var(--text-muted); }
 .task-row-action-button svg { width: 1.1rem; height: 1.1rem; }
 .task-row-action-button:hover { background: var(--surface-muted); }
+.summary-task-row.stage-finished .task-row-action-button:hover { background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .task-row-action-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .task-row-action-accept { color: var(--success-text); }
 .task-row-action-danger { color: var(--error); }

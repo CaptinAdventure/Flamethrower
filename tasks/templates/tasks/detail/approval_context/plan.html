@@ -1,6 +1,7 @@
+{% load markdown_rendering %}
 <div class="approval-context">
     <h3>Plan to approve</h3>
     <p><strong>{{ task.title }}</strong> · version {{ task.version }}</p>
-    {% include "tasks/components/plan.html" with plan_text=task.plan only %}
+    <div class="markdown">{{ task.plan|render_markdown }}</div>
     <p>This authorizes {% if task.kind == "epic" %}a proposed task breakdown{% else %}Developer work on this plan{% endif %}. It does not approve the resulting implementation.</p>
 </div>

@@ -53,7 +53,7 @@
 
         {% if run.stage != "project" %}
             <h3>Plan</h3>
-            {% include "tasks/components/plan.html" with plan_text=run.plan_snapshot only %}
+            <div class="markdown">{{ run.plan_snapshot|render_markdown }}</div>
         {% endif %}
 
         {% if run.context_snapshot %}

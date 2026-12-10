@@ -165,6 +165,45 @@ class EpicWorkflowTests(TestCase):
         self.assertContains(response, "Answer required")
         self.assertTrue(response.context["should_poll"])
 
+    def test_epic_board_and_detail_sections_are_in_their_tabs(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.save(update_fields=["stage"])
+        Task.objects.create(title="Child", request="r", parent=self.epic)
+        AgentRun.objects.create(task=self.epic, stage=Task.Stage.IMPLEMENTATION, task_version=self.epic.version,
+                                request_snapshot="r", plan_snapshot="", status=AgentRun.Status.RUNNING)
+        response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        html = response.content.decode()
+        overview = html.split('id="overview" data-task-tab-panel', 1)[1].split('id="history" data-task-tab-panel', 1)[0]
+        history = html.split('id="history" data-task-tab-panel', 1)[1].split('id="links" data-task-tab-panel', 1)[0]
+        links = html.split('id="links" data-task-tab-panel', 1)[1].split('id="conversation" data-task-tab-panel', 1)[0]
+        self.assertIn('id="epic-board"', overview)
+        self.assertIn("Child", overview)
+        self.assertNotIn('id="epic-tasks"', overview)
+        self.assertIn('id="epic-tasks"', links)
+        self.assertIn('id="task-suggestions"', links)
+        self.assertIn('id="task-links"', links)
+        self.assertIn("Run history", history)
+        self.assertIn("Decision history", history)
+        self.assertIn("Gate history", history)
+        self.assertIn("External work", history)
+        self.assertNotIn('id="epic-board"', history)
+        self.assertEqual(html.count('aria-label="Epic tasks by status"'), 1)
+
+    def test_epic_progress_is_only_visible_during_implementation(self):
+        for stage in (Task.Stage.DRAFT, Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN,
+                      Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW, Task.Stage.FINISHED):
+            with self.subTest(stage=stage):
+                self.epic.stage = stage
+                self.epic.save(update_fields=["stage"])
+                response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+                self.assertContains(response, 'id="epic-board"')
+                if stage == Task.Stage.IMPLEMENTATION:
+                    self.assertContains(response, "<h2>Epic progress</h2>", html=True)
+                    self.assertContains(response, 'aria-label="Epic tasks by status"')
+                else:
+                    self.assertNotContains(response, "<h2>Epic progress</h2>", html=True)
+                    self.assertNotContains(response, 'aria-label="Epic tasks by status"')
+
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_revise_plan_returns_epic_to_architect_and_pauses_children(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
