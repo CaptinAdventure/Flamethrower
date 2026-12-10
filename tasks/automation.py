@@ -214,14 +214,20 @@ def continue_automatic_task(task_id):
         _launch(run_to_launch)
 
 
+def _incremented_gate_returns(task, gate):
+    """Return a copy of the task's gate-return counts with gate incremented, and the new count."""
+    counts = dict(task.automatic_gate_returns) if isinstance(task.automatic_gate_returns, dict) else {}
+    count = counts.get(gate, 0)
+    count = (count if isinstance(count, int) and count >= 0 else 0) + 1
+    counts[gate] = count
+    return counts, count
+
+
 def _advance_to_gate(task, next_stage, *, is_return):
     counts = dict(task.automatic_gate_returns) if isinstance(task.automatic_gate_returns, dict) else {}
     pause_at_gate = False
     if is_return and task.work_cycle > 0:
-        count = counts.get(next_stage, 0)
-        count = count if isinstance(count, int) and count >= 0 else 0
-        count += 1
-        counts[next_stage] = count
+        counts, count = _incremented_gate_returns(task, next_stage)
         pause_at_gate = count >= 3
 
     changed = Task.objects.filter(
@@ -250,17 +256,32 @@ def _advance_to_gate(task, next_stage, *, is_return):
 def _record_gate_return(task_id, gate, work_cycle):
     if work_cycle <= 0:
         return False
-    task = Task.objects.get(pk=task_id)
-    counts = dict(task.automatic_gate_returns) if isinstance(task.automatic_gate_returns, dict) else {}
-    count = counts.get(gate, 0)
-    count = count if isinstance(count, int) and count >= 0 else 0
-    count += 1
-    counts[gate] = count
+    counts, count = _incremented_gate_returns(Task.objects.get(pk=task_id), gate)
     Task.objects.filter(pk=task_id).update(
         automatic_gate_returns=counts,
         updated_at=timezone.now(),
     )
     return count >= 3
+
+
+def _return_to_developer(task, run, result, evidence):
+    note = (
+        f"Automatic rework from {task.get_stage_display()}: run #{run.pk} reported "
+        f"{GateDecision.Result(result).label} and recommended rework (agent-reported, not independently verified).\n"
+        f"Evidence: {evidence}"
+    )
+    changed = Task.objects.filter(
+        pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage, finished=False,
+        status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
+    ).update(
+        stage=Task.Stage.DEVELOPER, stage_version=F("stage_version") + 1,
+        work_cycle=F("work_cycle") + 1, rework_note=note, updated_at=timezone.now(),
+    )
+    if not changed:
+        _pause(task.pk, "The task changed before automation could return it to Developer.")
+        return False
+    Approval.objects.create(task=task, kind=Approval.Kind.STAGE, content=note)
+    return True
 
 
 def continue_automatic_run(run_id):
@@ -382,7 +403,10 @@ def continue_automatic_run(run_id):
                         task_version=task.version, work_cycle=task.work_cycle,
                         result=result, evidence=evidence, advanced=False, automatic=True,
                     )
-                _pause(task.pk, "Review the gate recommendation and record a manual decision before continuing.")
+                if action == "rework" and task.kind == Task.Kind.TASK and task.stage == Task.Stage.TESTING:
+                    should_continue = _return_to_developer(task, run, result, evidence)
+                else:
+                    _pause(task.pk, "Review the gate recommendation and record a manual decision before continuing.")
         else:
             _pause(task.pk, "The workflow cannot continue from this task stage.")
 

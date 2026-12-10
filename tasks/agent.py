@@ -1,8 +1,10 @@
 import asyncio
+import copy
 import json
 import logging
 import re
 from decimal import Decimal, InvalidOperation
+from datetime import timedelta
 from pathlib import Path
 
 import acp
@@ -19,10 +21,10 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
-from flamethrower.rabbit_transport import connect_worker, open_worker
+from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
 
 from .deferred import complete_run, handle_deferred_block
-from .acp import mark_endpoint_checked
+from .acp import dispatch_preflight, mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .breakdown import parse_breakdown
 from .command_permissions import matching_command_prefixes
@@ -316,6 +318,42 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
 
 
 @sync_to_async(thread_sensitive=True)
+def permission_judge_enabled(run_id):
+    return (
+        settings.PERMISSION_JUDGE_ENABLED
+        and AgentRun.objects.filter(
+            pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
+        ).exists()
+    )
+
+
+@sync_to_async(thread_sensitive=True)
+def record_judge_approval(run_id, details, choices, option, decision):
+    from flamethrower.permission_judge import valid_decision
+
+    if not valid_decision(decision):
+        return None
+    with transaction.atomic():
+        if not settings.PERMISSION_JUDGE_ENABLED:
+            return None
+        if not AgentRun.objects.filter(
+            pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
+        ).update(cancel_requested=F("cancel_requested")):
+            return None
+        PermissionRequest.objects.create(
+            run_id=run_id, tool_call=details, options=choices,
+            selected_option=option["optionId"], resolved=True,
+        )
+        RunEvent.objects.create(run_id=run_id, kind="permission decision", content=json.dumps({
+            "toolCall": details, "selectedOption": option, "automatic": True,
+            "origin": "permission_judge", "model": decision["model"],
+            "probability": decision["answer"]["probability"],
+            "reason": "Experimental decision model recommended approval.",
+        }, ensure_ascii=False))
+        return option["optionId"]
+
+
+@sync_to_async(thread_sensitive=True)
 def permission_result(permission_id):
     permission = PermissionRequest.objects.get(pk=permission_id)
     return permission.resolved, permission.selected_option
@@ -443,9 +481,11 @@ class RunClient(Client):
                 "The ACP permission request had no supported one-time choices and was rejected. Inspect the run before continuing.",
             )
             return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-        details = self.tool_calls.get(tool_call.tool_call_id, {}).copy()
+        details = copy.deepcopy(self.tool_calls.get(tool_call.tool_call_id, {}))
         details.update(tool_call.model_dump(by_alias=True, exclude_none=True, mode="json"))
-        details["originToolCall"] = self.tool_origins.get(tool_call.tool_call_id, {})
+        details["originToolCall"] = copy.deepcopy(self.tool_origins.get(tool_call.tool_call_id, {}))
+        original_call = copy.deepcopy(self.tool_calls.get(tool_call.tool_call_id, {}))
+        original_origin = copy.deepcopy(self.tool_origins.get(tool_call.tool_call_id, {}))
         allow_once = next(
             (
                 option for option in choices
@@ -464,6 +504,21 @@ class RunClient(Client):
                 return RequestPermissionResponse(
                     outcome=AllowedOutcome(outcome="selected", optionId=selected),
                 )
+            if await is_cancelled(self.run_id):
+                return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        if allow_once and (details.get("rawInput") or details.get("locations")) and await permission_judge_enabled(self.run_id):
+            from flamethrower.permission_judge import ask_worker
+
+            decision = await ask_worker(details)
+            if (
+                decision
+                and self.tool_calls.get(tool_call.tool_call_id, {}) == original_call
+                and self.tool_origins.get(tool_call.tool_call_id, {}) == original_origin
+            ):
+                selected = await record_judge_approval(self.run_id, details, choices, allow_once, decision)
+                if selected is not None:
+                    return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", optionId=selected))
+            await save_event(self.run_id, "permission", "Assisted judgment did not approve the request; manual approval required.")
             if await is_cancelled(self.run_id):
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         permission_id = await create_permission(self.run_id, details, choices)
@@ -508,19 +563,25 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
         await stop_if_cancelled(run_id)
         if prompt is None:
             raise RuntimeError("The initial prompt was not recorded; this run cannot be dispatched.")
-        connection_attempted = True
         endpoint = await sync_to_async(AcpEndpoint.objects.get, thread_sensitive=True)(pk=endpoint_id)
-        task_id = await sync_to_async(
-            lambda: AgentRun.objects.values_list("task_id", flat=True).get(pk=run_id),
+        task_id, instance_id = await sync_to_async(
+            lambda: AgentRun.objects.values_list("task_id", "worker_instance_id").get(pk=run_id),
             thread_sensitive=True,
         )()
+        reason = await sync_to_async(dispatch_preflight, thread_sensitive=True)(run_id, endpoint_id)
+        if reason:
+            raise WorkerUnavailableBeforeStart(reason)
+        await stop_if_cancelled(run_id)
+        connection_attempted = True
 
         async def handle_api(message):
             from .rabbit_gateway import conversation_request
 
             return await sync_to_async(conversation_request, thread_sensitive=True)(run_id, message)
 
-        reader, writer = await open_worker(endpoint.worker_id, task_id=task_id, api_handler=handle_api)
+        reader, writer = await open_worker(
+            endpoint.worker_id, instance_id=instance_id, task_id=task_id, api_handler=handle_api,
+        )
         client = RunClient(run_id)
         connection = connect_worker(client, reader, writer, use_unstable_protocol=True)
         initialized = await asyncio.wait_for(connection.initialize(
@@ -627,6 +688,8 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 "Use the required question or completion format from the original instructions."
             )
         await sync_to_async(complete_run, thread_sensitive=True)(run_id, response.stop_reason)
+    except WorkerUnavailableBeforeStart as error:
+        await sync_to_async(requeue_before_start, thread_sensitive=True)(run_id, str(error))
     except Exception as error:
         logger.exception("Agent run %s interrupted", run_id)
         if connection_attempted and not endpoint_initialized:
@@ -641,3 +704,22 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
         if writer:
             writer.close()
             await writer.wait_closed()
+
+
+def requeue_before_start(run_id, reason):
+    with transaction.atomic():
+        run = AgentRun.objects.select_for_update().select_related("task").get(pk=run_id)
+        if run.status not in AgentRun.EXECUTING:
+            return
+        if run.cancel_requested:
+            run.status = AgentRun.Status.CANCELLED
+            run.finished_at = timezone.now()
+        else:
+            run.status = AgentRun.Status.PENDING
+            run.dispatch_after = timezone.now() + timedelta(seconds=5)
+            if run.task and run.task.acp_selection == Task.AcpSelection.AUTO:
+                run.acp_endpoint = None
+        run.worker_instance_id = None
+        run.error = reason
+        run.save(update_fields=["status", "finished_at", "dispatch_after", "acp_endpoint", "worker_instance_id", "error"])
+        RunEvent.objects.create(run=run, kind="status", content=run.error)

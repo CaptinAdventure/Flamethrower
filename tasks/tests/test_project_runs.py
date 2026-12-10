@@ -12,11 +12,16 @@ from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..architect_tasks import handle_task_block
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task, TaskLink
 from ..questions import TEXT_SCHEMA, answer_question, create_question
+from .fake_worker import register_test_presence
 
 
 class ProjectRunTests(TestCase):
     def setUp(self):
         self.endpoint = AcpEndpoint.objects.create(name="Project ACP", worker_id="test-12345", session_limit=1)
+        register_test_presence(self.endpoint)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         self.first = Task.objects.create(title="First", request="first request")
         self.second = Task.objects.create(title="Second", request="second request")
         self.link_type = LinkType.objects.create(
@@ -183,8 +188,14 @@ class ProjectRunTests(TestCase):
 
 
 class ProjectRunProtocolTests(TransactionTestCase):
+    def setUp(self):
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
+
     def test_query_proposal_question_and_completion_in_one_session(self):
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        register_test_presence(endpoint)
         first = Task.objects.create(title="First", request="First request")
         second = Task.objects.create(title="Second", request="Second request")
         kind = LinkType.objects.create(name="Dependency test", outward_description="depends on test", inward_description="test dependency of")
@@ -228,7 +239,8 @@ class ProjectRunProtocolTests(TransactionTestCase):
         self.assertFalse(TaskLink.objects.filter(link_type=kind).exists())
 
     def test_restarted_project_run_is_interrupted_without_replay(self):
-        AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        register_test_presence(endpoint)
         run = create_project_run("Inspect the project")
         run = claim_next_run()
         question_id = create_question(run.pk, "Earlier question?", TEXT_SCHEMA, "turn")

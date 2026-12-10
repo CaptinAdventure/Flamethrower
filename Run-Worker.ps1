@@ -19,7 +19,24 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'pip install failed.' }
 }
 
-$connectionFile = Join-Path $root '.amqpconnection'
+function Test-ReparsePoint([string]$Path) {
+    (Test-Path -LiteralPath $Path) -and
+        ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+$storage = Join-Path $Project '.flamethrower'
+if (Test-ReparsePoint $storage) { throw "Refusing symlinked storage directory: $storage" }
+New-Item -ItemType Directory -Force -Path $storage | Out-Null
+$ignoreFile = Join-Path $storage '.gitignore'
+if (-not (Test-Path -LiteralPath $ignoreFile)) {
+    [IO.File]::WriteAllText($ignoreFile, "*`n")
+}
+$connectionFile = Join-Path $storage '.amqpconnection'
+if (Test-ReparsePoint $connectionFile) { throw "Refusing symlinked connection file: $connectionFile" }
+$legacyConnectionFile = Join-Path $Project '.amqpconnection'
+if (-not (Test-Path -LiteralPath $connectionFile) -and (Test-Path -LiteralPath $legacyConnectionFile -PathType Leaf) -and
+        -not (Test-ReparsePoint $legacyConnectionFile)) {
+    Move-Item -LiteralPath $legacyConnectionFile -Destination $connectionFile
+}
 $url = $null
 if (Test-Path $connectionFile) { $url = (Get-Content -LiteralPath $connectionFile -Raw).Trim() }
 while ($url -notmatch '^amqps?://') {
@@ -33,4 +50,9 @@ while ($url -notmatch '^amqps?://') {
 $env:FLAMETHROWER_RABBITMQ_URL = $url
 
 Write-Host "Starting worker '$WorkerId' for $Project"
-& $venvPython -m flamethrower.rabbit_worker --worker-id $WorkerId --project $Project
+Push-Location -LiteralPath $Project
+try {
+    & $venvPython -m flamethrower.rabbit_worker --worker-id $WorkerId --project $Project
+} finally {
+    Pop-Location
+}

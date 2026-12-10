@@ -63,11 +63,14 @@ class TaskSearchTests(TestCase):
     def test_header_settings_contains_navigation_and_theme_choices(self):
         response = self.client.get(reverse("task_list"))
 
-        self.assertContains(response, '<details class="header-settings">', count=1)
-        self.assertContains(response, f'data-pending-status-url="{reverse("acp_pending_status")}"')
+        details_start = (
+            f'<details class="header-settings" '
+            f'data-pending-status-url="{reverse("acp_pending_status")}">'
+        )
+        self.assertContains(response, details_start, count=1)
         self.assertContains(response, f'href="{reverse("admin:index")}"', count=1)
         self.assertContains(response, f'href="{reverse("acp_list")}"', count=1)
-        disclosure = response.content.decode().split('<details class="header-settings">', 1)[1].split("</details>", 1)[0]
+        disclosure = response.content.decode().split(details_start, 1)[1].split("</details>", 1)[0]
         self.assertIn(f'href="{reverse("admin:index")}"', disclosure)
         self.assertIn(f'href="{reverse("acp_list")}"', disclosure)
         for choice in ("light", "dark", "system"):
@@ -290,6 +293,8 @@ class TaskIndexTests(TestCase):
         response = self.client.get(reverse("task_list"))
         self.assertEqual([item["task"].pk for item in response.context["items"]], [ready.pk, abandoned.pk, finished.pk])
         self.assertEqual(response.context["items"][0]["attention"], "Permission required")
+        self.assertContains(response, 'class="summary-task-row stage-review ')
+        self.assertContains(response, 'class="summary-task-row stage-finished ')
         self.assertContains(response, f'Move task #{finished.pk} up')
         self.assertContains(response, 'name="csrfmiddlewaretoken"')
         self.assertContains(response, f'name="order_token" value="{response.context["order_token"]}"')
@@ -400,6 +405,20 @@ class GateRecommendationTests(TestCase):
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
         return page, page.context["recommendation_form"].initial
 
+    def test_report_prose_is_visible_above_structured_evidence(self):
+        report = self.recommendation(result="failed", action="rework").replace(
+            "Final report", "Finding: `app.css:267` breaks hover feedback. <script>alert(1)</script>",
+        )
+        self.run_with_report(report)
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        html = page.content.decode()
+        narrative = html.index("<h3>Additional agent report</h3>")
+        evidence = html.index("<h3>Evidence</h3>", narrative)
+        self.assertIn("app.css:267", html[narrative:evidence])
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertContains(page, "Full final agent report")
+        self.assertEqual(page.context["current_report"]["recommendation"]["evidence"], "test command: 34 passed")
+
     def test_explicit_passing_recommendation_advances_automatically_and_is_recorded(self):
         run = self.run_with_report(self.recommendation())
         from ..automation import continue_automatic_run
@@ -413,6 +432,34 @@ class GateRecommendationTests(TestCase):
         self.assertTrue(decision.advanced)
         self.assertTrue(decision.automatic)
         self.assertIn("Browser rendering", decision.evidence)
+
+    def test_inline_gate_markers_are_recorded_and_advance(self):
+        from ..automation import continue_automatic_run
+
+        report = self.recommendation().replace("FLAMETHROWER_GATE_RECOMMENDATION\n", "FLAMETHROWER_GATE_RECOMMENDATION ", 1)
+        report = report.replace("\nEND_FLAMETHROWER_GATE_RECOMMENDATION", " END_FLAMETHROWER_GATE_RECOMMENDATION")
+        run = self.run_with_report(report)
+        continue_automatic_run(run.pk)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.FINISHED)
+        self.assertEqual(self.task.gate_decisions.get().source_run, run)
+
+    def test_gate_without_closing_marker_records_failed_recommendation(self):
+        from ..automation import continue_automatic_run
+
+        report = self.recommendation(result="failed", action="hold").removesuffix("\nEND_FLAMETHROWER_GATE_RECOMMENDATION")
+        run = self.run_with_report(report)
+        continue_automatic_run(run.pk)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.TESTING)
+        self.assertIn("manual decision", self.task.automatic_pause_reason)
+        decision = self.task.gate_decisions.get()
+        self.assertEqual(decision.source_run, run)
+        self.assertEqual(decision.result, GateDecision.Result.FAILED)
+        self.assertFalse(decision.advanced)
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertNotContains(page, "Recorded evidence")
+        self.assertContains(page, "Agent recommends hold")
 
     def test_passing_review_recommendation_finishes_automatically(self):
         self.task.stage = Task.Stage.REVIEW
@@ -453,15 +500,14 @@ class GateRecommendationTests(TestCase):
         self.assertEqual(self.client.post(reverse("accept_recommendation", args=[self.task.pk]), values).status_code, 409)
 
 
-    def test_failed_rework_recommendation_pauses_for_human_decision(self):
+    def test_failed_rework_recommendation_returns_to_developer(self):
         run = self.run_with_report(self.recommendation(result="failed", action="rework"))
         from ..automation import continue_automatic_run
 
         continue_automatic_run(run.pk)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.stage, Task.Stage.TESTING)
-        self.assertEqual(self.task.work_cycle, 0)
-        self.assertIn("manual decision", self.task.automatic_pause_reason)
+        self.assertEqual((self.task.stage, self.task.work_cycle), (Task.Stage.DEVELOPER, 1))
+        self.assertIn("test command: 34 passed", self.task.rework_note)
         decision = self.task.gate_decisions.get()
         self.assertEqual(decision.source_run, run)
         self.assertFalse(decision.advanced)

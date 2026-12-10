@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.signals import request_finished
+from django.db import close_old_connections
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
@@ -88,7 +90,12 @@ class WorkTypeTests(TestCase):
             self.assertEqual(image["Content-Type"], "image/png")
             self.assertEqual(b"".join(image.streaming_content), png)
         finally:
-            image.close()
+            # Closing a response fires request_finished, which would close the test transaction's connection.
+            request_finished.disconnect(close_old_connections)
+            try:
+                image.close()
+            finally:
+                request_finished.connect(close_old_connections)
         (Path(self.media) / "outside.png").write_bytes(png)
         self.assertEqual(self.client.get("/media/work_types/../outside.png").status_code, 400)
         response = self.client.post(reverse("admin:tasks_worktype_change", args=[custom.pk]), {

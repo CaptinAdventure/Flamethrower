@@ -1,13 +1,15 @@
 import asyncio
 import sqlite3
+from datetime import timedelta
 
 import acp
 from acp.interfaces import Client
+from asgiref.sync import sync_to_async
 from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
-from flamethrower.rabbit_transport import connect_worker, open_worker
+from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
 
 from .agent_prompts import build_initial_prompt
 from .models import AcpEndpoint, AgentRun, Task, WorkerPresence
@@ -93,16 +95,83 @@ def endpoint_reserved_runs():
     return AgentRun.objects.filter(status__in=RESERVED_RUN_STATUSES)
 
 
-def endpoint_status(endpoint, reserved_count=0):
+def endpoint_status(endpoint, reserved_count=0, *, limit=None):
     if not endpoint.enabled:
         return "Disabled"
-    if reserved_count >= endpoint.session_limit:
+    if reserved_count >= (endpoint.session_limit if limit is None else limit):
         return "Busy"
     if endpoint.last_error:
         return "Unavailable"
     if endpoint.last_checked_at is None:
         return "Unknown"
     return "Available"
+
+
+def worker_capacity(endpoint, presence, *, discovery, now=None):
+    from flamethrower.presence_protocol import TIMEOUT
+
+    if not discovery:
+        return None, "Worker discovery unavailable"
+    if presence is None or presence.last_seen < (now or timezone.now()) - timedelta(seconds=TIMEOUT):
+        return None, "Worker offline or presence stale"
+    if presence.version != 3 or presence.session_limit is None:
+        return None, "Worker upgrade required"
+    return min(endpoint.session_limit, presence.session_limit), ""
+
+
+def pending_capacity(run):
+    """Return why a pending run is waiting and the reserved runs holding full endpoints."""
+    from flamethrower.rabbit_presence import discovery_available
+
+    endpoints = AcpEndpoint.objects.filter(enabled=True)
+    if run.acp_endpoint_id:
+        endpoints = endpoints.filter(pk=run.acp_endpoint_id)
+    endpoints = list(endpoints.order_by("priority", "id"))
+    if not endpoints:
+        return "No enabled ACP is configured.", []
+    presences = {p.worker_id: p for p in WorkerPresence.objects.filter(worker_id__in=[e.worker_id for e in endpoints])}
+    reasons = []
+    holders = []
+    for endpoint in endpoints:
+        limit, reason = worker_capacity(endpoint, presences.get(endpoint.worker_id), discovery=discovery_available())
+        if reason:
+            reasons.append(f"{endpoint.name}: {reason}")
+        elif endpoint.last_error:
+            reasons.append(f"{endpoint.name}: connection check failed")
+        else:
+            reserved = list(
+                endpoint_reserved_runs().filter(acp_endpoint=endpoint).exclude(pk=run.pk)
+                .select_related("task").order_by("pk")
+            )
+            if len(reserved) < limit:
+                return "Waiting for the scheduler.", []
+            reasons.append(f"{endpoint.name}: all {limit} sessions reserved")
+            holders.extend(reserved)
+    return "; ".join(reasons), holders
+
+
+def pending_capacity_reason(run):
+    return pending_capacity(run)[0]
+
+
+def dispatch_preflight(run_id, endpoint_id):
+    from flamethrower.rabbit_presence import discovery_available
+
+    run = AgentRun.objects.get(pk=run_id)
+    endpoint = AcpEndpoint.objects.get(pk=endpoint_id)
+    if not endpoint.enabled:
+        return "ACP endpoint is disabled."
+    if endpoint.last_error:
+        return "ACP connection check failed."
+    presence = WorkerPresence.objects.filter(worker_id=endpoint.worker_id).first()
+    limit, reason = worker_capacity(endpoint, presence, discovery=discovery_available())
+    if reason:
+        return reason
+    if run.worker_instance_id != presence.instance_id:
+        return "Worker restarted; waiting for current worker presence."
+    if endpoint_reserved_runs().filter(acp_endpoint=endpoint).count() > limit:
+        return "Worker capacity was reduced before the session started."
+    return ""
 
 
 def mark_endpoint_checked(endpoint_id, error=None):
@@ -117,22 +186,12 @@ def task_acp_state(task):
     if task.acp_selection == Task.AcpSelection.EXPLICIT:
         endpoint = task.selected_acp_endpoint
         if not endpoint:
-            return {
-                "busy": False, "blocking_run": None, "acp_issue": "No ACP is selected.",
-                "acp_selection_label": "No ACP selected",
-            }
-        if not endpoint.enabled:
-            issue = "The selected ACP is disabled."
-        else:
-            issue = ""
+            return {"acp_issue": "No ACP is selected.", "acp_selection_label": "No ACP selected"}
         return {
-            "busy": False, "blocking_run": None, "acp_issue": issue,
+            "acp_issue": "" if endpoint.enabled else "The selected ACP is disabled.",
             "acp_selection_label": f"{endpoint.name} ({endpoint.address})",
         }
-
     return {
-        "busy": False,
-        "blocking_run": None,
         "acp_issue": "" if AcpEndpoint.objects.filter(enabled=True).exists() else "No enabled ACP is configured.",
         "acp_selection_label": "Automatic — highest-priority available ACP",
     }
@@ -145,7 +204,8 @@ async def _check_endpoint_connection(endpoint):
 
     reader = writer = connection = None
     try:
-        reader, writer = await open_worker(endpoint.worker_id)
+        presence = await sync_to_async(WorkerPresence.objects.get, thread_sensitive=True)(worker_id=endpoint.worker_id)
+        reader, writer = await open_worker(endpoint.worker_id, instance_id=presence.instance_id)
         connection = connect_worker(ProbeClient(), reader, writer)
         initialized = await asyncio.wait_for(
             connection.initialize(protocol_version=acp.PROTOCOL_VERSION), timeout=30,
@@ -163,6 +223,8 @@ async def _check_endpoint_connection(endpoint):
 def check_endpoint_connection(endpoint):
     try:
         asyncio.run(_check_endpoint_connection(endpoint))
+    except WorkerUnavailableBeforeStart:
+        raise
     except Exception as error:
         mark_endpoint_checked(endpoint.pk, str(error))
         raise

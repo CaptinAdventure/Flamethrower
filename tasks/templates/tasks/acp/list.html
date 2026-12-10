@@ -2,25 +2,34 @@
 {% block title %}ACPs · Flamethrower{% endblock %}
 {% block content %}
 <div class="heading">
-  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval unless a saved worker command, fetch-domain, or flamethrower MCP rule matches. Local command and read/search rules do not apply to workers.</p></div>
+  <div><h1>ACP endpoints</h1><p class="muted">Endpoints are trusted RabbitMQ workers and can execute tools or modify project files.</p><p>Worker permissions require manual approval unless assisted permissions are enabled or a saved worker command, fetch-domain, or flamethrower MCP rule matches. Local command and read/search rules do not apply to workers.</p></div>
   <a class="button" href="{% url 'acp_create' %}">Add ACP</a>
 </div>
 <section class="card">
   <h2>Worker discovery</h2>
   <p>Presence shows recent RabbitMQ connectivity, not Copilot readiness or run availability. Unknown workers cannot receive runs until you approve and enable them. Approval enables the worker to receive runs.</p>
+  <p role="note">Concurrent sessions on a worker share its checkout and may interfere with each other's file changes.</p>
   {% if not discovery_available %}<p role="alert">Discovery unavailable. Last-seen information may be stale.</p>{% endif %}
   <table>
-    <thead><tr><th>Unknown worker</th><th>Presence</th><th>Last seen</th><th>Action</th></tr></thead>
+    <thead><tr><th>Unknown worker</th><th>Presence</th><th>Last seen</th><th>Last-reported OS</th><th>Last-reported hostname</th><th>Last-reported project folder</th><th>Action</th></tr></thead>
     <tbody>
       {% for row in unknown_workers %}
       <tr>
         <td><code>{{ row.presence.worker_id }}</code> · Pending</td>
         <td>{{ row.status }}</td><td>{{ row.presence.last_seen }}</td>
+        <td class="worker-metadata">{{ row.presence.os|default_if_none:"Not reported" }}</td>
+        <td class="worker-metadata">{{ row.presence.hostname|default_if_none:"Not reported" }}</td>
+        <td class="worker-metadata">{{ row.presence.project_folder|default_if_none:"Not reported" }}</td>
         <td><form method="post" action="{% url 'acp_add_discovered' row.presence.id %}">{% csrf_token %}<button type="submit">Approve and enable</button></form></td>
       </tr>
-      {% empty %}<tr><td colspan="4">No unknown workers seen.</td></tr>{% endfor %}
+      {% empty %}<tr><td colspan="7">No unknown workers seen.</td></tr>{% endfor %}
     </tbody>
   </table>
+</section>
+<section class="card">
+  <h2>Experimental assisted permissions</h2>
+  <p>The judge can approve any permission request, including commands, edits and MCP tools. Its probabilistic decision is not a security boundary. Request details are sent to a trusted judge worker and its Copilot account. Restrict broker access to trusted workers; uncertain or unavailable decisions require manual approval.</p>
+  <p class="muted">Currently {{ permission_judge_enabled|yesno:"enabled,disabled" }}. Set <code>FLAMETHROWER_PERMISSION_JUDGE=0</code> before starting the launcher to disable it.</p>
 </section>
 <section class="card">
   <h2>Saved fetch-domain approval rules</h2>
@@ -154,7 +163,7 @@
 </section>
 <section class="card">
   <table>
-    <thead><tr><th>Name</th><th>Endpoint</th><th>Priority</th><th>Enabled</th><th>Status</th><th>Presence / last seen</th><th>Sessions</th><th>Current runs</th><th>Last check / error</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Name</th><th>Endpoint</th><th>Priority</th><th>Enabled</th><th>Status</th><th>Presence / last seen</th><th>Last-reported OS</th><th>Last-reported hostname</th><th>Last-reported project folder</th><th>Sessions</th><th>Current runs</th><th>Last check / error</th><th>Actions</th></tr></thead>
     <tbody>
       {% for row in rows %}
       <tr>
@@ -164,13 +173,18 @@
         <td>{{ row.endpoint.enabled|yesno:"Enabled,Disabled" }}</td>
         <td>{{ row.status }}</td>
         <td>{{ row.presence_status }}{% if row.presence %}<br>{{ row.presence.last_seen }}{% endif %}</td>
-        <td>{{ row.runs|length }} / {{ row.endpoint.session_limit }}</td>
+        <td class="worker-metadata">{{ row.presence.os|default_if_none:"Not reported" }}</td>
+        <td class="worker-metadata">{{ row.presence.hostname|default_if_none:"Not reported" }}</td>
+        <td class="worker-metadata">{{ row.presence.project_folder|default_if_none:"Not reported" }}</td>
+        <td>{{ row.runs|length }} / {% if row.capacity != None %}{{ row.capacity }}{% else %}unknown{% endif %}
+          <br><small>Configured: {{ row.endpoint.session_limit }}; worker: {% if row.presence.session_limit != None %}{{ row.presence.session_limit }}{% else %}unknown{% endif %}</small>
+        </td>
         <td>{% for run in row.runs %}<div>{% include "tasks/components/run_link.html" with run=run only %} · {{ run.get_status_display }}{% if run.task_id %} — <a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% endif %}</div>{% empty %}—{% endfor %}</td>
         <td>{% if row.endpoint.last_checked_at %}{{ row.endpoint.last_checked_at }}{% else %}Never checked{% endif %}{% if row.endpoint.last_error %}<br><span class="errorlist">{{ row.endpoint.last_error }}</span>{% endif %}</td>
         <td><a href="{% url 'acp_edit' row.endpoint.id %}">Edit</a> · <a href="{% url 'acp_delete' row.endpoint.id %}">Delete</a>{% if row.endpoint.enabled and not row.runs %} · <form method="post" action="{% url 'acp_check' row.endpoint.id %}" class="inline-form">{% csrf_token %}<button type="submit" class="secondary">Check connection</button></form>{% endif %}</td>
       </tr>
       {% empty %}
-      <tr><td colspan="10">No ACP endpoints configured. Add one to start agent runs.</td></tr>
+      <tr><td colspan="13">No ACP endpoints configured. Add one to start agent runs.</td></tr>
       {% endfor %}
     </tbody>
   </table>

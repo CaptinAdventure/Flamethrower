@@ -64,6 +64,7 @@ urlpatterns = [
     path("tasks/<int:task_id>/breakdown/approve/", breakdown.approve_breakdown, name="approve_breakdown"),
     path("tasks/<int:task_id>/breakdown/refine/", breakdown.refine_breakdown, name="refine_breakdown"),
     path("tasks/<int:task_id>/breakdown/reconcile/", breakdown.reconcile_breakdown, name="reconcile_breakdown"),
+    path("tasks/<int:task_id>/plan/revise/", breakdown.revise_plan, name="revise_plan"),
     path("tasks/<int:task_id>/use-architect-plan/", views.use_architect_plan, name="use_architect_plan"),
     path("tasks/<int:task_id>/refine-architect-plan/", views.refine_architect_plan, name="refine_architect_plan"),
     path("tasks/<int:task_id>/abandon-architect-plan/", views.abandon_architect_plan, name="abandon_architect_plan"),

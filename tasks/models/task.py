@@ -110,6 +110,10 @@ class Task(models.Model):
             seen.add(parent_id)
             parent_id = Task.objects.filter(pk=parent_id).values_list("parent_id", flat=True).first()
 
+    def is_stale(self, version, stage_version):
+        """Whether submitted version tokens (ints or raw POST strings) no longer match this task."""
+        return str(self.version) != str(version) or str(self.stage_version) != str(stage_version)
+
     def save(self, *args, **kwargs):
         if self._state.adding and not self.priority:
             with transaction.atomic():

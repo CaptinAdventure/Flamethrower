@@ -11,11 +11,16 @@ from ..dependencies import execution_block_reason, wake_dependents
 from ..models import AcpEndpoint, AgentRun, GateDecision, LinkType, RunEvent, Task, TaskLink
 from ..agent_scheduler import claim_next_run
 from ..architect_tasks import handle_task_block
+from .fake_worker import register_test_presence
 
 
 class EpicWorkflowTests(TestCase):
     def setUp(self):
-        AcpEndpoint.objects.create(name="Worker", worker_id="worker", enabled=True)
+        endpoint = AcpEndpoint.objects.create(name="Worker", worker_id="worker", enabled=True)
+        register_test_presence(endpoint)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         self.epic = Task.objects.create(
             kind=Task.Kind.EPIC, title="Epic", request="Change", plan="Design",
             stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED,
@@ -131,6 +136,68 @@ class EpicWorkflowTests(TestCase):
         self.assertContains(response, "summary-task-row")
         self.assertContains(response, f"Waiting for prerequisites: #{first.pk}")
         self.assertContains(response, "0 done, 0 abandoned / 2 tasks")
+        child_page = self.client.get(reverse("task_detail", args=[first.pk]))
+        self.assertContains(child_page, f'← <a href="{reverse("task_detail", args=[self.epic.pk])}" class="hide-popover">#{self.epic.pk} Epic</a>', html=False)
+
+    def test_implementation_groups_children_into_status_swimlanes(self):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        prerequisite = Task.objects.create(title="Prerequisite", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
+        waiting = Task.objects.create(title="Waiting child", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
+        TaskLink.objects.create(source=prerequisite, target=waiting, link_type=LinkType.objects.get(is_dependency=True))
+        Task.objects.create(title="Planning child", request="r", parent=self.epic, stage=Task.Stage.ARCHITECT)
+        Task.objects.create(title="Testing child", request="r", parent=self.epic, stage=Task.Stage.TESTING)
+        Task.objects.create(title="Done child", request="r", parent=self.epic, stage=Task.Stage.FINISHED, status=Task.Status.DONE, finished=True)
+        AgentRun.objects.create(
+            task=prerequisite, stage=Task.Stage.DEVELOPER, task_version=prerequisite.version,
+            request_snapshot="r", plan_snapshot="", status=AgentRun.Status.WAITING_ANSWER,
+        )
+
+        response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+
+        lanes = {lane["key"]: [item["task"].title for item in lane["children"]] for lane in response.context["epic_swimlanes"]}
+        self.assertEqual(lanes, {
+            "waiting": ["Waiting child"], "planning": ["Planning child"], "development": ["Prerequisite"],
+            "testing": ["Testing child"], "done": ["Done child"],
+        })
+        self.assertContains(response, 'class="swimlane-card needs-attention running"')
+        self.assertContains(response, "Answer required")
+        self.assertTrue(response.context["should_poll"])
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_revise_plan_returns_epic_to_architect_and_pauses_children(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        open_child = Task.objects.create(title="Open", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
+        done_child = Task.objects.create(title="Done", request="r", parent=self.epic, status=Task.Status.DONE, finished=True)
+        detail = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(detail, "data-epic-revise-plan")
+        tokens = {"version": self.epic.version, "stage_version": self.epic.stage_version}
+
+        running = AgentRun.objects.create(
+            task=open_child, stage=Task.Stage.DEVELOPER, task_version=open_child.version,
+            request_snapshot="r", plan_snapshot="", status=AgentRun.Status.RUNNING,
+        )
+        response = self.client.post(reverse("revise_plan", args=[self.epic.pk]), tokens)
+        self.assertEqual(response.status_code, 409)
+        running.status = AgentRun.Status.COMPLETED
+        running.save()
+
+        response = self.client.post(reverse("revise_plan", args=[self.epic.pk]), {**tokens, "feedback": "Heartbeat is v3 now"})
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        open_child.refresh_from_db()
+        done_child.refresh_from_db()
+        self.assertEqual((self.epic.state, self.epic.stage), (Task.State.SCOPE_APPROVED, Task.Stage.ARCHITECT))
+        self.assertEqual(self.epic.plan, "Design")
+        self.assertIn("Epic plan changed", open_child.automatic_pause_reason)
+        self.assertEqual(done_child.automatic_pause_reason, "")
+        run = self.epic.runs.get()
+        self.assertEqual(run.stage, Task.Stage.ARCHITECT)
+        self.assertIn("Heartbeat is v3 now", run.context_snapshot)
+        self.assertEqual(self.client.post(reverse("revise_plan", args=[self.epic.pk]), tokens).status_code, 409)
 
     def test_descriptive_parent_links_are_rejected_but_dependencies_are_preserved(self):
         parent = Task.objects.create(title="Parent", request="Work")
@@ -505,6 +572,104 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
         self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
 
+    def test_testing_prompt_requires_all_reporting_in_gate_json(self):
+        from ..agent_prompts import build_initial_prompt
+
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic)
+        run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.TESTING, task_version=child.version,
+            request_snapshot="Change", plan_snapshot="Design",
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn("put all reporting only in the gate recommendation JSON", prompt)
+        self.assertIn("each check, its actual result and any failures in evidence", prompt)
+        self.assertIn("Markdown bullet lists", prompt)
+        self.assertIn("omit your own setup mistakes", prompt)
+        self.assertIn("caused by this task's changes or is pre-existing or unrelated", prompt)
+        self.assertIn("all unverified areas in untested", prompt)
+        self.assertIn("not a separate question or deferred-task turn", prompt)
+        example = prompt.split("\nFLAMETHROWER_GATE_RECOMMENDATION\n", 1)[1].split(
+            "\nEND_FLAMETHROWER_GATE_RECOMMENDATION\n", 1,
+        )[0]
+        self.assertEqual(set(json.loads(example)), {"result", "recommendation", "summary", "evidence", "untested", "reason"})
+        self.assertIn("closing END_FLAMETHROWER_GATE_RECOMMENDATION on its own line", prompt)
+
+    def test_review_summary_is_visual_escaped_and_survives_automatic_completion(self):
+        from ..agent_prompts import build_initial_prompt
+        from ..automation import continue_automatic_run
+
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn('"work_summary"', prompt)
+        self.assertIn("Do not treat abandoned tasks as completed", prompt)
+        self.assertIn("Put all review findings in the gate recommendation JSON", prompt)
+        self.assertIn("specific location when known", prompt)
+        example = prompt.split("\nFLAMETHROWER_GATE_RECOMMENDATION\n", 1)[1].split("\nEND_FLAMETHROWER_GATE_RECOMMENDATION", 1)[0]
+        self.assertIn("work_summary", json.loads(example))
+        recommendation = {
+            "result": "passed", "recommendation": "advance", "summary": "Reviewed",
+            "evidence": "Integration checked", "untested": "Browser", "reason": "Passed",
+            "work_summary": {
+                "overview": "People can see progress.",
+                "highlights": [{
+                    "title": "Progress view", "detail": "<script>unsafe</script>",
+                    "evidence": "Inspected task list", "how_to_see": "Open the index",
+                }],
+                "limitations": "Browser not checked",
+            },
+        }
+        RunEvent.objects.create(run=run, kind="message", content=(
+            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        ))
+        url = reverse("task_detail", args=[self.epic.pk])
+        page = self.client.get(url)
+        self.assertContains(page, "People can see progress.")
+        self.assertContains(page, "Progress view")
+        self.assertContains(page, "&lt;script&gt;unsafe&lt;/script&gt;")
+        self.assertNotContains(page, "<script>unsafe</script>")
+        self.assertContains(page, "Browser not checked")
+        self.assertContains(page, "Agent recommends advance")
+        continue_automatic_run(run.pk)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.FINISHED)
+        self.assertContains(self.client.get(url), "People can see progress.")
+        Task.objects.filter(pk=self.epic.pk).update(work_cycle=self.epic.work_cycle + 1)
+        self.assertNotContains(self.client.get(url), "People can see progress.")
+
+    def test_missing_or_malformed_review_summary_does_not_change_gate_recommendation(self):
+        from ..recommendations import final_agent_report
+
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.save()
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        gate = {
+            "result": "passed", "recommendation": "advance", "summary": "Reviewed",
+            "evidence": "Checked", "untested": "None", "reason": "Passed",
+        }
+        event = RunEvent.objects.create(run=run, kind="message", content=(
+            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        ))
+        url = reverse("task_detail", args=[self.epic.pk])
+        self.assertContains(self.client.get(url), "No valid visual summary was provided")
+        gate["work_summary"] = {"overview": "Incomplete", "highlights": [{"title": "Missing details"}], "limitations": "Unknown"}
+        event.content = "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        event.save(update_fields=["content"])
+        report = final_agent_report([event])
+        self.assertIsNone(report["work_summary"])
+        self.assertEqual(report["recommendation"]["recommendation"], "advance")
+        self.assertContains(self.client.get(url), "No valid visual summary was provided")
+
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_automatic_child_testing_pass_releases_next_child(self, wake):
         from ..automation import continue_automatic_run
@@ -608,7 +773,27 @@ class EpicWorkflowTests(TestCase):
             "version": self.epic.version, "stage_version": self.epic.stage_version,
             "result": "passed", "evidence": "Pass", "action": "advance",
         })
-        self.assertEqual(response.status_code, 409)
+        self.assertContains(response, "Amend or add child tasks before passing it.", status_code=409)
+
+    @patch("tasks.dependencies.wake_dependents")
+    @patch("tasks.automation.continue_automatic_task")
+    def test_human_can_pass_epic_after_unverified_agent_hold(self, continue_task, wake):
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review the gate recommendation and record a manual decision before continuing."
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, finished=True, stage=Task.Stage.FINISHED)
+        GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version, work_cycle=self.epic.work_cycle,
+            result=GateDecision.Result.UNVERIFIED, evidence="Broker untested", advanced=False, automatic=True,
+        )
+        response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "result": "passed", "evidence": "Verified against the live broker", "action": "advance",
+        })
+        self.assertRedirects(response, reverse("task_detail", args=[self.epic.pk]), fetch_redirect_response=False)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
 
     def test_edited_epic_waits_for_child_runs(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION

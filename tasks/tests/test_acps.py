@@ -12,12 +12,18 @@ from ..acp import AcpUnavailable, create_run, mark_endpoint_checked
 from ..agent_scheduler import claim_next_run
 from ..forms import AcpEndpointForm
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RepositorySettings, Task, WorkerPresence
+from .fake_worker import register_test_presence
 
 
 class AcpEndpointTests(TestCase):
     def setUp(self):
-        self.first = AcpEndpoint.objects.create(name="First", worker_id="test-64001", priority=1)
-        self.second = AcpEndpoint.objects.create(name="Second", worker_id="test-64002", priority=2)
+        self.first = AcpEndpoint.objects.create(name="First", worker_id="test-64001", priority=1, session_limit=1)
+        self.second = AcpEndpoint.objects.create(name="Second", worker_id="test-64002", priority=2, session_limit=1)
+        register_test_presence(self.first)
+        register_test_presence(self.second)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
 
     def test_acp_list_route_remains_available(self):
         response = self.client.get(reverse("acp_list"))
@@ -31,7 +37,7 @@ class AcpEndpointTests(TestCase):
 
         AcpEndpoint.objects.update(enabled=False)
         presence = WorkerPresence.objects.create(
-            worker_id="new-worker", instance_id=uuid.uuid4(), version=1, last_seen=timezone.now(),
+            worker_id="new-worker", instance_id=uuid.uuid4(), version=3, session_limit=5, last_seen=timezone.now(),
         )
         with self.assertRaises(AcpUnavailable):
             self.create_run_for_task(self.run_task())

@@ -37,8 +37,8 @@ EXPECTED_TOOLS = {
 }
 
 
-class McpConfigurationTests(SimpleTestCase):
-    def test_plain_text_configuration_uses_running_environment_and_project(self):
+class McpConfigurationTests(TestCase):
+    def test_plain_text_configuration_uses_running_environment_and_default_project(self):
         with tempfile.TemporaryDirectory() as temporary:
             scripts = Path(temporary)
             command = scripts / ("flamethrower-mcp.exe" if os.name == "nt" else "flamethrower-mcp")
@@ -49,11 +49,10 @@ class McpConfigurationTests(SimpleTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["Content-Type"], "text/plain; charset=utf-8")
             instructions, config = response.content.decode().split("\n\n", 1)
-            self.assertIn("~/.copilot/mcp-config.json", instructions)
-            self.assertIn("merging", instructions)
+            self.assertIn("uses its working directory as the project", instructions)
             self.assertEqual(json.loads(config), {
                 "mcpServers": {"flamethrower": {
-                    "type": "local", "command": str(command), "args": [str(project)],
+                    "type": "local", "command": str(command),
                 }},
             })
 
@@ -63,6 +62,11 @@ class McpConfigurationTests(SimpleTestCase):
                 response = self.client.get(reverse("agent_mcp_configuration"))
         self.assertEqual(response.status_code, 503)
         self.assertIn(b"MCP executable not found", response.content)
+
+    def test_agent_installation_page_links_mcp_configuration(self):
+        response = self.client.get(reverse("skill_index"))
+        self.assertContains(response, reverse("agent_mcp_configuration"))
+        self.assertContains(response, "These may be different directories")
 
 
 @override_settings(LOCAL_API_TOKEN=TOKEN)
@@ -497,12 +501,32 @@ class McpClientTests(TestCase):
             path = storage / "server.json"
             with self.assertRaisesMessage(RuntimeError, "missing"):
                 mcp_stdio.search_task("export")
+            with self.assertRaisesMessage(RuntimeError, str(Path(temporary))):
+                mcp_stdio.search_task("export")
             path.write_text(json.dumps({"application": "flamethrower", "pid": os.getpid(), "port": 1234}))
             with self.assertRaisesMessage(RuntimeError, "no API token"):
                 mcp_stdio.search_task("export")
             path.write_text(json.dumps({"application": "flamethrower", "pid": os.getpid(), "port": 1234, "token": TOKEN}))
             with patch("flamethrower.mcp_stdio.psutil.pid_exists", return_value=False):
                 with self.assertRaisesMessage(RuntimeError, "stale"):
+                    mcp_stdio.search_task("export")
+
+    def test_worker_connection_file_replaces_project_runtime_record(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(mcp_stdio, "project_path", Path(temporary)):
+            connection_file = Path(temporary) / "gateway.json"
+            connection_file.write_text(json.dumps({
+                "application": "flamethrower", "pid": os.getpid(), "port": 4321, "token": TOKEN,
+            }))
+            connection = Mock()
+            connection.getresponse.return_value.status = 200
+            connection.getresponse.return_value.read.return_value = b'{"pid": 1, "proof": "wrong"}'
+            with patch.dict(os.environ, {"FLAMETHROWER_API_CONNECTION": str(connection_file)}), \
+                    patch("flamethrower.mcp_stdio.http.client.HTTPConnection", return_value=connection) as http:
+                with self.assertRaisesMessage(RuntimeError, "not the expected Flamethrower instance"):
+                    mcp_stdio.search_task("export")
+            http.assert_called_once_with("127.0.0.1", 4321, timeout=10)
+            with patch.dict(os.environ, {"FLAMETHROWER_API_CONNECTION": "gateway.json"}):
+                with self.assertRaisesMessage(RuntimeError, "absolute path"):
                     mcp_stdio.search_task("export")
 
     def test_unrelated_server_receives_no_task_data_or_token(self):
@@ -554,11 +578,17 @@ from flamethrower.launcher import main
 main()
 """
         with tempfile.TemporaryDirectory() as temporary:
-            project = Path(temporary)
+            project = (Path(temporary) / "flamethrower project").resolve()
+            workspace = (Path(temporary) / "agent workspace").resolve()
+            project.mkdir()
+            workspace.mkdir()
             path = project / ".flamethrower" / "server.json"
+            environment = os.environ.copy()
+            environment.pop("FLAMETHROWER_API_CONNECTION", None)
+            environment.pop("FLAMETHROWER_RABBITMQ_URL", None)
             process = subprocess.Popen(
                 [sys.executable, "-c", setup, "--no-browser", str(project)],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment,
             )
             try:
                 deadline = time.monotonic() + 30
@@ -578,7 +608,7 @@ main()
                     self.fail("Launcher did not start.")
 
                 from flamethrower.skill_installer import install
-                skills = install(project)
+                skills = install(workspace)
                 script = skills / "flamethrower-api" / "scripts" / "flamethrower_api.py"
                 direct = subprocess.run(
                     [sys.executable, str(script), "--project", str(project), "POST", "/api/tasks/"],
@@ -586,17 +616,33 @@ main()
                     text=True, capture_output=True, timeout=20,
                 )
                 self.assertEqual(direct.returncode, 0, direct.stderr)
-                self.assertEqual(json.loads(direct.stdout)["title"], "Skill task")
+                skill_task = json.loads(direct.stdout)
+                self.assertEqual(skill_task["title"], "Skill task")
+                with urllib.request.urlopen(f"http://127.0.0.1:{record['port']}/agent/mcp", timeout=5) as response:
+                    configuration = json.loads(response.read().decode().split("\n\n", 1)[1])["mcpServers"]["flamethrower"]
+                self.assertNotIn("args", configuration)
 
                 async def exercise():
+                    default_params = StdioServerParameters(
+                        command=configuration["command"], args=[], cwd=project,
+                    )
+                    async with stdio_client(default_params) as (read, write):
+                        async with ClientSession(read, write) as session:
+                            await session.initialize()
+                            result = await session.call_tool("get_task", {"task_id": skill_task["id"]})
+                            self.assertFalse(result.isError)
+                            self.assertEqual(json.loads(result.content[0].text)["title"], "Skill task")
                     params = StdioServerParameters(
-                        command=sys.executable, args=["-m", "flamethrower.mcp_stdio", str(project)],
+                        command=configuration["command"], args=[str(project)], cwd=workspace,
                     )
                     async with stdio_client(params) as (read, write):
                         async with ClientSession(read, write) as session:
                             await session.initialize()
                             tools = await session.list_tools()
                             self.assertEqual({tool.name for tool in tools.tools}, EXPECTED_TOOLS)
+                            result = await session.call_tool("get_task", {"task_id": skill_task["id"]})
+                            self.assertFalse(result.isError)
+                            self.assertEqual(json.loads(result.content[0].text)["title"], "Skill task")
                             first = await session.call_tool("create_deferred_task", {"title": "Export follow-up", "request": "Implement CSV export later."})
                             self.assertFalse(first.isError)
                             created = json.loads(first.content[0].text)

@@ -11,6 +11,14 @@ from ..models import AgentQuestion, AgentRun, PermissionRequest, Task
 from ..search import search_tasks
 
 
+def child_runs_prefetch():
+    """Prefetch a child's runs with the pending prompts that child_attention inspects."""
+    return Prefetch("runs", queryset=AgentRun.objects.only("id", "task_id", "status", "cancel_requested").prefetch_related(
+        Prefetch("permissions", queryset=PermissionRequest.objects.filter(resolved=False).only("id", "run_id"), to_attr="pending_permissions"),
+        Prefetch("questions", queryset=AgentQuestion.objects.filter(outcome=AgentQuestion.Outcome.PENDING).only("id", "run_id"), to_attr="pending_questions"),
+    ))
+
+
 def child_attention(child):
     runs = list(child.runs.all())
     run = next(iter(runs), None)
@@ -44,12 +52,8 @@ def task_list(request, *, quick_form=None, status=200):
         child_abandoned=Count("children", filter=Q(children__status=Task.Status.ABANDONED)),
     )
     items = []
-    child_runs = AgentRun.objects.only("id", "task_id", "status", "cancel_requested").prefetch_related(
-        Prefetch("permissions", queryset=PermissionRequest.objects.filter(resolved=False).only("id", "run_id"), to_attr="pending_permissions"),
-        Prefetch("questions", queryset=AgentQuestion.objects.filter(outcome=AgentQuestion.Outcome.PENDING).only("id", "run_id"), to_attr="pending_questions"),
-    )
     children = Task.objects.only("id", "parent_id", "status", "automatic_pause_reason").order_by("pk").prefetch_related(
-        Prefetch("runs", queryset=child_runs),
+        child_runs_prefetch(),
     )
     for task in tasks.select_related("work_type").order_by("priority", "pk").prefetch_related(
         "runs", "gate_decisions", Prefetch("children", queryset=children),

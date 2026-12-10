@@ -70,7 +70,7 @@
         {% if task.plan %}{% include "tasks/detail/approval_context/plan.html" %}{% endif %}
 
         <div class="actions">
-            {% if not busy and not acp_issue %}
+            {% if not acp_issue %}
                 <form method="post" action="{% url 'refine_plan' task.id %}">{% csrf_token %}{{ stage_form }}
                     <button type="submit" class="secondary">Generate plan with Copilot</button>
                 </form>

@@ -9,7 +9,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
-from ..acp import AcpUnavailable, create_project_run
+from ..acp import AcpUnavailable, create_project_run, pending_capacity
 from ..agent_scheduler import wake_scheduler
 from ..models import AcpEndpoint, AgentLinkProposal, AgentRun, LinkType, RunEvent, Task, TaskLink
 from ..recommendations import final_agent_report, project_answer
@@ -65,11 +65,14 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
                 prefix = "\n".join(lines[:lines.index("FLAMETHROWER_PROJECT_ANSWER")]).strip()
                 if prefix:
                     answer = f"{prefix}\n\n{answer}"
+    pending_reason, pending_holders = pending_capacity(run) if run.status == AgentRun.Status.PENDING else ("", [])
     return render(request, "tasks/project_run_detail.html", {
         "run": run, "current_run": run,
         "usage": usage, "usage_cost": format_cost_amount(usage.cost_amount) if usage else None,
         "events": format_activity(events),
         "answer": answer,
+        "pending_acp_reason": pending_reason,
+        "pending_acp_holders": pending_holders,
         "investigation": getattr(run, "architect_investigation", None),
         "proposals": run.link_proposals.select_related("source", "target", "link_type"),
         "should_poll": run.status in AgentRun.ACTIVE,

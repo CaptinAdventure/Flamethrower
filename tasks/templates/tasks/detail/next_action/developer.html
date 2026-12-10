@@ -21,7 +21,7 @@
     {% if not developer_ready %}
         {% if workflow_action == "run" %}
             {% include "tasks/detail/actions/run.html" %}
-        {% elif not busy and not acp_issue %}
+        {% elif not acp_issue %}
             <a class="button secondary" href="?next_action=run#next-action">Run {{ task.get_stage_display }} with Copilot</a>
         {% else %}<p>{{ acp_issue }}</p>{% endif %}
     {% endif %}

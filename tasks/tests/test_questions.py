@@ -16,7 +16,7 @@ from ..deferred import complete_run, parse_deferred_tasks
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
 from ..questions import QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
-from .fake_worker import open_test_worker
+from .fake_worker import open_test_worker, register_test_presence
 
 
 class MarkerParsingTests(SimpleTestCase):
@@ -49,6 +49,46 @@ class MarkerParsingTests(SimpleTestCase):
         event = lambda text: [SimpleNamespace(kind="message", content=text)]
         self.assertEqual(final_agent_report(event("Mention `FLAMETHROWER_GATE_RECOMMENDATION`.\n" + block))["recommendation"], gate)
         self.assertIsNone(final_agent_report(event(block + "\n" + block))["recommendation"])
+
+    def test_gate_accepts_inline_or_missing_closing_marker_only_for_complete_reports(self):
+        gate = {
+            "result": "failed", "recommendation": "rework",
+            "summary": "The closing marker END_FLAMETHROWER_GATE_RECOMMENDATION is mentioned here.",
+            "evidence": "Two failures", "untested": "Browser", "reason": "Rework needed",
+        }
+        start, end = "FLAMETHROWER_GATE_RECOMMENDATION", "END_FLAMETHROWER_GATE_RECOMMENDATION"
+        body = json.dumps(gate)
+        event = lambda text: [SimpleNamespace(kind="message", content=text)]
+        for text in (
+            f"{start}{body}{end}",
+            f"Final report: {start} {body} {end}  ",
+            f"{start}\n{body} {end}",
+            f"{start}\n{body}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(final_agent_report(event(text))["recommendation"], gate)
+        for text in (
+            f"{start}{body[:-1]}",
+            f"{start}{body}{end} extra text",
+            f"{start}{body} extra text",
+            f"{start}{body}{end}\n{start}{body}{end}",
+            f"{start}{{invalid}}{end}",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(final_agent_report(event(text))["recommendation"])
+
+    def test_gate_narrative_is_separate_from_a_valid_recommendation(self):
+        gate = {
+            "result": "failed", "recommendation": "rework", "summary": "Hover broken",
+            "evidence": "Same colors", "untested": "Browser", "reason": "Fix contrast",
+        }
+        block = "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        event = lambda text: [SimpleNamespace(kind="message", content=text)]
+        report = final_agent_report(event("Finding: affected controls at app.css:267.\n" + block))
+        self.assertEqual(report["narrative"], "Finding: affected controls at app.css:267.")
+        self.assertEqual(report["recommendation"], gate)
+        self.assertEqual(final_agent_report(event(block))["narrative"], "")
+        self.assertEqual(final_agent_report(event("Finding\n" + block + "\nextra"))["narrative"], "")
 
     def test_thoughts_do_not_interrupt_or_supply_final_response_markers(self):
         event = lambda kind, content: SimpleNamespace(kind=kind, content=content)
@@ -201,6 +241,10 @@ class QuestionTests(TestCase):
 
     def test_pending_question_blocks_completion_and_reserves_endpoint(self):
         endpoint = AcpEndpoint.objects.create(name="Endpoint", worker_id="test-12345", session_limit=1)
+        register_test_presence(endpoint)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         self.run.acp_endpoint = endpoint
         self.run.save(update_fields=["acp_endpoint"])
         create_question(self.run.pk, "Question?", TEXT_SCHEMA, "turn")
@@ -336,6 +380,9 @@ class QuestionACPServer:
 
 class QuestionIntegrationTests(TransactionTestCase):
     def setUp(self):
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         patcher = patch("tasks.agent.open_worker", new=open_test_worker)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -374,6 +421,7 @@ class QuestionIntegrationTests(TransactionTestCase):
                         },
                     )
                 endpoint = AcpEndpoint.objects.create(name=mode, worker_id=f"test-{server.port}")
+                register_test_presence(endpoint)
                 task = Task.objects.create(
                     title=mode, request="r", plan="p", state="plan_approved", stage="developer",
                     acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=endpoint,

@@ -25,12 +25,23 @@ def _record(data, seen):
     from tasks.models import WorkerPresence
     close_old_connections()
     try:
-        if WorkerPresence.objects.filter(worker_id=data["worker_id"], last_seen__gt=seen).exists():
-            return
-        WorkerPresence.objects.update_or_create(
+        values = {
+            "instance_id": data["instance_id"],
+            "version": data["version"],
+            "last_seen": seen,
+            "session_limit": data["session_limit"],
+            "os": data["os"],
+            "hostname": data["hostname"],
+            "project_folder": data["project_folder"],
+        }
+        _, created = WorkerPresence.objects.get_or_create(
             worker_id=data["worker_id"],
-            defaults={"instance_id": data["instance_id"], "version": data["version"], "last_seen": seen},
+            defaults=values,
         )
+        if not created:
+            WorkerPresence.objects.filter(
+                worker_id=data["worker_id"], last_seen__lt=seen,
+            ).update(**values)
     finally:
         close_old_connections()
 

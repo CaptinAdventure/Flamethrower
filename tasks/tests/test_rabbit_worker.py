@@ -7,11 +7,18 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
 from flamethrower.rabbit_worker import (
     LocalApiGateway,
+    MAX_MESSAGE_SIZE,
+    Channel,
     ProtocolError,
+    RabbitWorker,
+    agent_command_arguments,
+    flamethrower_mcp_server,
     check_broker_metadata,
     claim_channel,
     rewrite_acp_frames,
@@ -40,6 +47,36 @@ class RabbitWorkerProtocolTests(TestCase):
             self.assertEqual(value["params"]["cwd"], str(project))
         self.assertEqual(values[3]["params"]["cwd"], "elsewhere")
         self.assertEqual(values[4]["params"], {"path": "elsewhere", "cwd": str(project)})
+
+    def test_session_requests_attach_flamethrower_mcp_server_for_the_worker_project(self):
+        project = Path("/work/project")
+        server = flamethrower_mcp_server(project, "/tmp/gateway.json")
+        other = {"name": "other", "command": "/bin/other", "args": [], "env": []}
+        frames = [
+            {"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": "x", "mcpServers": [
+                other, {"name": "flamethrower", "command": "/elsewhere", "args": ["/wrong"], "env": []},
+            ]}},
+            {"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": {"cwd": "x"}},
+            {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"prompt": []}},
+        ]
+        rewritten = rewrite_acp_frames(
+            b"".join(json.dumps(frame).encode("utf-8") + b"\n" for frame in frames), project, server,
+        )
+        values = [json.loads(frame) for frame in rewritten.splitlines()]
+        self.assertEqual(values[0]["params"]["mcpServers"], [other, server])
+        self.assertEqual(values[1]["params"]["mcpServers"], [server])
+        self.assertNotIn("mcpServers", values[2]["params"])
+        self.assertEqual(server["args"], ["-m", "flamethrower.mcp_stdio", str(project)])
+        self.assertIn({"name": "FLAMETHROWER_API_CONNECTION", "value": "/tmp/gateway.json"}, server["env"])
+
+    def test_copilot_launch_overrides_global_flamethrower_mcp_config(self):
+        server = flamethrower_mcp_server(Path("/work/project"), "/tmp/gateway.json")
+        self.assertEqual(agent_command_arguments("/usr/bin/gemini", ["--acp"], server), ["--acp"])
+        arguments = agent_command_arguments("/opt/homebrew/bin/copilot", ["--acp"], server)
+        self.assertEqual(arguments[:2], ["--acp", "--additional-mcp-config"])
+        config = json.loads(arguments[2])["mcpServers"]["flamethrower"]
+        self.assertEqual(config["args"], server["args"])
+        self.assertEqual(config["env"]["FLAMETHROWER_API_CONNECTION"], "/tmp/gateway.json")
 
     def test_open_requires_uuid_and_server_generated_host_queue(self):
         channel_id = str(uuid.uuid4())
@@ -113,6 +150,23 @@ class RabbitWorkerExpirationTests(TestCase):
 
 
 class RabbitWorkerGatewayTests(IsolatedAsyncioTestCase):
+    async def test_failed_process_termination_retains_capacity(self):
+        with TemporaryDirectory() as directory:
+            worker = RabbitWorker("worker", directory, ["agent"], session_limit=1)
+            path = Path(directory) / "connection.json"
+            path.write_text("{}")
+            channel_id = str(uuid.uuid4())
+            process = SimpleNamespace(returncode=None)
+            gateway = SimpleNamespace(close=AsyncMock())
+            worker.channels[channel_id] = Channel(
+                channel_id, "amq.gen-reply", None, process, gateway, str(path),
+            )
+            with patch("flamethrower.rabbit_worker.stop_process", new=AsyncMock(side_effect=TimeoutError)):
+                with self.assertRaises(TimeoutError):
+                    await worker._close(channel_id, notify=True)
+            self.assertIn(channel_id, worker.channels)
+            self.assertFalse(path.exists())
+
     async def test_api_gateway_rejects_missing_bearer_token(self):
         class Writer:
             def __init__(self):
@@ -137,4 +191,17 @@ class RabbitWorkerGatewayTests(IsolatedAsyncioTestCase):
         gateway = LocalApiGateway(None, str(uuid.uuid4()), Path.cwd())
         await gateway._handle_connection(reader, writer)
         self.assertTrue(writer.output.startswith(b"HTTP/1.1 401 Unauthorized\r\n"))
+
+    async def test_api_gateway_rejects_oversized_body_and_closes(self):
+        writer = SimpleNamespace(output=bytearray(), closed=False)
+        writer.write = writer.output.extend
+        writer.drain = AsyncMock()
+        writer.close = lambda: setattr(writer, "closed", True)
+        writer.wait_closed = AsyncMock()
+        reader = asyncio.StreamReader()
+        reader.feed_data(f"POST /api/tasks/ HTTP/1.1\r\nContent-Length: {MAX_MESSAGE_SIZE + 1}\r\n\r\n".encode())
+        gateway = LocalApiGateway(None, str(uuid.uuid4()), Path.cwd())
+        await gateway._handle_connection(reader, writer)
+        self.assertTrue(writer.output.startswith(b"HTTP/1.1 413 Payload Too Large\r\n"))
+        self.assertTrue(writer.closed)
 

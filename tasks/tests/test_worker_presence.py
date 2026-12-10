@@ -9,8 +9,9 @@ import threading
 import time
 import uuid
 import urllib.request
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from datetime import timedelta
+from io import StringIO
 from unittest import IsolatedAsyncioTestCase, TestCase as UnitTestCase, skipUnless
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,23 +19,88 @@ from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from flamethrower.presence_protocol import MAX_BODY, TIMEOUT, decode_heartbeat, publish_heartbeats
+from flamethrower.presence_protocol import (
+    MAX_BODY, MAX_HOSTNAME_BYTES, MAX_OS_BYTES, MAX_PROJECT_FOLDER_BYTES, TIMEOUT,
+    decode_heartbeat, encode_heartbeat, publish_heartbeats,
+)
 from flamethrower.rabbit_presence import _consume, _listen, _record, _healthy, discovery_available, start_presence_listener
 from flamethrower.rabbit_worker import run_worker
 from tasks.models import AcpEndpoint, AgentRun, WorkerPresence
 
 
 class PresenceProtocolTests(UnitTestCase):
-    def test_strict_schema(self):
-        valid = {"worker_id": "worker-1", "instance_id": str(uuid.uuid4()), "version": 1}
-        self.assertEqual(decode_heartbeat(json.dumps(valid).encode()), valid)
+    def test_v3_round_trip_requires_all_fields(self):
+        instance = str(uuid.uuid4())
+        metadata = {"os": "Linux", "hostname": "worker-host", "project_folder": "/workspace"}
+        data = decode_heartbeat(encode_heartbeat("worker", instance, metadata, session_limit=5))
+        self.assertEqual(data, {
+            "worker_id": "worker", "instance_id": instance, "version": 3, **metadata, "session_limit": 5,
+        })
+        self.assertEqual(set(data), {
+            "worker_id", "instance_id", "version", "os", "hostname", "project_folder", "session_limit",
+        })
+        for invalid in (0, -1, True, 2147483648):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                encode_heartbeat("worker", instance, metadata, session_limit=invalid)
+
+    def test_v3_field_and_body_boundaries_include_multibyte_values(self):
+        valid = {
+            "worker_id": "worker-1",
+            "instance_id": str(uuid.uuid4()),
+            "version": 3,
+            "os": "é" * (MAX_OS_BYTES // 2),
+            "hostname": "é" * (MAX_HOSTNAME_BYTES // 2),
+            "project_folder": "/" + "p" * (MAX_PROJECT_FOLDER_BYTES - 1),
+            "session_limit": 5,
+        }
+        body = json.dumps(valid, separators=(",", ":")).encode()
+        self.assertEqual(decode_heartbeat(body), valid)
+
+        boundary_body = body + b" " * (MAX_BODY - len(body))
+        self.assertEqual(decode_heartbeat(boundary_body), valid)
+        with self.assertRaises(ValueError):
+            decode_heartbeat(boundary_body + b" ")
+
+        for field, value in (
+            ("os", "é" * (MAX_OS_BYTES // 2 + 1)),
+            ("hostname", "é" * (MAX_HOSTNAME_BYTES // 2 + 1)),
+            ("project_folder", "/" + "p" * MAX_PROJECT_FOLDER_BYTES),
+        ):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                decode_heartbeat(json.dumps({**valid, field: value}).encode())
+
+    def test_rejects_legacy_incomplete_malformed_duplicate_and_mistyped_messages(self):
+        valid = {
+            "worker_id": "worker-1",
+            "instance_id": str(uuid.uuid4()),
+            "version": 3,
+            "os": "Linux",
+            "hostname": "host",
+            "project_folder": "/workspace",
+            "session_limit": 5,
+        }
+        v1 = {key: valid[key] for key in ("worker_id", "instance_id", "version")}
+        v1["version"] = 1
+        v2 = {key: valid[key] for key in ("worker_id", "instance_id", "version", "os", "hostname", "project_folder")}
+        v2["version"] = 2
+        metadata_free = {key: valid[key] for key in ("worker_id", "instance_id", "version", "session_limit")}
         invalid = [
-            b"x" * (MAX_BODY + 1), b"{", b'{"version":1,"version":1}',
+            json.dumps(v1).encode(), json.dumps(v2).encode(), json.dumps(metadata_free).encode(),
+            json.dumps({key: value for key, value in valid.items() if key != "os"}).encode(),
+            json.dumps({**valid, "unexpected": "field"}).encode(),
+            b"x" * (MAX_BODY + 1), b"{", b"\xff",
+            json.dumps(valid, separators=(",", ":")).replace(
+                '"hostname":"host"', '"hostname":"host","hostname":"other"',
+            ).encode(),
             json.dumps({**valid, "worker_id": "../bad"}).encode(),
             json.dumps({**valid, "worker_id": "x" * 65}).encode(),
             json.dumps({**valid, "version": True}).encode(),
+            json.dumps({**valid, "version": 4}).encode(),
             json.dumps({**valid, "instance_id": "invalid"}).encode(),
-            json.dumps({**valid, "hostname": "private"}).encode(),
+            json.dumps({**valid, "session_limit": True}).encode(),
+            json.dumps({**valid, "os": ""}).encode(),
+            json.dumps({**valid, "hostname": None}).encode(),
+            json.dumps({**valid, "project_folder": "\ud800"}).encode(),
         ]
         for body in invalid:
             with self.subTest(body=body), self.assertRaises(ValueError):
@@ -43,21 +109,47 @@ class PresenceProtocolTests(UnitTestCase):
 
 class HeartbeatTests(IsolatedAsyncioTestCase):
     async def test_publishes_immediately_and_refreshes(self):
+        from aio_pika import DeliveryMode
+
         exchange = AsyncMock()
         instance = str(uuid.uuid4())
+        metadata = {"os": "Linux", "hostname": "worker-host", "project_folder": "/workspace"}
         with patch("flamethrower.presence_protocol.asyncio.sleep", new=AsyncMock(side_effect=[None, asyncio.CancelledError])):
             with self.assertRaises(asyncio.CancelledError):
-                await publish_heartbeats(exchange, "worker-1", instance)
+                await publish_heartbeats(exchange, "worker-1", instance, metadata, session_limit=5)
         self.assertEqual(exchange.publish.await_count, 2)
         for call in exchange.publish.await_args_list:
             message = call.args[0]
             self.assertEqual(decode_heartbeat(message.body), {
-                "worker_id": "worker-1", "instance_id": instance, "version": 1,
+                "worker_id": "worker-1", "instance_id": instance, "version": 3,
+                **metadata, "session_limit": 5,
             })
+            self.assertEqual(message.content_type, "application/json")
+            self.assertEqual(message.delivery_mode, DeliveryMode.NOT_PERSISTENT)
+            self.assertIsNotNone(message.timestamp)
             self.assertEqual(message.expiration, timedelta(seconds=TIMEOUT))
+            self.assertEqual(call.kwargs, {
+                "routing_key": "worker.heartbeat", "mandatory": False, "timeout": 10,
+            })
+
+    async def test_invalid_metadata_fails_without_publishing(self):
+        exchange = AsyncMock()
+        with self.assertRaises(ValueError):
+            await publish_heartbeats(
+                exchange, "worker-1", str(uuid.uuid4()),
+                {"os": "", "hostname": "host", "project_folder": "/workspace"}, session_limit=5,
+            )
+        exchange.publish.assert_not_awaited()
 
     async def test_consumer_rejects_expired_malformed_and_future_messages(self):
-        body = json.dumps({"worker_id": "worker", "instance_id": str(uuid.uuid4()), "version": 1}).encode()
+        body = encode_heartbeat(
+            "worker", str(uuid.uuid4()),
+            {"os": "Linux", "hostname": "host", "project_folder": "/workspace"},
+            session_limit=5,
+        )
+        legacy_body = json.dumps({
+            "worker_id": "legacy", "instance_id": str(uuid.uuid4()), "version": 1,
+        }).encode()
         now = timezone.now()
         class Message:
             def __init__(self, value, timestamp):
@@ -87,6 +179,7 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
                     for message in (
                         Message(body, now - timedelta(seconds=21)),
                         Message(body, now + timedelta(seconds=6)),
+                        Message(legacy_body, now),
                         Message(b"bad", now),
                         Message(body, now),
                     ):
@@ -122,13 +215,49 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
         connection.close = AsyncMock()
         connection.closed.return_value = asyncio.get_running_loop().create_future()
         with tempfile.TemporaryDirectory() as directory:
-            with patch.dict(os.environ, {"FLAMETHROWER_RABBITMQ_URL": "amqp://test"}):
-                with patch("aio_pika.connect", new=AsyncMock(return_value=connection)):
-                    with self.assertRaisesRegex(RuntimeError, "publish failed"):
-                        await run_worker("worker-1", directory, ["agent"])
+            project = os.path.join(directory, "child")
+            os.mkdir(project)
+            output = StringIO()
+            with redirect_stderr(output):
+                with patch.dict(os.environ, {"FLAMETHROWER_RABBITMQ_URL": "amqp://test"}):
+                    with patch("flamethrower.rabbit_worker.platform.system", return_value="Linux"):
+                        with patch("flamethrower.rabbit_worker.socket.gethostname", return_value="worker-host"):
+                            with patch("aio_pika.connect", new=AsyncMock(return_value=connection)):
+                                with self.assertRaisesRegex(RuntimeError, "publish failed"):
+                                    await run_worker("worker-1", os.path.join(project, "..", "child"), ["agent"])
+            self.assertNotIn(os.path.realpath(project), output.getvalue())
         message = exchange.publish.await_args.args[0]
-        self.assertEqual(decode_heartbeat(message.body)["worker_id"], "worker-1")
+        decoded = decode_heartbeat(message.body)
+        self.assertEqual(decoded["worker_id"], "worker-1")
+        self.assertEqual(decoded["version"], 3)
+        self.assertEqual(decoded["session_limit"], 5)
+        self.assertEqual(decoded["os"], "Linux")
+        self.assertEqual(decoded["hostname"], "worker-host")
+        self.assertEqual(decoded["project_folder"], os.path.realpath(project))
         connection.close.assert_awaited_once()
+
+    async def test_worker_metadata_failures_abort_before_broker_connection(self):
+        failures = (
+            (OSError("private-hostname"), True),
+            ({"os": "", "hostname": "secret-host", "project_folder": "/secret/path"}, False),
+        )
+        for result, raises in failures:
+            with self.subTest(raises=raises), tempfile.TemporaryDirectory() as directory:
+                connect = AsyncMock()
+                with patch.dict(os.environ, {"FLAMETHROWER_RABBITMQ_URL": "amqp://test"}):
+                    with patch(
+                        "flamethrower.rabbit_worker.collect_presence_metadata",
+                        side_effect=result if raises else None,
+                        **({} if raises else {"return_value": result}),
+                    ):
+                        with patch("aio_pika.connect", new=connect):
+                            with self.assertLogs("flamethrower.rabbit_worker", level="ERROR") as captured:
+                                with self.assertRaisesRegex(ValueError, "startup aborted"):
+                                    await run_worker("worker-1", directory, ["agent"])
+                self.assertIn("metadata validation failed", captured.output[0])
+                self.assertNotIn("secret", captured.output[0])
+                self.assertNotIn("private-hostname", captured.output[0])
+                connect.assert_not_awaited()
 
     async def test_listener_failure_clears_health(self):
         stop = threading.Event()
@@ -143,16 +272,91 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
 
 
 class PresenceStorageTests(TransactionTestCase):
-    def test_instance_refresh_and_old_message_does_not_overwrite(self):
+    def test_persists_latest_v3_record_and_rejects_ties_and_older_reports(self):
         now = timezone.now()
-        first = {"worker_id": "worker", "instance_id": str(uuid.uuid4()), "version": 1}
-        second = {**first, "instance_id": str(uuid.uuid4())}
+        first = {
+            "worker_id": "worker",
+            "instance_id": str(uuid.uuid4()),
+            "version": 3,
+            "session_limit": 4,
+            "os": "Linux",
+            "hostname": "first-host",
+            "project_folder": "/first/project",
+        }
+        second = {
+            **first,
+            "instance_id": str(uuid.uuid4()),
+            "session_limit": 7,
+            "os": "macOS",
+            "hostname": "second-host",
+            "project_folder": "/second/project",
+        }
         _record(first, now)
-        _record(second, now + timedelta(seconds=5))
+        accepted_at = now + timedelta(seconds=5)
+        _record(second, accepted_at)
+        _record(first, accepted_at)
         _record(first, now)
         row = WorkerPresence.objects.get(worker_id="worker")
         self.assertEqual(str(row.instance_id), second["instance_id"])
-        self.assertEqual(row.last_seen, now + timedelta(seconds=5))
+        self.assertEqual(row.version, second["version"])
+        self.assertEqual(row.session_limit, second["session_limit"])
+        self.assertEqual(row.os, second["os"])
+        self.assertEqual(row.hostname, second["hostname"])
+        self.assertEqual(row.project_folder, second["project_folder"])
+        self.assertEqual(row.last_seen, accepted_at)
+
+    def test_concurrent_reports_keep_metadata_from_newest_timestamp(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        now = timezone.now()
+        baseline = {
+            "worker_id": "worker",
+            "instance_id": str(uuid.uuid4()),
+            "version": 3,
+            "session_limit": 4,
+            "os": "Linux",
+            "hostname": "baseline-host",
+            "project_folder": "/baseline/project",
+        }
+        earlier = {
+            **baseline,
+            "instance_id": str(uuid.uuid4()),
+            "hostname": "earlier-host",
+        }
+        latest = {
+            **baseline,
+            "instance_id": str(uuid.uuid4()),
+            "hostname": "latest-host",
+        }
+        _record(baseline, now)
+        barrier = threading.Barrier(2)
+
+        def record(data, timestamp):
+            barrier.wait(timeout=5)
+            _record(data, timestamp)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            earlier_report = executor.submit(record, earlier, now + timedelta(seconds=1))
+            latest_report = executor.submit(record, latest, now + timedelta(seconds=2))
+            earlier_report.result(timeout=10)
+            latest_report.result(timeout=10)
+
+        row = WorkerPresence.objects.get(worker_id="worker")
+        self.assertEqual(str(row.instance_id), latest["instance_id"])
+        self.assertEqual(row.hostname, latest["hostname"])
+        self.assertEqual(row.last_seen, now + timedelta(seconds=2))
+
+    def test_existing_rows_can_retain_null_metadata(self):
+        row = WorkerPresence.objects.create(
+            worker_id="pre-metadata",
+            instance_id=uuid.uuid4(),
+            version=3,
+            session_limit=5,
+            last_seen=timezone.now(),
+        )
+        self.assertIsNone(row.os)
+        self.assertIsNone(row.hostname)
+        self.assertIsNone(row.project_folder)
 
 
 class PresencePageTests(TestCase):
@@ -166,12 +370,54 @@ class PresencePageTests(TestCase):
             worker_id="unknown", instance_id=uuid.uuid4(), version=1, last_seen=self.now,
         )
 
+    def test_worker_metadata_is_last_reported_in_both_lists_even_when_stale_or_unavailable(self):
+        self.known_presence.os = "<b>Linux</b>"
+        self.known_presence.hostname = "known&host"
+        self.known_presence.project_folder = "/known/<script>path</script>"
+        self.known_presence.last_seen = self.now - timedelta(seconds=21)
+        self.known_presence.save()
+        self.unknown.os = "<i>macOS</i>"
+        self.unknown.hostname = "unknown&host"
+        self.unknown.project_folder = "/unknown/<script>path</script>"
+        self.unknown.last_seen = self.now - timedelta(seconds=21)
+        self.unknown.save()
+
+        with patch("flamethrower.rabbit_presence.discovery_available", return_value=True):
+            response = self.client.get(reverse("acp_list"))
+        self.assertEqual(response.context["rows"][0]["presence_status"], "Stale / offline")
+        self.assertEqual(response.context["unknown_workers"][0]["status"], "Stale / offline")
+        for value in (
+            "&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;",
+            "&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;",
+        ):
+            self.assertContains(response, value)
+        self.assertNotContains(response, "<script>path</script>")
+        self.assertContains(response, "Last-reported OS")
+        self.assertContains(response, "Last-reported hostname")
+        self.assertContains(response, "Last-reported project folder")
+
+        with patch("flamethrower.rabbit_presence.discovery_available", return_value=False):
+            unavailable_response = self.client.get(reverse("acp_list"))
+        self.assertEqual(unavailable_response.context["rows"][0]["presence_status"], "Discovery unavailable")
+        self.assertEqual(unavailable_response.context["unknown_workers"][0]["status"], "Discovery unavailable")
+        for value in (
+            "&lt;b&gt;Linux&lt;/b&gt;", "known&amp;host", "/known/&lt;script&gt;path&lt;/script&gt;",
+            "&lt;i&gt;macOS&lt;/i&gt;", "unknown&amp;host", "/unknown/&lt;script&gt;path&lt;/script&gt;",
+        ):
+            self.assertContains(unavailable_response, value)
+
+    def test_null_worker_metadata_shows_explicit_placeholders_in_both_lists(self):
+        response = self.client.get(reverse("acp_list"))
+        self.assertEqual(response.content.decode().count('class="worker-metadata">Not reported</td>'), 6)
+
     @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
     def test_known_unknown_and_stale_status(self, _available):
         response = self.client.get(reverse("acp_list"))
         self.assertContains(response, "Connected")
         self.assertContains(response, "unknown")
         self.assertContains(response, "Pending")
+        self.assertContains(response, "Approve and enable")
+        self.assertContains(response, "Approval enables the worker to receive runs.")
         self.assertEqual(response.context["rows"][0]["presence_status"], "Connected")
         self.known_presence.last_seen = self.now - timedelta(seconds=21)
         self.known_presence.save()
@@ -220,8 +466,9 @@ class PresencePageTests(TestCase):
         self.assertContains(response, "Worker approved and enabled. It can now receive runs.")
         endpoint = AcpEndpoint.objects.get(worker_id="unknown")
         self.assertTrue(endpoint.enabled)
-        self.assertEqual(endpoint.session_limit, 1)
+        self.assertEqual(endpoint.session_limit, 5)
         self.assertEqual(self.client.post(url).status_code, 409)
+        self.assertEqual(AcpEndpoint.objects.filter(worker_id="unknown").count(), 1)
         self.assertEqual(self.client.get(reverse("acp_pending_status")).json(), {"pending": False})
         self.known.refresh_from_db()
         self.assertTrue(self.known.enabled)
@@ -352,6 +599,7 @@ class LivePresenceTests(TransactionTestCase):
                 self.assertContains(self.client.get(reverse("acp_list")), "Connected")
                 with self.assertRaises(AcpUnavailable):
                     create_project_run("Test")
+                self.assertFalse(AcpEndpoint.objects.filter(worker_id=worker_id).exists())
                 process.terminate()
                 process.wait(timeout=10)
                 process = None
@@ -359,25 +607,18 @@ class LivePresenceTests(TransactionTestCase):
                 self.assertContains(self.client.get(reverse("acp_list")), "Stale / offline")
                 self.assertEqual(self.client.post(reverse("acp_add_discovered", args=[row.pk])).status_code, 302)
                 endpoint = AcpEndpoint.objects.get(worker_id=worker_id)
-                self.assertFalse(endpoint.enabled)
-                with self.assertRaises(AcpUnavailable):
-                    create_project_run("Test", endpoint)
+                self.assertTrue(endpoint.enabled)
                 process = start_worker()
                 wait_for(lambda: WorkerPresence.objects.get(pk=row.pk).instance_id != original_instance)
-                self.assertEqual(self.client.post(reverse("acp_edit", args=[endpoint.pk]), {
-                    "name": endpoint.name, "worker_id": worker_id, "priority": 1,
-                    "session_limit": 1, "enabled": "on",
-                }).status_code, 302)
-                endpoint.refresh_from_db()
-                self.assertTrue(endpoint.enabled)
                 run = create_project_run("Test", endpoint)
-                self.assertEqual(claim_next_run().pk, run.pk)
+                claimed = claim_next_run()
+                self.assertEqual(claimed.pk, run.pk)
 
                 async def probe():
                     class Probe(AcpClient):
                         async def session_update(self, session_id, update, **kwargs):
                             return None
-                    reader, writer = await open_worker(worker_id)
+                    reader, writer = await open_worker(worker_id, instance_id=claimed.worker_instance_id)
                     client = connect_worker(Probe(), reader, writer)
                     try:
                         response = await asyncio.wait_for(client.initialize(protocol_version=1), 10)

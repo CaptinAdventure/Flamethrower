@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.utils.text import Truncator
 from django.views.decorators.http import require_http_methods, require_POST
 
+from ..breakdown import EPIC_CHILD_REVISION_PAUSE
 from ..forms import QuickTaskForm, StageForm, TaskForm, TaskMetadataForm
 from ..models import AgentRun, Task
 from ..title_generation import UnusableTitleError, generate_title
@@ -104,7 +105,7 @@ def persist_task_content(
     )
     if changed and original.kind == Task.Kind.EPIC and original.children.exists():
         original.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).update(
-            automatic_pause_reason="Epic plan changed. Review and reconcile this task after reapproval.",
+            automatic_pause_reason=EPIC_CHILD_REVISION_PAUSE,
         )
     return bool(changed)
 
@@ -182,7 +183,7 @@ def set_task_metadata(request, task_id):
         version_form = StageForm(request.POST)
         if not version_form.is_valid():
             return action_error(request, "Invalid task details request. Reload and try again.", 400)
-        if task.version != version_form.cleaned_data["version"] or task.stage_version != version_form.cleaned_data["stage_version"]:
+        if task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"]):
             return action_error(request, "The task changed. Reload before changing its details.", 409)
         if not form.is_valid():
             return render_task_edit(
@@ -243,7 +244,7 @@ def task_edit(request, task_id):
         # ModelForm validation mutates its instance; fetch the persisted values separately.
         original = get_object_or_404(Task, pk=task_id)
         values = form.cleaned_data
-        if original.version != version_form.cleaned_data["version"] or original.stage_version != version_form.cleaned_data["stage_version"]:
+        if original.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"]):
             form.add_error(None, "This task changed in another view. Reload before editing.")
             return render_task_edit(request, task, form, version_form, status=409)
         acp_selection = values["acp_selection"]
@@ -287,7 +288,7 @@ def update_task_title(request, task_id):
                 return JsonResponse({"error": "Reconcile the epic before editing a child task."}, status=409)
         if task.runs.filter(status__in=AgentRun.ACTIVE).exists():
             return JsonResponse({"error": "Cannot edit a task while its agent is running."}, status=409)
-        if task.version != version or task.stage_version != stage_version:
+        if task.is_stale(version, stage_version):
             return JsonResponse({"error": "This task changed in another view. Reload before editing."}, status=409)
 
         if title != task.title:
@@ -337,7 +338,7 @@ def update_task_request(request, task_id):
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if task.runs.filter(status__in=AgentRun.ACTIVE).exists():
             return JsonResponse({"error": "Cannot edit a task while its agent is running."}, status=409)
-        if task.version != version or task.stage_version != stage_version:
+        if task.is_stale(version, stage_version):
             return JsonResponse({"error": "This task changed in another view. Reload before editing."}, status=409)
         values = {"title": task.title, "request": request_form.cleaned_data["request"], "plan": task.plan}
         if not persist_task_content(task_id, task, values, version, stage_version):

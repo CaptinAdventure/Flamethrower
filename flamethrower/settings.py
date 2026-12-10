@@ -1,7 +1,11 @@
 import os
 import secrets
+import tempfile
 from pathlib import Path
 
+from .permission_judge import enabled as permission_judge_enabled
+
+PERMISSION_JUDGE_ENABLED = permission_judge_enabled()
 PROJECT_PATH = Path(os.environ.get("FLAMETHROWER_PROJECT", Path.cwd())).resolve()
 LOCAL_API_TOKEN = ""
 SECRET_KEY = os.environ.get("FLAMETHROWER_SECRET_KEY") or secrets.token_urlsafe(48)
@@ -47,6 +51,9 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": PROJECT_PATH / ".flamethrower" / "tasks.sqlite3",
+        # A file database, unlike shared-cache :memory:, waits on locks instead of failing when
+        # scheduler and agent threads write concurrently with the test thread.
+        "TEST": {"NAME": str(Path(tempfile.gettempdir()) / f"flamethrower-test-{os.getpid()}.sqlite3")},
     }
 }
 TIME_ZONE = "UTC"

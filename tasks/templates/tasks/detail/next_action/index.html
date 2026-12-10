@@ -1,14 +1,9 @@
 <div id="next-action"
          data-active="{% if should_poll %}true{% else %}false{% endif %}"
          aria-live="polite">
-    {% if blocking_run and blocking_run.task_id != task.id %}
-        {% include "tasks/detail/next_action/blocked.html" %}
+    {% if review_summary_run %}
+        {% include "tasks/detail/next_action/review_summary.html" %}
     {% endif %}
-
-    {% if not current_run_active %}
-        <!-- <p class="muted">No active agent run is recorded for this task.</p> -->
-    {% endif %}
-
     {% if current_run_active %}
         {% include "tasks/detail/next_action/run.html" %}
     {% elif current_run.status == "interrupted" %}
@@ -87,7 +82,7 @@
             {% endif %}
         </section>
     {% elif task.stage == "implementation" %}
-        <section class="card"><h2>Implementation</h2><p>Waiting for child tasks to finish or be abandoned.</p></section>
+        {% include "tasks/detail/next_action/implementation.html" %}
     {% elif task.stage == "developer" %}
         {% include "tasks/detail/next_action/developer.html" %}
     {% elif task.stage == "testing" or task.stage == "review" %}

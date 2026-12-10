@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase as UnitTestCase, skipUnless
@@ -16,14 +17,39 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase
 from django.urls import reverse
 
-from flamethrower.rabbit_transport import connect_worker, open_worker, worker_queue
+from flamethrower.api_routes import RESOURCES, operation_request
+from flamethrower.rabbit_transport import WorkerCapacityUnavailable, connect_worker, open_worker, worker_queue
 from flamethrower.rabbit_worker import RabbitWorker, run_worker
 from ..forms import AcpEndpointForm
-from ..models import AcpEndpoint, AgentRun, RepositorySettings, Task
-from ..rabbit_gateway import conversation_request
+from ..models import AcpEndpoint, AgentRun, LinkType, RepositorySettings, RunEvent, Task, TaskLink
+from ..rabbit_gateway import READ_OPERATIONS, conversation_request
 
 
 class WorkerOnlyMigrationTests(UnitTestCase):
+    def test_capacity_migration_preserves_existing_limits_and_defaults_new_endpoints_to_five(self):
+        alias = "capacity_migration"
+        with TemporaryDirectory() as directory:
+            connections.databases[alias] = {
+                **connection.settings_dict, "NAME": str(Path(directory) / "migration.sqlite3"),
+            }
+            database = connections[alias]
+            try:
+                before = [("tasks", "0021_worker_command_prefixes")]
+                executor = MigrationExecutor(database)
+                executor.migrate(before)
+                endpoints = executor.loader.project_state(before).apps.get_model("tasks", "AcpEndpoint").objects.using(alias)
+                old = endpoints.create(name="Existing", worker_id="existing", session_limit=1)
+                after = [("tasks", "0023_agentrun_dispatch_after_agentrun_worker_instance_id")]
+                executor = MigrationExecutor(database)
+                executor.migrate(after)
+                endpoints = executor.loader.project_state(after).apps.get_model("tasks", "AcpEndpoint").objects.using(alias)
+                self.assertEqual(endpoints.get(pk=old.pk).session_limit, 1)
+                self.assertEqual(endpoints.create(name="New", worker_id="new").session_limit, 5)
+            finally:
+                database.close()
+                del connections[alias]
+                del connections.databases[alias]
+
     def test_upgrade_retires_direct_endpoints_without_rewriting_run_history(self):
         alias = "worker_migration"
         with TemporaryDirectory() as directory:
@@ -89,7 +115,7 @@ class RabbitEndpointTests(TestCase):
         for changes, field in (
             ({"name": "Duplicate"}, "worker_id"),
             ({"worker_id": "bad/id"}, "worker_id"),
-            ({"worker_id": "other", "session_limit": 2}, "session_limit"),
+            ({"worker_id": "other", "session_limit": 0}, "session_limit"),
         ):
             with self.subTest(changes=changes):
                 invalid = AcpEndpointForm({**data, **changes})
@@ -200,6 +226,105 @@ class RabbitConversationTests(TestCase):
             "method": method, "endpoint": f"/api/tasks/{self.task.pk}/{suffix}", "payload": payload,
         })
 
+    def operation(self, name, **values):
+        method, endpoint, payload = operation_request(name, values)
+        return conversation_request(self.run.pk, {
+            "method": method, "endpoint": endpoint, "payload": payload,
+        })
+
+    def test_gateway_exposes_all_current_read_operations_explicitly(self):
+        self.assertEqual(READ_OPERATIONS, {methods["GET"] for _, _, methods in RESOURCES if "GET" in methods})
+
+    def test_search_and_read_another_tasks_unapproved_plan_and_proposal(self):
+        other = Task.objects.create(
+            title="Related export", request="Existing export request", plan="Unapproved draft plan",
+            stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED, status=Task.Status.READY,
+        )
+        architect = AgentRun.objects.create(
+            task=other, task_version=other.version, work_cycle=other.work_cycle,
+            stage=Task.Stage.ARCHITECT, status=AgentRun.Status.COMPLETED,
+            request_snapshot=other.request, plan_snapshot=other.plan,
+        )
+        RunEvent.objects.create(run=architect, kind="message", content=(
+            "FLAMETHROWER_ARCHITECT_PLAN\nProposed design\nEND_FLAMETHROWER_ARCHITECT_PLAN"
+        ))
+        status, found = self.operation("search_task", query="export", limit=1)
+        self.assertEqual(status, 200)
+        self.assertEqual(found["results"][0]["id"], other.pk)
+        status, detail = self.operation("get_task", task_id=other.pk)
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["architect_proposal"]["plan"], "Proposed design")
+        relation = LinkType.objects.create(name="Gateway relation", outward_description="relates to", inward_description="relates to")
+        TaskLink.objects.create(source=other, target=self.task, link_type=relation)
+        status, links = self.operation("list_links", task_id=other.pk)
+        self.assertEqual(status, 200)
+        self.assertEqual(links["results"][0]["target_id"], self.task.pk)
+        for field, text in (("plan", "Unapproved draft plan"), ("architect_proposal", "Proposed design")):
+            with self.subTest(field=field):
+                status, result = self.operation("get_task_text", task_id=other.pk, field=field, offset=3, limit=5)
+                self.assertEqual(status, 200)
+                self.assertEqual(result["content"], text[3:8])
+                self.assertTrue(result["has_more"])
+
+    def test_project_run_can_read_but_cannot_write_conversations(self):
+        self.run.task = None
+        self.run.stage = AgentRun.PROJECT
+        self.run.save(update_fields=["task", "stage"])
+        self.assertEqual(self.operation("get_task", task_id=self.task.pk)[0], 200)
+        self.assertEqual(self.call("POST", "participants/", {})[0], 403)
+
+    def test_gateway_validates_read_requests_and_denies_writes(self):
+        for endpoint in (
+            "/api/tasks/?limit=1&limit=2", "/api/tasks/?limit=abc",
+            f"/api/tasks/{self.task.pk}/?task_id=1", "/api/tasks/?" + "&".join(["a"] * 1001),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(conversation_request(self.run.pk, {
+                    "method": "GET", "endpoint": endpoint, "payload": None,
+                })[0], 400)
+        for endpoint in (
+            "http://example.test/api/tasks/", "//example.test/api/tasks/",
+            "/api/tasks/#fragment", "/api/health/", "/admin/", "/api/unknown/",
+        ):
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(conversation_request(self.run.pk, {
+                    "method": "GET", "endpoint": endpoint, "payload": None,
+                })[0], 403)
+        self.assertEqual(conversation_request(self.run.pk, {
+            "method": "GET", "endpoint": "/api/tasks/", "payload": {},
+        })[0], 400)
+        for method, endpoint in (
+            ("POST", "/api/tasks/"),
+            ("PATCH", f"/api/tasks/{self.task.pk}/"),
+            ("DELETE", f"/api/tasks/{self.task.pk}/links/1/"),
+            ("POST", f"/api/tasks/{self.task.pk}/links/"),
+        ):
+            with self.subTest(method=method, endpoint=endpoint):
+                self.assertEqual(conversation_request(self.run.pk, {
+                    "method": method, "endpoint": endpoint, "payload": {},
+                })[0], 403)
+
+    @patch("tasks.rabbit_gateway.MAX_API_RESPONSE_BYTES", 1)
+    def test_gateway_rejects_oversized_read_response_without_closing_session(self):
+        status, response = self.operation("list_tasks")
+        self.assertEqual(status, 413)
+        self.assertIn("smaller page", response["error"])
+        self.assertEqual(self.call("POST", "participants/", {})[0], 200)
+
+    def test_gateway_denies_reads_for_cancelled_inactive_or_stale_runs(self):
+        self.run.cancel_requested = True
+        self.run.save(update_fields=["cancel_requested"])
+        self.assertEqual(self.operation("list_tasks")[0], 403)
+        self.run.cancel_requested = False
+        self.run.status = AgentRun.Status.COMPLETED
+        self.run.save(update_fields=["cancel_requested", "status"])
+        self.assertEqual(self.operation("list_tasks")[0], 403)
+        self.run.status = AgentRun.Status.RUNNING
+        self.run.save(update_fields=["status"])
+        self.task.version += 1
+        self.task.save(update_fields=["version"])
+        self.assertEqual(self.operation("list_tasks")[0], 409)
+
     def test_worker_can_join_post_read_and_reply_on_its_task(self):
         status, first = self.call("POST", "participants/", {})
         self.assertEqual(status, 200)
@@ -238,6 +363,9 @@ FAKE_ACP = r"""
 import json, sys
 for line in sys.stdin:
     value = json.loads(line)
+    if value.get("method") == "permission-test":
+        print(json.dumps({"jsonrpc": "2.0", "id": value["id"], "method": "session/request_permission", "params": value["params"]}), flush=True)
+        continue
     if value.get("method") == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}
     elif value.get("method") == "session/new":
@@ -267,6 +395,7 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
             worker_queue(self.worker.worker_id), exclusive=True, auto_delete=True,
         )
         self.worker.exchange = self.channel.default_exchange
+        self.worker.broker_channel = self.channel
 
         async def consume(message):
             async with message.process(requeue=False):
@@ -280,7 +409,7 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
         await self.connection.close()
 
     async def test_real_acp_session_uses_worker_checkout_and_closes_child(self):
-        reader, writer = await open_worker(self.worker.worker_id, task_id=5)
+        reader, writer = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5)
 
         class Probe(Client):
             async def session_update(self, session_id, update, **kwargs):
@@ -300,6 +429,146 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
         await asyncio.wait_for(child.wait(), 10)
         self.assertIsNotNone(child.returncode)
 
+    async def test_concurrent_sessions_have_isolated_queues_and_independent_close(self):
+        first_reader, first = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5)
+        second_reader, second = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=6)
+        try:
+            self.assertNotEqual(first.destination, second.destination)
+            self.assertNotEqual(first.queue.name, second.queue.name)
+            first.write(b'{"jsonrpc":"2.0","id":11,"method":"echo","params":{"tag":"first"}}\n')
+            second.write(b'{"jsonrpc":"2.0","id":22,"method":"echo","params":{"tag":"second"}}\n')
+            await asyncio.gather(first.drain(), second.drain())
+            first_value, second_value = await asyncio.gather(
+                asyncio.wait_for(first_reader.readline(), 10), asyncio.wait_for(second_reader.readline(), 10),
+            )
+            self.assertEqual(json.loads(first_value)["result"]["tag"], "first")
+            self.assertEqual(json.loads(second_value)["result"]["tag"], "second")
+            first.close()
+            await first.wait_closed()
+            self.assertNotIn(first.channel_id, self.worker.channels)
+            probe = await self.connection.channel()
+            with self.assertRaises(aio_pika.exceptions.ChannelNotFoundEntity):
+                await probe.declare_queue(first.destination, passive=True)
+            second.write(b'{"jsonrpc":"2.0","id":23,"method":"echo","params":{"tag":"still active"}}\n')
+            await second.drain()
+            self.assertEqual(json.loads(await asyncio.wait_for(second_reader.readline(), 10))["result"]["tag"], "still active")
+        finally:
+            first.close()
+            second.close()
+            await asyncio.gather(first.wait_closed(), second.wait_closed())
+
+    async def test_capacity_refusal_occurs_before_starting_another_process(self):
+        self.worker.session_limit = 1
+        _, first = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+        try:
+            with self.assertRaises(WorkerCapacityUnavailable):
+                await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+            self.assertEqual(len(self.worker.channels), 1)
+        finally:
+            first.close()
+            await first.wait_closed()
+
+    async def test_wrong_session_message_only_closes_its_own_queue(self):
+        first_reader, first = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+        second_reader, second = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+        try:
+            await first.channel.default_exchange.publish(
+                aio_pika.Message(
+                    body=json.dumps({"type": "ping", "channel_id": second.channel_id}).encode(),
+                    timestamp=datetime.now(timezone.utc), expiration=timedelta(seconds=30),
+                ),
+                routing_key=first.destination, mandatory=True,
+            )
+            with self.assertRaises(ConnectionError):
+                await asyncio.wait_for(first_reader.readline(), 10)
+            self.assertIn(second.channel_id, self.worker.channels)
+            second.write(b'{"jsonrpc":"2.0","id":9,"method":"echo","params":{"tag":"unaffected"}}\n')
+            await second.drain()
+            self.assertEqual(json.loads(await asyncio.wait_for(second_reader.readline(), 10))["result"]["tag"], "unaffected")
+        finally:
+            first.close()
+            second.close()
+            await asyncio.gather(first.wait_closed(), second.wait_closed())
+
+    async def test_open_rejects_an_outdated_worker_instance(self):
+        with self.assertRaisesRegex(ConnectionError, "Worker restarted"):
+            await open_worker(self.worker.worker_id, instance_id=str(uuid.uuid4()))
+        self.assertFalse(self.worker.channels)
+
+    async def test_blocked_session_input_does_not_block_another_session(self):
+        _, first = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+        second_reader, second = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id)
+        blocked = asyncio.Event()
+        release = asyncio.Event()
+        write_data = self.worker._write_data
+
+        async def hold_first(channel, value):
+            if channel.channel_id == first.channel_id:
+                blocked.set()
+                await release.wait()
+            await write_data(channel, value)
+
+        try:
+            with patch.object(self.worker, "_write_data", side_effect=hold_first):
+                first.write(b'{"jsonrpc":"2.0","id":1,"method":"echo"}\n')
+                await first.drain()
+                await asyncio.wait_for(blocked.wait(), 10)
+                second.write(b'{"jsonrpc":"2.0","id":2,"method":"echo","params":{"tag":"independent"}}\n')
+                await second.drain()
+                self.assertEqual(json.loads(await asyncio.wait_for(second_reader.readline(), 10))["result"]["tag"], "independent")
+                release.set()
+        finally:
+            release.set()
+            first.close()
+            second.close()
+            await asyncio.gather(first.wait_closed(), second.wait_closed())
+
+    async def test_concurrent_permission_and_conversation_traffic_stays_with_its_session(self):
+        requests = []
+
+        async def handler(message):
+            requests.append(message)
+            return 200, {"task": message["task_id"]}
+
+        first_reader, first = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5, api_handler=handler)
+        second_reader, second = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=6, api_handler=handler)
+
+        async def api_request(writer, task_id):
+            gateway = self.worker.channels[writer.channel_id].gateway
+            port = gateway.server.sockets[0].getsockname()[1]
+            reader, stream = await asyncio.open_connection("127.0.0.1", port)
+            stream.write(
+                f"GET /api/tasks/{task_id}/comments/ HTTP/1.1\r\n"
+                f"Authorization: Bearer {gateway.token}\r\n\r\n".encode()
+            )
+            await stream.drain()
+            response = await asyncio.wait_for(reader.read(), 10)
+            stream.close()
+            await stream.wait_closed()
+            return json.loads(response.split(b"\r\n\r\n", 1)[1])
+
+        try:
+            for writer, task_id in ((first, 5), (second, 6)):
+                writer.write((json.dumps({
+                    "jsonrpc": "2.0", "id": task_id, "method": "permission-test",
+                    "params": {"sessionId": f"session-{task_id}"},
+                }) + "\n").encode())
+            await asyncio.gather(first.drain(), second.drain())
+            permission_a, permission_b, api_a, api_b = await asyncio.gather(
+                asyncio.wait_for(first_reader.readline(), 10), asyncio.wait_for(second_reader.readline(), 10),
+                api_request(first, 5), api_request(second, 6),
+            )
+            self.assertEqual(json.loads(permission_a)["params"]["sessionId"], "session-5")
+            self.assertEqual(json.loads(permission_b)["params"]["sessionId"], "session-6")
+            self.assertEqual((api_a, api_b), ({"task": 5}, {"task": 6}))
+            self.assertEqual({(r["task_id"], r["endpoint"]) for r in requests}, {
+                (5, "/api/tasks/5/comments/"), (6, "/api/tasks/6/comments/"),
+            })
+        finally:
+            first.close()
+            second.close()
+            await asyncio.gather(first.wait_closed(), second.wait_closed())
+
     async def test_installed_helper_routes_comments_without_host_runtime_credentials(self):
         requests = []
 
@@ -307,7 +576,7 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
             requests.append(message)
             return 201, {"id": 42, "body": message["payload"]["body"]}
 
-        _, writer = await open_worker(self.worker.worker_id, task_id=5, api_handler=api_handler)
+        _, writer = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5, api_handler=api_handler)
         try:
             worker_channel = self.worker.channels[writer.channel_id]
             env = os.environ.copy()
@@ -330,7 +599,7 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
     async def test_worker_loss_interrupts_stream_without_start_replay(self):
-        reader, writer = await open_worker(self.worker.worker_id, task_id=5)
+        reader, writer = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5)
         try:
             await self.worker._close(writer.channel_id, notify=True)
             with self.assertRaises(ConnectionError):
@@ -341,7 +610,7 @@ class LiveRabbitTransportTests(IsolatedAsyncioTestCase):
             await writer.wait_closed()
 
     async def test_malformed_acp_frame_interrupts_and_cleans_up_worker(self):
-        reader, writer = await open_worker(self.worker.worker_id, task_id=5)
+        reader, writer = await open_worker(self.worker.worker_id, instance_id=self.worker.instance_id, task_id=5)
         try:
             with self.assertLogs("flamethrower.rabbit_transport", level="ERROR"):
                 with self.assertRaises(ConnectionError):
@@ -449,6 +718,15 @@ class RabbitRunIntegrationTests(TestCase):
             )
             return claim_next_run()
 
+        def register(worker, endpoint):
+            from django.utils import timezone
+            from ..models import WorkerPresence
+
+            WorkerPresence.objects.update_or_create(worker_id=endpoint.worker_id, defaults={
+                "instance_id": worker.instance_id, "version": 3,
+                "session_limit": worker.session_limit, "last_seen": timezone.now(),
+            })
+
         async def scenario(root):
             connection = await aio_pika.connect(os.environ["FLAMETHROWER_RABBITMQ_URL"])
             channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
@@ -462,6 +740,7 @@ class RabbitRunIntegrationTests(TestCase):
                         [sys.executable, "-u", "-c", COMMENTING_ACP, endpoint.name],
                     )
                     worker.exchange = channel.default_exchange
+                    worker.broker_channel = channel
                     workers.append(worker)
                     queue = await channel.declare_queue(
                         worker_queue(endpoint.worker_id), exclusive=True, auto_delete=True,
@@ -472,6 +751,7 @@ class RabbitRunIntegrationTests(TestCase):
                             await selected.handle_message(message)
 
                     await queue.consume(consume)
+                    await sync_to_async(register)(worker, endpoint)
                     run = await sync_to_async(prepare)(endpoint)
                     await asyncio.wait_for(run_agent(
                         run.pk, run.initial_prompt, endpoint.pk, run.stage,
@@ -482,7 +762,7 @@ class RabbitRunIntegrationTests(TestCase):
                         await worker._close(channel_id, notify=False)
                 await connection.close()
 
-        with TemporaryDirectory() as directory, patch.dict(os.environ, {
+        with TemporaryDirectory() as directory, patch("flamethrower.rabbit_presence.discovery_available", return_value=True), patch.dict(os.environ, {
             "FLAMETHROWER_RABBITMQ_URL": os.environ["FLAMETHROWER_TEST_RABBITMQ_URL"],
         }):
             async_to_sync(scenario)(Path(directory))

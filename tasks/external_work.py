@@ -76,7 +76,7 @@ def propose_external_work(task_id, version, stage_version, payload, *, submitted
     payload = validate_external_payload(version, stage_version, payload)
     with transaction.atomic():
         task = _lock_task(task_id)
-        if task.version != version or task.stage_version != stage_version:
+        if task.is_stale(version, stage_version):
             raise ExternalWorkConflict("The task changed. Reload before proposing external work.")
         if task.finished or task.stage == Task.Stage.FINISHED:
             raise ExternalWorkConflict("This task is already finished.")
@@ -100,7 +100,7 @@ def decide_external_work(record_id, action):
             from .dependencies import execution_block_reason, wake_dependents
 
             if (
-                task.version != record.task_version or task.stage_version != record.stage_version
+                task.is_stale(record.task_version, record.stage_version)
                 or task.work_cycle != record.work_cycle or task.stage != record.source_stage
                 or task.state != record.source_state or task.status != record.source_status or task.finished
             ):

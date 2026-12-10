@@ -39,6 +39,20 @@ def page(data):
     return limit, offset
 
 
+def text_page(data):
+    return integer(data.get("limit", 10000), "limit", 1, 20000), integer(data.get("offset", 0), "offset", 0)
+
+
+def text_slice(text, limit, offset):
+    return {"content": text[offset:offset + limit], "offset": offset, "has_more": len(text) > offset + limit}
+
+
+def paged(rows, limit, offset):
+    """Return one page of rows (a queryset or list) and its offset/has_more metadata."""
+    rows = list(rows[offset:offset + limit + 1])
+    return rows[:limit], {"offset": offset, "has_more": len(rows) > limit}
+
+
 def get_task(task_id):
     return Task.objects.select_related("work_type").filter(pk=integer(task_id, "task_id")).first()
 
@@ -99,15 +113,15 @@ def search_task(request, data):
     if not isinstance(query, str) or not query.strip() or len(query.strip()) > 200:
         raise McpInputError("query must be 1-200 characters.")
     limit, offset = page(data)
-    tasks = list(search_tasks(query.strip()).order_by("-updated_at", "-pk")[offset:offset + limit + 1])
+    tasks, page_info = paged(search_tasks(query.strip()).order_by("-updated_at", "-pk"), limit, offset)
     return JsonResponse({
         "results": [{
             "id": task.pk, "title": task.title,
             "request": task.request[:1000], "request_truncated": len(task.request) > 1000,
             "plan": task.plan[:1000], "plan_truncated": len(task.plan) > 1000,
             "status": task.status, "stage": task.stage, "severity": task.severity, "priority": task.priority,
-        } for task in tasks[:limit]],
-        "has_more": len(tasks) > limit, "offset": offset,
+        } for task in tasks],
+        **page_info,
     })
 
 
@@ -141,15 +155,15 @@ def list_tasks(request, data):
             tasks = tasks.filter(**{key: data[key]})
     if "parent_id" in data:
         tasks = tasks.filter(parent_id=integer(data["parent_id"], "parent_id"))
-    rows = list(tasks.order_by("-updated_at", "-pk")[offset:offset + limit + 1])
+    rows, page_info = paged(tasks.order_by("-updated_at", "-pk"), limit, offset)
     results = []
-    for task in rows[:limit]:
+    for task in rows:
         item = task_data(task)
         for key in ("request", "plan", "blocked_reason", "pause_reason"):
             item.pop(key)
             item.pop(f"{key}_truncated")
         results.append(item)
-    return JsonResponse({"results": results, "offset": offset, "has_more": len(rows) > limit})
+    return JsonResponse({"results": results, **page_info})
 
 
 def read_task(request, data):
@@ -197,14 +211,12 @@ def read_task_text(request, data):
     field = data["field"]
     if field not in ("request", "plan", "blocked_reason", "pause_reason", "architect_proposal"):
         raise McpInputError("Invalid task text field.")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     proposal = current_architect_proposal(task) if field == "architect_proposal" else None
     if field == "architect_proposal" and proposal is None:
         return JsonResponse({"error": "No current Architect proposal."}, status=404)
     text = proposal["plan"] if proposal else getattr(task, "automatic_pause_reason" if field == "pause_reason" else field)
-    result = {"field": field, "content": text[offset:offset + limit], "offset": offset,
-              "has_more": len(text) > offset + limit, "version": task.version, "stage_version": task.stage_version}
+    result = {"field": field, **text_slice(text, limit, offset), "version": task.version, "stage_version": task.stage_version}
     if proposal:
         result["report_hash"] = proposal["hash"]
     return JsonResponse(result)
@@ -216,8 +228,8 @@ def list_task_runs(request, data):
     if task is None:
         return missing()
     limit, offset = page(data)
-    runs = list(task.runs.order_by("-id")[offset:offset + limit + 1])
-    return JsonResponse({"results": [run_data(run) for run in runs[:limit]], "offset": offset, "has_more": len(runs) > limit})
+    runs, page_info = paged(task.runs.order_by("-id"), limit, offset)
+    return JsonResponse({"results": [run_data(run) for run in runs], **page_info})
 
 
 def list_gate_decisions(request, data):
@@ -226,8 +238,8 @@ def list_gate_decisions(request, data):
     if task is None:
         return missing()
     limit, offset = page(data)
-    decisions = list(task.gate_decisions.order_by("-id")[offset:offset + limit + 1])
-    return JsonResponse({"results": [gate_data(item) for item in decisions[:limit]], "offset": offset, "has_more": len(decisions) > limit})
+    decisions, page_info = paged(task.gate_decisions.order_by("-id"), limit, offset)
+    return JsonResponse({"results": [gate_data(item) for item in decisions], **page_info})
 
 
 def list_task_decisions(request, data):
@@ -236,13 +248,13 @@ def list_task_decisions(request, data):
     if task is None:
         return missing()
     limit, offset = page(data)
-    decisions = list(task.approvals.order_by("-created_at", "-id")[offset:offset + limit + 1])
+    decisions, page_info = paged(task.approvals.order_by("-created_at", "-id"), limit, offset)
     return JsonResponse({
         "results": [{
             "id": item.pk, "kind": item.kind, "content": item.content[:GATE_PREVIEW],
             "content_truncated": len(item.content) > GATE_PREVIEW, "created_at": item.created_at.isoformat(),
-        } for item in decisions[:limit]],
-        "offset": offset, "has_more": len(decisions) > limit,
+        } for item in decisions],
+        **page_info,
     })
 
 
@@ -250,15 +262,13 @@ def read_task_decision_text(request, data):
     fields(data, {"task_id", "decision_id"}, ("limit", "offset"))
     task_id = integer(data["task_id"], "task_id")
     decision_id = integer(data["decision_id"], "decision_id")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     task = Task.objects.filter(pk=task_id).first()
     decision = task.approvals.filter(pk=decision_id).first() if task else None
     if decision is None:
         return JsonResponse({"error": "Task decision not found."}, status=404)
     return JsonResponse({
-        "id": decision.pk, "content": decision.content[offset:offset + limit],
-        "offset": offset, "has_more": len(decision.content) > offset + limit,
+        "id": decision.pk, **text_slice(decision.content, limit, offset),
     })
 
 
@@ -283,10 +293,10 @@ def list_architect_checks(request, data):
             return JsonResponse({"error": "Architect run not found."}, status=404)
         checks = checks.filter(run_id=run_id)
     limit, offset = page(data)
-    checks = list(checks.order_by("-run_id", "position", "id")[offset:offset + limit + 1])
+    checks, page_info = paged(checks.order_by("-run_id", "position", "id"), limit, offset)
     return JsonResponse({
-        "results": [architect_check_data(item) for item in checks[:limit]],
-        "offset": offset, "has_more": len(checks) > limit,
+        "results": [architect_check_data(item) for item in checks],
+        **page_info,
     })
 
 
@@ -310,14 +320,14 @@ def list_architect_check_decisions(request, data):
     if check is None:
         return JsonResponse({"error": "Architect check not found."}, status=404)
     limit, offset = page(data)
-    decisions = list(check.decisions.order_by("id")[offset:offset + limit + 1])
+    decisions, page_info = paged(check.decisions.order_by("id"), limit, offset)
     return JsonResponse({
         "results": [{
             "id": item.pk, "action": item.action, "resolved": item.resolved, "recorded_by": "human",
             "note": item.note[:GATE_PREVIEW], "note_truncated": len(item.note) > GATE_PREVIEW,
             "created_at": item.created_at.isoformat(),
-        } for item in decisions[:limit]],
-        "offset": offset, "has_more": len(decisions) > limit,
+        } for item in decisions],
+        **page_info,
     })
 
 
@@ -327,14 +337,14 @@ def list_architect_check_investigations(request, data):
     if check is None:
         return JsonResponse({"error": "Architect check not found."}, status=404)
     limit, offset = page(data)
-    investigations = list(check.investigations.select_related("run").order_by("id")[offset:offset + limit + 1])
+    investigations, page_info = paged(check.investigations.select_related("run").order_by("id"), limit, offset)
     return JsonResponse({
         "results": [{
             "id": item.pk, "run_id": item.run_id, "status": item.run.status,
             "direction": item.direction[:GATE_PREVIEW], "direction_truncated": len(item.direction) > GATE_PREVIEW,
             "created_at": item.created_at.isoformat(),
-        } for item in investigations[:limit]],
-        "offset": offset, "has_more": len(investigations) > limit,
+        } for item in investigations],
+        **page_info,
     })
 
 
@@ -358,11 +368,9 @@ def read_architect_check_text(request, data):
         text = investigation.direction if field == "investigation_direction" else investigation_answer(investigation.run)
     else:
         raise McpInputError("Invalid field or associated decision_id/run_id.")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     return JsonResponse({
-        "id": check.pk, "field": field, "content": text[offset:offset + limit],
-        "offset": offset, "has_more": len(text) > offset + limit,
+        "id": check.pk, "field": field, **text_slice(text, limit, offset),
     })
 
 
@@ -370,8 +378,7 @@ def read_gate_text(request, data):
     fields(data, {"task_id", "decision_id", "field"}, ("limit", "offset"))
     task_id = integer(data["task_id"], "task_id")
     decision_id = integer(data["decision_id"], "decision_id")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     if data["field"] not in ("evidence", "waiver"):
         raise McpInputError("field must be 'evidence' or 'waiver'.")
     task = Task.objects.filter(pk=task_id).first()
@@ -379,8 +386,7 @@ def read_gate_text(request, data):
     if decision is None:
         return JsonResponse({"error": "Gate decision not found."}, status=404)
     text = getattr(decision, data["field"])
-    return JsonResponse({"id": decision.pk, "field": data["field"], "content": text[offset:offset + limit],
-                         "offset": offset, "has_more": len(text) > offset + limit})
+    return JsonResponse({"id": decision.pk, "field": data["field"], **text_slice(text, limit, offset)})
 
 
 def task_run(task_id, run_id):
@@ -398,7 +404,7 @@ def read_run(request, data):
     run = task_run(task_id, run_id)
     if run is None:
         return JsonResponse({"error": "Run not found."}, status=404)
-    events = list(run.events.order_by("id")[offset:offset + limit + 1])
+    events, page_info = paged(run.events.order_by("id"), limit, offset)
     return JsonResponse({
         "id": run.pk, "task_id": run.task_id, "stage": run.stage, "status": run.status,
         "work_cycle": run.work_cycle, "task_version": run.task_version,
@@ -406,8 +412,8 @@ def read_run(request, data):
         "created_at": run.created_at.isoformat(),
         "events": [{"id": event.pk, "kind": event.kind, "content": event.content[:2000],
                     "content_truncated": len(event.content) > 2000, "created_at": event.created_at.isoformat()}
-                   for event in events[:limit]],
-        "offset": offset, "has_more": len(events) > limit,
+                   for event in events],
+        **page_info,
     })
 
 
@@ -415,13 +421,11 @@ def read_run_error(request, data):
     fields(data, {"task_id", "run_id"}, ("offset", "limit"))
     task_id = integer(data["task_id"], "task_id")
     run_id = integer(data["run_id"], "run_id")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     run = task_run(task_id, run_id)
     if run is None:
         return JsonResponse({"error": "Run not found."}, status=404)
-    return JsonResponse({"id": run.pk, "content": run.error[offset:offset + limit],
-                         "offset": offset, "has_more": len(run.error) > offset + limit})
+    return JsonResponse({"id": run.pk, **text_slice(run.error, limit, offset)})
 
 
 def read_run_event(request, data):
@@ -429,15 +433,13 @@ def read_run_event(request, data):
     task_id = integer(data["task_id"], "task_id")
     run_id = integer(data["run_id"], "run_id")
     event_id = integer(data["event_id"], "event_id")
-    limit = integer(data.get("limit", 10000), "limit", 1, 20000)
-    offset = integer(data.get("offset", 0), "offset", 0)
+    limit, offset = text_page(data)
     event = task_run(task_id, run_id)
     event = event.events.filter(pk=event_id).first() if event else None
     if event is None:
         return JsonResponse({"error": "Run event not found."}, status=404)
     return JsonResponse({
-        "id": event.pk, "kind": event.kind, "content": event.content[offset:offset + limit],
-        "offset": offset, "has_more": len(event.content) > offset + limit,
+        "id": event.pk, "kind": event.kind, **text_slice(event.content, limit, offset),
     })
 
 
@@ -447,8 +449,8 @@ def list_links(request, data):
     if task is None:
         return missing()
     limit, offset = page(data)
-    links = list(TaskLink.objects.filter(Q(source=task) | Q(target=task)).select_related("link_type").order_by("pk")[offset:offset + limit + 1])
-    return JsonResponse({"results": [link_data(link) for link in links[:limit]], "offset": offset, "has_more": len(links) > limit})
+    links, page_info = paged(TaskLink.objects.filter(Q(source=task) | Q(target=task)).select_related("link_type").order_by("pk"), limit, offset)
+    return JsonResponse({"results": [link_data(link) for link in links], **page_info})
 
 
 def similar_tasks(request, data):
@@ -457,9 +459,9 @@ def similar_tasks(request, data):
     if task is None:
         return missing()
     limit, offset = page(data)
-    rows = suggestions(task, settings_instance())[offset:offset + limit + 1]
+    rows, page_info = paged(suggestions(task, settings_instance()), limit, offset)
     results = []
-    for row in rows[:limit]:
+    for row in rows:
         item = task_data(row["task"])
         for key in ("request", "plan", "blocked_reason", "pause_reason"):
             item.pop(key)
@@ -467,7 +469,7 @@ def similar_tasks(request, data):
         results.append({**item, "score": row["score"]})
     return JsonResponse({
         "indexing_status": task.relates_indexing, "indexing_revision": task.indexing_revision,
-        "results": results, "offset": offset, "has_more": len(rows) > limit,
+        "results": results, **page_info,
     })
 
 
@@ -547,21 +549,21 @@ def update_metadata(request, data):
 def relationship_types(request, data):
     fields(data, set(), ("limit", "offset"))
     limit, offset = page(data)
-    items = list(LinkType.objects.all()[offset:offset + limit + 1])
+    items, page_info = paged(LinkType.objects.all(), limit, offset)
     return JsonResponse({"results": [{
         "id": item.pk, "name": item.name, "outward_description": item.outward_description,
         "is_dependency": item.is_dependency,
         "inward_description": item.inward_description,
-    } for item in items[:limit]], "offset": offset, "has_more": len(items) > limit})
+    } for item in items], **page_info})
 
 
 def list_work_types(request, data):
     fields(data, set(), ("limit", "offset"))
     limit, offset = page(data)
-    items = list(WorkType.objects.order_by("title", "id")[offset:offset + limit + 1])
+    items, page_info = paged(WorkType.objects.order_by("title", "id"), limit, offset)
     return JsonResponse({
-        "results": [{"id": item.pk, "title": item.title, "description": item.description} for item in items[:limit]],
-        "offset": offset, "has_more": len(items) > limit,
+        "results": [{"id": item.pk, "title": item.title, "description": item.description} for item in items],
+        **page_info,
     })
 
 

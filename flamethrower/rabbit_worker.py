@@ -7,11 +7,14 @@ import binascii
 import hashlib
 import hmac
 import json
+import logging
 import os
+import platform
 import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -23,9 +26,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 if __package__:
-    from .presence_protocol import EXCHANGE, WORKER_ID_RE, publish_heartbeats
+    from .presence_protocol import EXCHANGE, WORKER_ID_RE, encode_heartbeat, publish_heartbeats
 else:
-    from presence_protocol import EXCHANGE, WORKER_ID_RE, publish_heartbeats
+    from presence_protocol import EXCHANGE, WORKER_ID_RE, encode_heartbeat, publish_heartbeats
 
 MAX_MESSAGE_SIZE = 8 * 1024 * 1024
 MAX_HTTP_HEADERS = 16 * 1024
@@ -33,6 +36,7 @@ CHANNEL_IDLE_SECONDS = 30
 API_TIMEOUT_SECONDS = 15
 ACP_CWD_METHODS = {"session/new", "session/resume", "session/load"}
 SERVER_QUEUE_RE = re.compile(r"amq\.gen-[A-Za-z0-9_-]+\Z")
+logger = logging.getLogger(__name__)
 
 
 class ProtocolError(ValueError):
@@ -45,6 +49,14 @@ def normalize_project(project):
     if not path.is_dir():
         raise ValueError(f"Project is not a directory: {path}")
     return path
+
+
+def collect_presence_metadata(worker):
+    return {
+        "os": platform.system(),
+        "hostname": socket.gethostname(),
+        "project_folder": str(worker.project),
+    }
 
 
 def valid_server_queue(value):
@@ -80,8 +92,35 @@ def validate_data_sequence(value, expected):
     return expected + 1
 
 
-def rewrite_acp_frames(data, project):
-    """Rewrite cwd only in the three ACP session initialization requests."""
+MCP_SERVER_NAME = "flamethrower"
+
+
+def flamethrower_mcp_server(project, connection_file):
+    """ACP stdio MCP server that reaches Flamethrower through this session's API gateway."""
+    return {
+        "name": MCP_SERVER_NAME,
+        "command": sys.executable,
+        "args": ["-m", "flamethrower.mcp_stdio", str(project)],
+        "env": [
+            {"name": "FLAMETHROWER_API_CONNECTION", "value": connection_file},
+            {"name": "PYTHONPATH", "value": str(Path(__file__).resolve().parent.parent)},
+        ],
+    }
+
+
+def agent_command_arguments(executable, arguments, mcp_server):
+    """Copilot's global MCP config wins over same-named session servers; override it at launch."""
+    if Path(executable).stem.lower() != "copilot":
+        return list(arguments)
+    config = {"mcpServers": {MCP_SERVER_NAME: {
+        "type": "local", "command": mcp_server["command"], "args": mcp_server["args"],
+        "env": {item["name"]: item["value"] for item in mcp_server["env"]}, "tools": ["*"],
+    }}}
+    return [*arguments, "--additional-mcp-config", json.dumps(config)]
+
+
+def rewrite_acp_frames(data, project, mcp_server=None):
+    """Rewrite cwd, and attach the Flamethrower MCP server, only in the three ACP session initialization requests."""
     if not isinstance(data, bytes):
         raise TypeError("ACP data must be bytes")
     pieces = data.split(b"\n")
@@ -102,6 +141,12 @@ def rewrite_acp_frames(data, project):
             and isinstance(value.get("params"), dict)
         ):
             value["params"]["cwd"] = str(project)
+            if mcp_server is not None:
+                servers = value["params"].get("mcpServers")
+                value["params"]["mcpServers"] = [
+                    server for server in (servers if isinstance(servers, list) else [])
+                    if not (isinstance(server, dict) and server.get("name") == MCP_SERVER_NAME)
+                ] + [mcp_server]
             frame = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         output.append(frame + b"\n")
     return b"".join(output)
@@ -158,6 +203,7 @@ class Channel:
     process: object
     gateway: object
     connection_file: str
+    mcp_server: dict | None = None
     last_activity: float = field(default_factory=time.monotonic)
     input_buffer: bytearray = field(default_factory=bytearray)
     incoming_seq: int = 0
@@ -168,6 +214,9 @@ class Channel:
     ready_event: asyncio.Event = field(default_factory=asyncio.Event)
     closing: bool = False
     stderr_tail: bytearray = field(default_factory=bytearray)
+    queue: object | None = None
+    consumer_tag: str | None = None
+    delivery_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 async def stop_process(process):
@@ -370,12 +419,13 @@ class _HttpResponseReady(Exception):
 
 
 class RabbitWorker:
-    def __init__(self, worker_id, project, command, session_limit=1):
+    def __init__(self, worker_id, project, command, session_limit=5):
         if not WORKER_ID_RE.fullmatch(worker_id):
             raise ValueError("worker-id must contain only letters, digits, dot, underscore, or hyphen")
-        if isinstance(session_limit, bool) or session_limit < 1:
-            raise ValueError("session-limit must be a positive integer")
+        if type(session_limit) is not int or not 1 <= session_limit <= 2147483647:
+            raise ValueError("session-limit must be a positive integer no greater than 2147483647")
         self.worker_id = worker_id
+        self.instance_id = str(uuid.uuid4())
         self.project = normalize_project(project)
         self.command = list(command or ("copilot", "--acp"))
         if not self.command:
@@ -386,6 +436,7 @@ class RabbitWorker:
         self.lock = asyncio.Lock()
         self.delivery_lock = asyncio.Lock()
         self.exchange = None
+        self.broker_channel = None
 
     async def publish(self, routing_key, value):
         encoded = _json_bytes(value)
@@ -408,9 +459,16 @@ class RabbitWorker:
 
     async def handle_message(self, message):
         async with self.delivery_lock:
-            await self._handle_message(message)
+            await self._handle_message(message, control=True)
 
-    async def _handle_message(self, message):
+    async def handle_session_message(self, message, channel_id):
+        channel = self.channels.get(channel_id)
+        if channel is None:
+            return
+        async with channel.delivery_lock:
+            await self._handle_message(message, expected_channel=channel_id)
+
+    async def _handle_message(self, message, *, control=False, expected_channel=None):
         value = None
         try:
             age = check_broker_metadata(message)
@@ -421,11 +479,17 @@ class RabbitWorker:
                 raise ProtocolError("message must be a JSON object with a type")
             kind = value["type"]
             if kind == "open":
+                if not control:
+                    raise ProtocolError("open requires the worker control queue")
                 if age > CHANNEL_IDLE_SECONDS:
                     raise ProtocolError("open message is older than 30 seconds")
                 await self._open(value)
                 return
+            if control:
+                raise ProtocolError("session messages require a session queue")
             channel_id = validate_channel_id(value.get("channel_id"))
+            if channel_id != expected_channel:
+                raise ProtocolError("message has the wrong session channel")
             channel = self.channels.get(channel_id)
             if channel is None:
                 reply_to = message.reply_to or value.get("reply_to")
@@ -457,7 +521,9 @@ class RabbitWorker:
                 raise ProtocolError("unknown message type")
         except Exception as error:
             channel_id = value.get("channel_id") if isinstance(value, dict) else None
-            channel = self.channels.get(channel_id) if isinstance(channel_id, str) else None
+            channel = self.channels.get(expected_channel) if expected_channel else None
+            if channel:
+                channel_id = expected_channel
             reply_to = channel.reply_to if channel else value.get("reply_to") if isinstance(value, dict) else None
             if valid_server_queue(reply_to) and isinstance(channel_id, str):
                 try:
@@ -480,8 +546,24 @@ class RabbitWorker:
         registered = False
         try:
             channel_id, reply_to, task_id = validate_open_message(value)
+            if value.get("protocol") != 3:
+                raise ProtocolError("worker protocol mismatch; refresh worker presence")
+            if value.get("instance_id") != self.instance_id:
+                await self.publish(reply_to, {
+                    "type": "error", "channel_id": channel_id, "code": "instance",
+                    "error": "worker instance mismatch; refresh worker presence",
+                })
+                return
             async with self.lock:
-                claim_channel(channel_id, self.seen_channel_ids, len(self.channels), self.session_limit)
+                try:
+                    claim_channel(channel_id, self.seen_channel_ids, len(self.channels), self.session_limit)
+                except ProtocolError as error:
+                    if str(error) == "worker session limit reached":
+                        await self.publish(reply_to, {
+                            "type": "error", "channel_id": channel_id, "code": "capacity", "error": str(error),
+                        })
+                        return
+                    raise
                 gateway = LocalApiGateway(self, channel_id, self.project)
                 port = await gateway.start()
                 record = {
@@ -512,8 +594,9 @@ class RabbitWorker:
                     {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                     if os.name == "nt" else {"start_new_session": True}
                 )
+                mcp_server = flamethrower_mcp_server(self.project, connection_file)
                 process = await asyncio.create_subprocess_exec(
-                    executable, *self.command[1:],
+                    executable, *agent_command_arguments(executable, self.command[1:], mcp_server),
                     cwd=str(self.project),
                     env=child_env,
                     stdin=asyncio.subprocess.PIPE,
@@ -522,14 +605,23 @@ class RabbitWorker:
                     limit=MAX_MESSAGE_SIZE + 1,
                     **process_options,
                 )
-                channel = Channel(channel_id, reply_to, task_id, process, gateway, connection_file)
+                channel = Channel(channel_id, reply_to, task_id, process, gateway, connection_file, mcp_server)
                 gateway.worker.channels[channel_id] = channel
                 self.channels[channel_id] = channel
                 registered = True
+                channel.queue = await self.broker_channel.declare_queue("", exclusive=True, auto_delete=True)
+
+                async def consume_session(message):
+                    async with message.process(requeue=False):
+                        await self.handle_session_message(message, channel_id)
+
+                channel.consumer_tag = await channel.queue.consume(consume_session)
                 channel.reader_task = asyncio.create_task(self._read_stdout(channel))
                 channel.stderr_task = asyncio.create_task(self._drain_stderr(channel))
                 channel.watchdog_task = asyncio.create_task(self._watchdog(channel))
-            await self.publish(reply_to, {"type": "opened", "channel_id": channel_id})
+            await self.publish(reply_to, {
+                "type": "opened", "channel_id": channel_id, "session_queue": channel.queue.name,
+            })
             channel.ready_event.set()
         except BaseException as error:
             if registered and channel_id in self.channels:
@@ -572,7 +664,7 @@ class RabbitWorker:
             return
         frames = bytes(channel.input_buffer[:split_at + 1])
         del channel.input_buffer[:split_at + 1]
-        transformed = rewrite_acp_frames(frames, self.project)
+        transformed = rewrite_acp_frames(frames, self.project, channel.mcp_server)
         channel.process.stdin.write(transformed)
         await asyncio.wait_for(channel.process.stdin.drain(), API_TIMEOUT_SECONDS)
 
@@ -636,7 +728,7 @@ class RabbitWorker:
         await channel.gateway.resolve(request_id, value.get("status"), value.get("body"))
 
     async def _close(self, channel_id, *, notify):
-        channel = self.channels.pop(channel_id, None)
+        channel = self.channels.get(channel_id)
         if channel is None or channel.closing:
             return
         channel.closing = True
@@ -649,6 +741,16 @@ class RabbitWorker:
             if task is not None and task is not current
         ]
         try:
+            if channel.queue is not None and channel.consumer_tag is not None:
+                try:
+                    await channel.queue.cancel(channel.consumer_tag)
+                except Exception as error:
+                    print(f"Session queue cleanup failed ({type(error).__name__})", file=sys.stderr)
+            if channel.queue is not None and channel.consumer_tag is None:
+                try:
+                    await channel.queue.delete(if_unused=False, if_empty=False)
+                except Exception as error:
+                    print(f"Session queue deletion failed ({type(error).__name__})", file=sys.stderr)
             await stop_process(channel.process)
         finally:
             if tasks:
@@ -658,6 +760,8 @@ class RabbitWorker:
                 os.unlink(channel.connection_file)
             except OSError as error:
                 print(f"Gateway configuration cleanup failed ({type(error).__name__})", file=sys.stderr)
+            if channel.process.returncode is not None:
+                self.channels.pop(channel_id, None)
         if notify:
             try:
                 await self.publish(channel.reply_to, {
@@ -671,16 +775,30 @@ class RabbitWorker:
                 )
 
 
-async def run_worker(worker_id, project, command, session_limit=1):
+async def run_worker(worker_id, project, command, session_limit=5, permission_judge=None):
     url = os.environ.get("FLAMETHROWER_RABBITMQ_URL")
     if not url:
         raise ValueError("FLAMETHROWER_RABBITMQ_URL is required")
     import aio_pika
 
+    if permission_judge is None:
+        from .permission_judge import enabled
+
+        permission_judge = enabled()
     worker = RabbitWorker(worker_id, project, command, session_limit)
+    try:
+        metadata = collect_presence_metadata(worker)
+        encode_heartbeat(worker.worker_id, worker.instance_id, metadata, session_limit=worker.session_limit)
+    except Exception as error:
+        logger.error(
+            "Worker presence metadata validation failed (%s); startup aborted.",
+            type(error).__name__,
+        )
+        raise ValueError("Worker presence metadata validation failed; startup aborted.") from None
     connection = await aio_pika.connect(url)
     try:
         channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
+        worker.broker_channel = channel
         await channel.set_qos(prefetch_count=16)
         queue = await channel.declare_queue(
             f"flamethrower.worker.{worker_id}",
@@ -690,16 +808,38 @@ async def run_worker(worker_id, project, command, session_limit=1):
         )
         worker.exchange = channel.default_exchange
         presence_exchange = await channel.declare_exchange(EXCHANGE, aio_pika.ExchangeType.TOPIC, durable=False)
+        judge = None
+        if permission_judge:
+            from .permission_judge import consume_judgments
+
+            try:
+                judge_channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
+                await judge_channel.set_qos(prefetch_count=1)
+            except (OSError, aio_pika.exceptions.AMQPException) as error:
+                logger.error("Permission judge unavailable (%s); worker sessions remain available.", type(error).__name__)
+            else:
+                judge = asyncio.create_task(consume_judgments(judge_channel))
+
+                def report_judge_failure(task):
+                    if not task.cancelled() and task.exception() is not None:
+                        logger.error(
+                            "Permission judge stopped (%s); worker sessions remain available.",
+                            type(task.exception()).__name__,
+                        )
+
+                judge.add_done_callback(report_judge_failure)
 
         async def consume():
             async with queue.iterator() as messages:
-                print(f"Rabbit worker {worker_id} ready in {worker.project}", file=sys.stderr, flush=True)
+                print(f"Rabbit worker {worker_id} ready", file=sys.stderr, flush=True)
                 async for message in messages:
                     async with message.process(requeue=False):
                         await worker.handle_message(message)
 
         consumer = asyncio.create_task(consume())
-        heartbeat = asyncio.create_task(publish_heartbeats(presence_exchange, worker_id, str(uuid.uuid4())))
+        heartbeat = asyncio.create_task(
+            publish_heartbeats(presence_exchange, worker_id, worker.instance_id, metadata, session_limit=worker.session_limit),
+        )
         try:
             await asyncio.wait((consumer, heartbeat, connection.closed()), return_when=asyncio.FIRST_COMPLETED)
             if consumer.done():
@@ -710,7 +850,9 @@ async def run_worker(worker_id, project, command, session_limit=1):
         finally:
             consumer.cancel()
             heartbeat.cancel()
-            await asyncio.gather(consumer, heartbeat, return_exceptions=True)
+            if judge:
+                judge.cancel()
+            await asyncio.gather(*(task for task in (consumer, heartbeat, judge) if task), return_exceptions=True)
     finally:
         try:
             results = await asyncio.gather(
@@ -728,11 +870,11 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Run a local Copilot worker over RabbitMQ.")
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--project", required=True)
-    parser.add_argument("--session-limit", type=int, default=1)
+    parser.add_argument("--session-limit", type=int, default=5)
     parser.add_argument("--command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if args.session_limit < 1:
-        parser.error("--session-limit must be a positive integer")
+    if not 1 <= args.session_limit <= 2147483647:
+        parser.error("--session-limit must be a positive integer no greater than 2147483647")
     args.command = args.command or ["copilot", "--acp"]
     return args
 

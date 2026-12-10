@@ -85,8 +85,7 @@ def refine_plan(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if (
-            not form.is_valid() or task.version != form.cleaned_data["version"]
-            or task.stage_version != form.cleaned_data["stage_version"]
+            not form.is_valid() or task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"])
             or task.state != Task.State.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
             or task.status != Task.Status.READY or task.finished
         ):

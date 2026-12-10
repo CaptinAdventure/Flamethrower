@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, Approval, GateDecision, Task
@@ -74,35 +74,28 @@ class PlanningWorkflowTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
 
-    def test_next_action_shows_blocking_task_and_links_to_its_next_action(self):
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+    def test_next_action_explains_pending_run_waiting_for_full_acp(self, _available):
+        from .fake_worker import register_test_presence
+
         self.endpoint.enabled = True
         self.endpoint.session_limit = 1
         self.endpoint.save()
+        register_test_presence(self.endpoint)
         blocking_task = Task.objects.create(title="Blocking task", request="Run first")
         AgentRun.objects.create(
             task=blocking_task, acp_endpoint=self.endpoint, task_version=blocking_task.version,
             request_snapshot="Run first", plan_snapshot="", status=AgentRun.Status.RUNNING,
         )
-
-        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
-
-        self.assertContains(response, "Task is blocked")
-        self.assertContains(response, "A reserved run is Running:")
-        blocking_task_url = f'{reverse("task_detail", args=[blocking_task.pk])}#next-action'
-        self.assertContains(response, f'href="{blocking_task_url}">{blocking_task.title}</a>')
-
-    def test_next_action_reports_when_no_active_run_is_recorded(self):
-        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
-
-        self.assertContains(response, "No active agent run is recorded for this task.")
-
         AgentRun.objects.create(
-            task=self.task, task_version=self.task.version, request_snapshot="Request",
-            plan_snapshot="Plan", status=AgentRun.Status.RUNNING,
+            task=self.task, task_version=self.task.version, stage=self.task.stage,
+            request_snapshot="Export the report", plan_snapshot="", status=AgentRun.Status.PENDING,
         )
+
         response = self.client.get(reverse("task_detail", args=[self.task.pk]))
 
-        self.assertNotContains(response, "No active agent run is recorded for this task.")
+        self.assertContains(response, "Test ACP: all 1 sessions reserved")
+        self.assertContains(response, f'href="/tasks/{blocking_task.pk}/#next-action"')
 
     def test_legacy_scope_approval_remains_valid_history(self):
         self.task.state = Task.State.SCOPE_APPROVED

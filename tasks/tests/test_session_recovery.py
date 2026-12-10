@@ -11,11 +11,16 @@ from ..agent import run_agent, save_event
 from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, Task
 from ..questions import TEXT_SCHEMA, create_question
+from .fake_worker import register_test_presence
 
 
 class SessionInterruptionTests(TransactionTestCase):
     def setUp(self):
-        self.endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test.session")
+        self.endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test.session", session_limit=1)
+        register_test_presence(self.endpoint)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         self.task = Task.objects.create(
             title="A task", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
         )

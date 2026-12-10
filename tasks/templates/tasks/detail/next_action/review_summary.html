@@ -1,0 +1,25 @@
+<section class="card review-summary" aria-labelledby="review-summary-title">
+    <h2 id="review-summary-title">What was done <span class="card-extra">Review run #{{ review_summary_run.id }}</span></h2>
+    <p class="muted">Agent-reported summary; verify the evidence before relying on it.</p>
+    {% if review_summary %}
+        <p class="review-summary-overview">{{ review_summary.overview }}</p>
+        <div class="review-summary-highlights">
+            {% for highlight in review_summary.highlights %}
+                <article class="review-summary-highlight">
+                    <h3>{{ highlight.title }}</h3>
+                    <p>{{ highlight.detail|linebreaksbr }}</p>
+                    <p><strong>Evidence:</strong> {{ highlight.evidence|linebreaksbr }}</p>
+                    <p><strong>See it:</strong> {{ highlight.how_to_see|linebreaksbr }}</p>
+                </article>
+            {% empty %}
+                <p>No completed outcomes were verified by the review agent.</p>
+            {% endfor %}
+        </div>
+        <div class="review-summary-limitations">
+            <h3>Limitations and unfinished work</h3>
+            <p>{{ review_summary.limitations|linebreaksbr }}</p>
+        </div>
+    {% else %}
+        <p>No valid visual summary was provided in this review report. <a href="{% url 'run_activity' task.id review_summary_run.id %}">Read the full review</a>.</p>
+    {% endif %}
+</section>

@@ -2,6 +2,15 @@
     <p>Cancellation requested; the agent may still be working.</p>
 {% elif current_run.status == "pending" %}
     <p>Pending: waiting for an available ACP session. Check <a href="{% url 'acp_list' %}">ACP settings</a> if an endpoint is unavailable.</p>
+    {% if pending_acp_reason %}<p>{{ pending_acp_reason }}</p>{% endif %}
+    {% if pending_acp_holders %}
+        <p>Sessions are held by:</p>
+        <ul>
+            {% for holder in pending_acp_holders %}
+                <li>{% if holder.task_id %}<a href="{% url 'task_detail' holder.task_id %}#next-action">#{{ holder.task_id }} {{ holder.task.title }}</a>{% else %}<a href="{% url 'project_run_detail' holder.pk %}">Project run #{{ holder.pk }}</a>{% endif %} — {{ holder.get_status_display }}</li>
+            {% endfor %}
+        </ul>
+    {% endif %}
 {% elif question %}
     <section class="permission-card">
         <h2>Agent needs your answer</h2>

@@ -1,10 +1,11 @@
-"""Non-replaying ACP byte streams over a single RabbitMQ worker connection."""
+"""Non-replaying ACP byte streams over isolated RabbitMQ session queues."""
 
 import asyncio
 import base64
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,15 @@ from .presence_protocol import WORKER_ID_RE
 
 logger = logging.getLogger(__name__)
 MAX_MESSAGE = 8 * 1024 * 1024
+SESSION_QUEUE = re.compile(r"amq\.gen-[A-Za-z0-9_-]+\Z")
+
+
+class WorkerUnavailableBeforeStart(ConnectionError):
+    pass
+
+
+class WorkerCapacityUnavailable(WorkerUnavailableBeforeStart):
+    pass
 
 
 def worker_queue(worker_id):
@@ -104,6 +114,12 @@ class RabbitWriter:
                 self.last_seen = time.monotonic()
                 kind = data.get("type")
                 if kind == "opened":
+                    if self.opened.done():
+                        raise ValueError("Worker sent a duplicate session open confirmation.")
+                    destination = data.get("session_queue")
+                    if not isinstance(destination, str) or not SESSION_QUEUE.fullmatch(destination):
+                        raise ValueError("Worker did not provide a valid session queue.")
+                    self.destination = destination
                     if not self.opened.done():
                         self.opened.set_result(None)
                 elif kind == "data":
@@ -125,16 +141,22 @@ class RabbitWriter:
                     if not self.closing:
                         raise ConnectionError("Worker session closed; outcome is unverified.")
                 elif kind == "error":
+                    if data.get("code") == "capacity" and not self.opened.done():
+                        raise WorkerCapacityUnavailable("Worker session limit reached before starting the session.")
+                    if data.get("code") == "instance" and not self.opened.done():
+                        raise WorkerUnavailableBeforeStart("Worker restarted; waiting for current worker presence.")
                     raise ConnectionError(data.get("error") or "Worker session closed; outcome is unverified.")
                 elif kind != "pong":
                     raise ValueError("Unknown worker message type.")
+            except WorkerUnavailableBeforeStart as error:
+                self.fail(error)
             except Exception as error:
                 logger.exception("RabbitMQ worker message failed")
                 self.fail(error)
 
     def fail(self, error):
         if not self.opened.done():
-            self.opened.set_exception(ConnectionError(str(error)))
+            self.opened.set_exception(error if isinstance(error, WorkerUnavailableBeforeStart) else ConnectionError(str(error)))
         if not self.reader.at_eof():
             self.reader.set_exception(ConnectionError(str(error)))
         self.close()
@@ -216,10 +238,12 @@ class RabbitWriter:
                 task.cancel()
         await asyncio.gather(*(task for task in (self.sender, self.heartbeat) if task), return_exceptions=True)
         try:
-            if not self.connection.is_closed and not self.worker_closed.is_set():
+            if (
+                not self.connection.is_closed and not self.worker_closed.is_set()
+                and self.opened.done() and not self.opened.cancelled() and self.opened.exception() is None
+            ):
                 await self.publish({"type": "close"})
-                if self.opened.done() and not self.opened.cancelled() and self.opened.exception() is None:
-                    await asyncio.wait_for(self.worker_closed.wait(), timeout=10)
+                await asyncio.wait_for(self.worker_closed.wait(), timeout=10)
         except Exception:
             logger.warning("Worker close could not be delivered; remote outcome is unverified.")
         finally:
@@ -234,7 +258,7 @@ class RabbitWriter:
             await self.cleanup
 
 
-async def open_worker(worker_id, *, task_id=None, api_handler=None):
+async def open_worker(worker_id, *, instance_id, task_id=None, api_handler=None):
     destination = worker_queue(worker_id)
     connection = await aio_pika.connect(broker_url(), timeout=10)
     writer = None
@@ -246,7 +270,8 @@ async def open_worker(worker_id, *, task_id=None, api_handler=None):
         connection.close_callbacks.add(writer.broker_closed)
         await queue.consume(writer.consume)
         await writer.publish({
-            "type": "open", "reply_to": queue.name, "task_id": task_id,
+            "type": "open", "protocol": 3, "instance_id": str(instance_id),
+            "reply_to": queue.name, "task_id": task_id,
         })
         await asyncio.wait_for(asyncio.shield(writer.opened), timeout=15)
         writer.sender = asyncio.create_task(writer.send_loop())

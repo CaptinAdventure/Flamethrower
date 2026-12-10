@@ -5,6 +5,7 @@
 {% block content %}
     <p>
         <a href="{% url 'task_list' %}" class="hide-popover">← All tasks</a>
+        {% if task.parent %}← <a href="{% url 'task_detail' task.parent.pk %}">#{{ task.parent.pk }} {{ task.parent.title }}</a>{% endif %}
         ← <a href="{% url 'task_detail' task.id %}#next-action">{{ task.title }}</a>
         ← <a href="{% url 'run_activity' task.id architect_run.id %}">Architect run #{{ architect_run.id }}</a>
     </p>

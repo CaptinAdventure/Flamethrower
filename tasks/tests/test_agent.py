@@ -11,7 +11,7 @@ from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, DeferredTask, LinkType, PermissionRequest, RepositorySettings, RunEvent, Task
-from .fake_worker import open_test_worker
+from .fake_worker import open_test_worker, register_test_presence
 
 
 class AgentViewTests(TransactionTestCase):
@@ -969,12 +969,17 @@ class AgentIntegrationTests(TransactionTestCase):
     def setUp(self):
         RepositorySettings.objects.get_or_create(pk=1)
         self.endpoint = AcpEndpoint.objects.create(name="Integration ACP", worker_id="test-12345")
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         patcher = patch("tasks.agent.open_worker", new=open_test_worker)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def set_endpoint_port(self, port):
         AcpEndpoint.objects.filter(pk=self.endpoint.pk).update(worker_id=f"test-{port}")
+        self.endpoint.refresh_from_db()
+        register_test_presence(self.endpoint)
 
     def start_automatic_run(self, task):
         from ..automation import continue_automatic_task

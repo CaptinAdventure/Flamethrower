@@ -10,12 +10,18 @@ from django.urls import reverse
 from ..acp import AcpUnavailable, create_run
 from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..models import AcpEndpoint, AgentRun, Task
+from .fake_worker import register_test_presence
 
 
 class PendingRunTests(TestCase):
     def setUp(self):
         self.primary = AcpEndpoint.objects.create(name="Primary", worker_id="test-12345", session_limit=1)
         self.backup = AcpEndpoint.objects.create(name="Backup", worker_id="test-12346", priority=2, session_limit=1)
+        register_test_presence(self.primary)
+        register_test_presence(self.backup)
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
 
     def task(self, title, endpoint=None):
         values = {}
@@ -204,10 +210,16 @@ class PendingRunTests(TestCase):
 
 
 class ConcurrentClaimsTests(TransactionTestCase):
+    def setUp(self):
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
+
     def test_worker_executes_recorded_prompt_and_continues_workflow(self):
         from ..agent_scheduler import execute_run
 
         endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345")
+        register_test_presence(endpoint)
         task = Task.objects.create(
             title="Run", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
         )
@@ -229,6 +241,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         from ..agent_scheduler import execute_run
 
         endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345", session_limit=1)
+        register_test_presence(endpoint)
         task = Task.objects.create(
             title="Failure", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
         )
@@ -249,6 +262,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
 
     def test_concurrent_claims_never_exceed_session_limit(self):
         endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345", session_limit=1)
+        register_test_presence(endpoint)
         for index in range(2):
             task = Task.objects.create(
                 title=str(index), request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,

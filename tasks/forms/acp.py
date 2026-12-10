@@ -11,6 +11,7 @@ class AcpEndpointForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["worker_id"].help_text = "Must match the RabbitMQ worker's --worker-id."
+        self.fields["session_limit"].help_text = "Maximum for this endpoint; the worker's advertised limit also applies."
 
     def clean(self):
         data = super().clean()

@@ -1,7 +1,11 @@
 <tr
-        class="summary-task-row {% if run_status %}running{% endif %}{% if attention or children_needing_attention %} attention needs-attention{% endif %}{% if task.dependency_reason %} dependency{% endif %}"
+        class="summary-task-row stage-{{ task.stage }} {% if run_status %}running{% endif %}{% if attention or children_needing_attention %} attention needs-attention{% endif %}{% if task.dependency_reason %} dependency{% endif %}"
         data-task-row
-        {% if allow_reorder %}data-priority-row data-task-id="{{ task.id }}" draggable="true"{% endif %}
+        {% if allow_reorder %}
+        data-priority-row
+        data-task-id="{{ task.id }}"
+        draggable="true"
+        {% endif %}
 >
     <td class="task-id">
         {% include "tasks/components/work_type.html" with work_type=task.work_type only %}
@@ -14,8 +18,7 @@
         <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>{{ task.title }}</a>
         {% if children_needing_attention %}
             {% with child=children_needing_attention.0 %}
-                <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>:
-                    {{ child.reason }}{% if children_needing_attention|length > 1 %} (and {{ children_needing_attention|length|add:"-1" }} more){% endif %}</div>
+                <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>: {{ child.reason }}{% if children_needing_attention|length > 1 %} (and {{ children_needing_attention|length|add:"-1" }} more){% endif %}</div>
             {% endwith %}
         {% endif %}
         {% if task.dependency_reason %}

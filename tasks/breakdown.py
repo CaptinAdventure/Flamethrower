@@ -14,6 +14,9 @@ END = "END_FLAMETHROWER_BREAKDOWN"
 BLOCK = re.compile(r"(?:\A|\n)FLAMETHROWER_BREAKDOWN\r?\n(.*?)\r?\nEND_FLAMETHROWER_BREAKDOWN\s*\Z", re.DOTALL)
 
 
+EPIC_CHILD_REVISION_PAUSE = "Epic plan changed. Review and reconcile this task after reapproval."
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -171,7 +174,7 @@ def accept_breakdown(epic, data, run):
                     child.status = Task.Status.READY
                     child.finished = False
                     child.work_cycle += 1
-                if child.automatic_pause_reason.startswith("Epic plan changed"):
+                if child.automatic_pause_reason == EPIC_CHILD_REVISION_PAUSE:
                     child.automatic_pause_reason = ""
                 child.save()
             Approval.objects.create(task=child, kind=Approval.Kind.COMBINED, content=(

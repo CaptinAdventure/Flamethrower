@@ -57,7 +57,7 @@ def external_work_detail(request, task_id, record_id):
     task = get_object_or_404(Task, pk=task_id)
     record = get_object_or_404(ExternalWorkRecord, pk=record_id, task=task)
     stale = (
-        task.version != record.task_version or task.stage_version != record.stage_version
+        task.is_stale(record.task_version, record.stage_version)
         or task.work_cycle != record.work_cycle or task.stage != record.source_stage
         or task.state != record.source_state or task.status != record.source_status or task.finished
     )

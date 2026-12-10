@@ -1,7 +1,7 @@
 import json
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, GateDecision, PermissionRequest, RunEvent, Task
@@ -96,7 +96,7 @@ class AutomationTests(TestCase):
         worker.assert_not_called()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_failed_gate_rework_pauses_for_human_decision(self, worker):
+    def test_failed_testing_rework_returns_to_developer_automatically(self, worker):
         self.task.state = Task.State.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
@@ -108,14 +108,53 @@ class AutomationTests(TestCase):
 
         self.task.refresh_from_db()
         decision = self.task.gate_decisions.get()
-        self.assertEqual(self.task.stage, Task.Stage.TESTING)
-        self.assertEqual(self.task.work_cycle, 0)
-        self.assertIn("manual decision", self.task.automatic_pause_reason)
+        self.assertEqual((self.task.stage, self.task.work_cycle), (Task.Stage.DEVELOPER, 1))
+        self.assertEqual(self.task.automatic_pause_reason, "")
+        self.assertIn("The requested checks ran.", self.task.rework_note)
         self.assertTrue(decision.automatic)
         self.assertFalse(decision.advanced)
         self.assertEqual(decision.source_run, run)
-        self.assertEqual(self.task.runs.count(), 1)
+        developer = self.task.runs.first()
+        self.assertEqual((developer.stage, developer.work_cycle), (Task.Stage.DEVELOPER, 1))
+        self.assertIn("recommended rework", developer.context_snapshot)
+        worker.assert_called_once_with()
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_hold_testing_recommendation_still_pauses(self, worker):
+        self.task.state = Task.State.PLAN_APPROVED
+        self.task.stage = Task.Stage.TESTING
+        self.task.save()
+        run = self.completed_run(Task.Stage.TESTING, self.report("failed", "hold"))
+
+        from ..automation import continue_automatic_run
+
+        continue_automatic_run(run.pk)
+
+        self.task.refresh_from_db()
+        self.assertEqual((self.task.stage, self.task.work_cycle), (Task.Stage.TESTING, 0))
+        self.assertIn("manual decision", self.task.automatic_pause_reason)
         worker.assert_not_called()
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_repeated_automatic_rework_pauses_on_third_return_to_testing(self, worker):
+        self.task.state = Task.State.PLAN_APPROVED
+        self.task.stage = Task.Stage.TESTING
+        self.task.automatic_gate_returns = {Task.Stage.TESTING: 2}
+        self.task.save()
+        from ..automation import continue_automatic_run
+
+        continue_automatic_run(self.completed_run(Task.Stage.TESTING, self.report("failed", "rework")).pk)
+        self.task.refresh_from_db()
+        developer = self.task.runs.first()
+        developer.status = AgentRun.Status.COMPLETED
+        developer.save()
+        RunEvent.objects.create(run=developer, kind="message", content="Done.\nFLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE")
+        continue_automatic_run(developer.pk)
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.TESTING)
+        self.assertIn("third return to Testing", self.task.automatic_pause_reason)
+        self.assertEqual(self.task.runs.count(), 2)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_unverified_gate_rework_pauses_for_human_decision(self, worker):

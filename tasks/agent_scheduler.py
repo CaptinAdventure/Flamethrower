@@ -3,13 +3,13 @@ import logging
 import threading
 
 from django.db import close_old_connections, connection, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
-from .acp import RESERVED_RUN_STATUSES
+from .acp import RESERVED_RUN_STATUSES, worker_capacity
 from .agent import run_agent
 from .architect_checks import investigation_is_current
-from .models import AcpEndpoint, AgentQuestion, AgentRun, RunEvent, Task
+from .models import AcpEndpoint, AgentQuestion, AgentRun, RunEvent, Task, WorkerPresence
 from .questions import QUESTION_PAUSE
 
 logger = logging.getLogger(__name__)
@@ -49,9 +49,14 @@ def claim_next_run():
         endpoints = list(AcpEndpoint.objects.select_for_update().filter(
             enabled=True, last_error="",
         ).order_by("priority", "id"))
+        from flamethrower.rabbit_presence import discovery_available
+
+        presences = {p.worker_id: p for p in WorkerPresence.objects.filter(worker_id__in=[e.worker_id for e in endpoints])}
+        now = timezone.now()
+        discovery = discovery_available()
         for run in AgentRun.objects.select_for_update().filter(
             status=AgentRun.Status.PENDING, cancel_requested=False,
-        ).select_related("task").order_by("id"):
+        ).filter(Q(dispatch_after__isnull=True) | Q(dispatch_after__lte=now)).select_related("task").order_by("id"):
             task = run.task
             if task is None and run.stage == AgentRun.PROJECT and not investigation_is_current(run):
                 run.status = AgentRun.Status.CANCELLED
@@ -91,14 +96,20 @@ def claim_next_run():
             for endpoint in endpoints:
                 if run.acp_endpoint_id is not None and run.acp_endpoint_id != endpoint.pk:
                     continue
+                presence = presences.get(endpoint.worker_id)
+                limit, reason = worker_capacity(endpoint, presence, discovery=discovery, now=now)
+                if reason:
+                    continue
                 count = AgentRun.objects.filter(
                     acp_endpoint=endpoint, status__in=RESERVED_RUN_STATUSES,
                 ).count()
-                if count >= endpoint.session_limit:
+                if count >= limit:
                     continue
                 run.acp_endpoint = endpoint
+                run.worker_instance_id = presence.instance_id
+                run.dispatch_after = None
                 run.status = AgentRun.Status.RUNNING
-                run.save(update_fields=["acp_endpoint", "status"])
+                run.save(update_fields=["acp_endpoint", "worker_instance_id", "dispatch_after", "status"])
                 return run
     return None
 
@@ -113,7 +124,7 @@ def execute_run(run):
             asyncio.run(run_agent(run.pk, run.initial_prompt, endpoint.pk, run.stage))
             from .automation import continue_automatic_run
 
-            if run.task_id is not None:
+            if run.task_id is not None and not AgentRun.objects.filter(pk=run.pk, status=AgentRun.Status.PENDING).exists():
                 continue_automatic_run(run.pk)
         except Exception as error:
             logger.exception("Agent worker for run %s failed", run.pk)

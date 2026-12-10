@@ -4,12 +4,12 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 
 from ..automation import continue_automatic_task
 from ..models import AcpEndpoint, AgentRun, Task
-from ..views import priority_order_token
+from ..views.board import priority_order_token
 
 
 class TaskMetadataTests(TestCase):

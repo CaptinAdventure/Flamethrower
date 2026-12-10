@@ -1,7 +1,7 @@
 import ipaddress
 
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
@@ -24,7 +24,7 @@ class AcpEndpoint(models.Model):
     name = models.CharField(max_length=100, unique=True)
     worker_id = models.CharField(max_length=64, unique=True)
     priority = models.PositiveIntegerField(default=1)
-    session_limit = models.PositiveIntegerField(default=1, validators=[MinValueValidator(1), MaxValueValidator(1)])
+    session_limit = models.PositiveIntegerField(default=5, validators=[MinValueValidator(1)])
     enabled = models.BooleanField(default=True)
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_success_at = models.DateTimeField(null=True, blank=True)
@@ -62,6 +62,10 @@ class WorkerPresence(models.Model):
     worker_id = models.CharField(max_length=64, unique=True)
     instance_id = models.UUIDField()
     version = models.PositiveSmallIntegerField()
+    session_limit = models.PositiveIntegerField(null=True, blank=True)
+    os = models.CharField(max_length=64, null=True, blank=True)
+    hostname = models.CharField(max_length=1024, null=True, blank=True)
+    project_folder = models.TextField(null=True, blank=True)
     last_seen = models.DateTimeField()
 
 
@@ -109,6 +113,8 @@ class AgentRun(models.Model):
     initial_prompt = models.TextField(null=True, blank=True)
     status = models.CharField(max_length=32, choices=Status.choices, default=Status.PENDING)
     session_id = models.CharField(max_length=255, blank=True)
+    worker_instance_id = models.UUIDField(null=True, blank=True)
+    dispatch_after = models.DateTimeField(null=True, blank=True)
     acp_host = models.CharField(max_length=255, blank=True)
     acp_port = models.PositiveIntegerField(null=True, blank=True)
     stop_reason = models.CharField(max_length=255, blank=True)

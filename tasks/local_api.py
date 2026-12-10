@@ -78,6 +78,10 @@ def health(request):
 def resource(request, operations, **path_values):
     if not authorized(request):
         return JsonResponse({"error": "Unauthorized."}, status=401)
+    return dispatch_resource(request, operations, **path_values)
+
+
+def dispatch_resource(request, operations, **path_values):
     operation_name = operations.get(request.method)
     if operation_name is None:
         response = JsonResponse({"error": "Method not allowed."}, status=405)

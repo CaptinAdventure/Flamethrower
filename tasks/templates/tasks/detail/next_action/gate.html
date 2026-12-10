@@ -1,6 +1,6 @@
 {% load markdown_rendering %}
 
-{% if latest_decision %}
+{% if latest_decision and not latest_decision.automatic or latest_decision and latest_decision.source_run_id != current_report.run.id %}
     <section class="card">
         <h2>Recorded evidence</h2>
 
@@ -22,6 +22,12 @@
             </h2>
 
             <div class="markdown">{{ current_report.recommendation.summary|render_markdown }}</div>
+
+            {% if current_report.narrative %}
+                <h3>Additional agent report</h3>
+                <p>This text was supplied outside the structured recommendation.</p>
+                <div class="markdown">{{ current_report.narrative|render_markdown }}</div>
+            {% endif %}
 
             <h3>Evidence</h3>
             <div class="markdown">{{ current_report.recommendation.evidence|render_markdown }}</div>
@@ -186,7 +192,7 @@
                     {% if current_report.recommendation.recommendation == 'rework' %} (Agent recommended){% endif %}
                 </a>{% endif %}
 
-                {% if not busy and not acp_issue %}
+                {% if not acp_issue %}
                     <a class="button secondary" href="?next_action=run#next-action">
                         {% if current_run.stage == task.stage %}
                             Rerun

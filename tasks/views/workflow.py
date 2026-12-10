@@ -15,7 +15,6 @@ from ..models import AgentRun, Approval, GateDecision, Task
 from ..recommendations import final_agent_report, recommendation_evidence
 from .api_support import action_error
 from .detail import task_detail
-from .planning import refine_plan, use_architect_plan
 
 
 def completed_developer_run(task, run):
@@ -88,10 +87,7 @@ def continue_task(request, task_id):
         return render(request, "tasks/error.html", {"message": "Invalid workflow continuation request."}, status=400)
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-        if (
-            task.version != form.cleaned_data["version"]
-            or task.stage_version != form.cleaned_data["stage_version"]
-        ):
+        if task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"]):
             return render(request, "tasks/error.html", {"message": "The task changed. Reload before continuing the workflow."}, status=409)
         current_run = task.runs.first()
         reason = workflow_continue_block_reason(task, current_run)
@@ -222,8 +218,7 @@ def start_run(request, task_id):
         if workflow_action_blocked(task):
             return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before starting a manual run."}, status=409)
         if (
-            not version_form.is_valid() or task.version != version_form.cleaned_data["version"]
-            or task.stage_version != version_form.cleaned_data["stage_version"]
+            not version_form.is_valid() or task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"])
             or task.state != Task.State.PLAN_APPROVED or task.finished
             or task.status != Task.Status.READY
             or task.stage not in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW)
@@ -264,28 +259,29 @@ def finish_task(request, task_id):
     return render(request, "tasks/error.html", {"message": "Record the current gate result before finishing."}, status=409)
 
 def save_gate_decision(task, form, source_run=None, *, actor="human"):
+    """Record the gate decision; return an error message, or "" when saved."""
+    advance = form.cleaned_data["action"] == "advance"
     if task.kind == Task.Kind.EPIC:
         from ..dependencies import epic_gate_ready
 
-        if not epic_gate_ready(task) or (
-            form.cleaned_data["action"] == "advance" and (
-                form.cleaned_data["result"] != GateDecision.Result.PASSED
-                or task.gate_decisions.filter(
-                    stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
-                    result__in=(GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED), advanced=False,
-                ).exists()
-            )
-        ):
-            return False
+        if not epic_gate_ready(task):
+            return "Every child task must be finished or abandoned before recording the epic gate."
+        if advance and form.cleaned_data["result"] != GateDecision.Result.PASSED:
+            return "An epic can only advance with a passed result; it cannot be waived."
+        if advance and task.gate_decisions.filter(
+            stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
+            result=GateDecision.Result.FAILED, advanced=False,
+        ).exists():
+            return "This epic failed the gate. Amend or add child tasks before passing it."
     else:
         from ..dependencies import execution_block_reason
 
-        if execution_block_reason(task):
-            return False
-    advance = form.cleaned_data["action"] == "advance"
+        reason = execution_block_reason(task)
+        if reason:
+            return reason
     next_stage = gate_advance_stage(task) if advance else task.stage
     if advance and task.status != Task.Status.READY:
-        return False
+        return "Only a ready task can advance."
     changed = Task.objects.filter(
         pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage, finished=False,
         version=form.cleaned_data["version"], stage_version=form.cleaned_data["stage_version"],
@@ -296,7 +292,7 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
         stage_version=F("stage_version") + 1, updated_at=timezone.now(),
     )
     if not changed:
-        return False
+        return "The task changed or a run needs attention. Reload before recording the gate."
     GateDecision.objects.create(
         task=task, source_run=source_run, stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
         result=form.cleaned_data["result"], evidence=form.cleaned_data["evidence"],
@@ -305,7 +301,7 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
     if next_stage == Task.Stage.FINISHED:
         who = "MCP agent" if actor == "mcp" else "Human"
         Approval.objects.create(task=task, kind=Approval.Kind.FINISH, content=f"{who} recorded the {task.get_stage_display()} gate and marked the task finished.")
-    return True
+    return ""
 
 
 def gate_saved_response(request, task, form):
@@ -342,8 +338,9 @@ def record_gate(request, task_id, *, actor="human"):
             return action_error(request, "The workflow is already advancing. Wait for it to pause before recording a manual gate result.", 409)
         if task.stage not in (Task.Stage.TESTING, Task.Stage.REVIEW):
             return action_error(request, "There is no testing or review gate to record.", 409)
-        if not save_gate_decision(task, form, actor=actor):
-            return action_error(request, "The task changed or a run needs attention. Reload before recording the gate.", 409)
+        error = save_gate_decision(task, form, actor=actor)
+        if error:
+            return action_error(request, error, 409)
     return gate_saved_response(request, task, form)
 
 @require_POST
@@ -380,8 +377,9 @@ def accept_recommendation(request, task_id):
         })
         if not decision_form.is_valid():
             return render(request, "tasks/error.html", {"message": "The recommendation could not be recorded."}, status=400)
-        if not save_gate_decision(task, decision_form, source_run=run):
-            return render(request, "tasks/error.html", {"message": "The task changed or a run needs attention. Reload before accepting."}, status=409)
+        error = save_gate_decision(task, decision_form, source_run=run)
+        if error:
+            return render(request, "tasks/error.html", {"message": error}, status=409)
     return gate_saved_response(request, task, decision_form)
 
 @require_POST

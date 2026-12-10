@@ -15,7 +15,22 @@ if ! "$venv_python" -c 'import flamethrower, aio_pika, acp' 2>/dev/null; then
     "$venv_python" -m pip install -e "$root"
 fi
 
-connection_file="$root/.amqpconnection"
+storage="$project/.flamethrower"
+if [ -L "$storage" ]; then
+    echo "Refusing symlinked storage directory: $storage" >&2
+    exit 1
+fi
+(umask 077; mkdir -p "$storage")
+[ -e "$storage/.gitignore" ] || printf '*\n' > "$storage/.gitignore"
+connection_file="$storage/.amqpconnection"
+if [ -L "$connection_file" ]; then
+    echo "Refusing symlinked connection file: $connection_file" >&2
+    exit 1
+fi
+if [ ! -e "$connection_file" ] && [ -f "$project/.amqpconnection" ] && [ ! -L "$project/.amqpconnection" ]; then
+    mv "$project/.amqpconnection" "$connection_file"
+    chmod 600 "$connection_file"
+fi
 url=""
 [ -f "$connection_file" ] && url="$(tr -d '\r\n' < "$connection_file")"
 until [[ "$url" =~ ^amqps?:// ]]; do
@@ -27,6 +42,7 @@ until [[ "$url" =~ ^amqps?:// ]]; do
     fi
 done
 export FLAMETHROWER_RABBITMQ_URL="$url"
+cd "$project"
 
 worker_id="worker-$(hostname | tr '[:upper:]' '[:lower:]')"
 echo "Starting worker '$worker_id' for $project"

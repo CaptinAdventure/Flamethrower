@@ -15,7 +15,9 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST, require_safe
 
-from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status, unmatched_worker_presences
+from flamethrower.rabbit_transport import WorkerCapacityUnavailable, WorkerUnavailableBeforeStart
+
+from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status, unmatched_worker_presences, worker_capacity
 from ..forms import AcpEndpointForm, SafeReadPathsForm
 from ..models import AcpEndpoint, AgentRun, RepositorySettings, WorkerPresence
 from ..mcp_permissions import valid_mcp_kind
@@ -44,12 +46,12 @@ def agent_mcp_configuration(request):
             "flamethrower": {
                 "type": "local",
                 "command": str(command),
-                "args": [str(settings.PROJECT_PATH)],
             },
         },
     }
     return HttpResponse(
-        "Restart after saving; keep Flamethrower running.\n\n"
+        "The MCP server uses its working directory as the project. Restart or reload the client after saving; "
+        "keep Flamethrower running. To use a different project, add its absolute path as an argument.\n\n"
         + json.dumps(config, indent=2, ensure_ascii=False) + "\n",
         content_type="text/plain; charset=utf-8",
     )
@@ -81,12 +83,15 @@ def acp_list(request, safe_read_paths_form=None):
     rows = []
     for endpoint in endpoints:
         reserved_runs = current_runs[endpoint.pk]
+        presence = presences.get(endpoint.worker_id)
+        capacity, capacity_reason = worker_capacity(endpoint, presence, discovery=available)
         rows.append({
             "endpoint": endpoint,
             "runs": reserved_runs,
-            "status": endpoint_status(endpoint, len(reserved_runs)),
-            "presence": presences.get(endpoint.worker_id),
-            "presence_status": presence_status(presences.get(endpoint.worker_id)),
+            "status": capacity_reason if endpoint.enabled and capacity_reason else endpoint_status(endpoint, len(reserved_runs), limit=capacity),
+            "presence": presence,
+            "presence_status": presence_status(presence),
+            "capacity": capacity,
         })
     unknown_workers = [
         {"presence": presence, "status": presence_status(presence)}
@@ -138,6 +143,7 @@ def acp_list(request, safe_read_paths_form=None):
         "unknown_workers": unknown_workers,
         "usage_period_start": usage_period_start,
         "allow_safe_operations": repository_settings.allow_safe_operations,
+        "permission_judge_enabled": settings.PERMISSION_JUDGE_ENABLED,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
         "worker_allowed_command_prefixes": repository_settings.worker_allowed_command_prefixes,
         "allowed_mcp_tools": repository_settings.allowed_mcp_tools,
@@ -165,7 +171,8 @@ def acp_add_discovered(request, presence_id):
         name = f"{base} ({suffix})"
         suffix += 1
     try:
-        AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, session_limit=1, enabled=True)
+        with transaction.atomic():
+            AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, enabled=True)
     except IntegrityError:
         return render(request, "tasks/error.html", {"message": "This worker or endpoint name was added concurrently. Refresh and retry."}, status=409)
     messages.success(request, "Worker approved and enabled. It can now receive runs.")
@@ -287,7 +294,7 @@ def acp_create(request):
     form = AcpEndpointForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         try:
-            endpoint = form.save()
+            form.save()
         except IntegrityError:
             form.add_error(None, "An ACP with this name or worker ID already exists.")
         else:
@@ -340,6 +347,12 @@ def acp_check(request, endpoint_id):
         return render(request, "tasks/error.html", {
             "message": "Enable this ACP before checking its connection.",
         }, status=409)
+    from flamethrower.rabbit_presence import discovery_available
+
+    presence = WorkerPresence.objects.filter(worker_id=endpoint.worker_id).first()
+    _, reason = worker_capacity(endpoint, presence, discovery=discovery_available())
+    if reason:
+        return render(request, "tasks/error.html", {"message": reason}, status=409)
     if AgentRun.objects.filter(
         acp_endpoint=endpoint, status__in=RESERVED_RUN_STATUSES,
     ).exists():
@@ -348,6 +361,10 @@ def acp_check(request, endpoint_id):
         }, status=409)
     try:
         check_endpoint_connection(endpoint)
+    except WorkerCapacityUnavailable:
+        messages.error(request, "The worker is busy; try the connection check again when capacity is available.")
+    except WorkerUnavailableBeforeStart as error:
+        messages.error(request, str(error))
     except Exception as error:
         logger.exception("ACP endpoint check failed for endpoint %s", endpoint.pk)
         messages.error(request, f"ACP connection check failed: {error}")

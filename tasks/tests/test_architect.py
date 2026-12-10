@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 from asgiref.sync import async_to_sync
 
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
 from ..models import AcpEndpoint, AgentRun, Approval, DeferredTask, PermissionRequest, RunEvent, Task
 from .test_agent import FakeACPServer
-from .fake_worker import open_test_worker
+from .fake_worker import open_test_worker, register_test_presence
 
 
 class ArchitectWorkflowTests(TestCase):
@@ -288,22 +288,23 @@ class StructuredArchitectTests(TestCase):
         check = self.finish_proposal()
         urls = [reverse("task_detail", args=[self.task.pk]), reverse("run_activity", args=[self.task.pk, self.run.pk])]
 
-        def assert_badges(running, ongoing):
+        def assert_badge(label):
             for url in urls:
                 page = self.client.get(url)
-                self.assertContains(page, '<span class="badge">Running</span>', count=running)
-                self.assertContains(page, '<span class="badge">On-Going</span>', count=ongoing)
+                for candidate in ("Unresolved", "Running", "In&nbsp;Progress"):
+                    self.assertContains(page, f'<span class="badge">{candidate}</span>',
+                                        count=int(candidate == label), html=True)
 
-        assert_badges(0, 0)
+        assert_badge("Unresolved")
         for status, answer in (("running", ""), ("running", ""), ("completed", ""),
                                ("completed", "Evidence"), ("completed", "More evidence")):
             analyst = AgentRun.objects.create(stage="project", task_version=0, status=status, request_snapshot="", plan_snapshot="")
             ArchitectInvestigation.objects.create(proposal_check=check, run=analyst)
             if answer:
                 RunEvent.objects.create(run=analyst, kind="message", content=f"FLAMETHROWER_PROJECT_ANSWER\n{answer}\nEND_FLAMETHROWER_PROJECT_ANSWER")
-        assert_badges(1, 1)
+        assert_badge("Running")
         AgentRun.objects.filter(architect_investigation__proposal_check=check, status="running").update(status="completed")
-        assert_badges(0, 1)
+        assert_badge("In&nbsp;Progress")
 
     def test_json_validation_and_proposal_creation(self):
         from ..recommendations import architect_plan, structured_architect_plan
@@ -384,7 +385,7 @@ class StructuredArchitectTests(TestCase):
                 page = self.client.get(url)
                 self.assertEqual(b'class="architect-check-row unresolved running"' in page.content, expected)
             detail = self.client.get(reverse("architect_check_detail", args=[self.task.pk, check.pk]))
-            self.assertEqual(b'class="field unresolved running"' in detail.content, expected)
+            self.assertEqual(b'class="card unresolved running"' in detail.content, expected)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_investigation_human_decisions_and_approval_preserve_evidence(self, wake):
@@ -473,6 +474,11 @@ class StructuredArchitectTests(TestCase):
 
 
 class ArchitectAnalystProtocolTests(TransactionTestCase):
+    def setUp(self):
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
+
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_investigation_runs_independently_and_retains_its_answer(self, wake):
         from ..agent import run_agent, save_event
@@ -480,6 +486,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         from ..deferred import complete_run
 
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        register_test_presence(endpoint)
         task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
         architect = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it",
@@ -529,9 +536,11 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         from ..agent import run_agent, save_event
 
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
+        presence = register_test_presence(endpoint)
         task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
         run = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it", plan_snapshot="", status="running",
+            worker_instance_id=presence.instance_id,
         )
         data = {
             "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
@@ -606,6 +615,9 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
     def setUp(self):
         from ..agent_scheduler import start_scheduler, wake_scheduler
 
+        discovery = patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+        discovery.start()
+        self.addCleanup(discovery.stop)
         patcher = patch("tasks.agent.open_worker", new=open_test_worker)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -627,7 +639,9 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
             self.assertFalse(worker.is_alive())
 
     def endpoint(self, port):
-        return AcpEndpoint.objects.create(name="Integration ACP", worker_id=f"test-{port}")
+        endpoint = AcpEndpoint.objects.create(name="Integration ACP", worker_id=f"test-{port}")
+        register_test_presence(endpoint)
+        return endpoint
 
     def test_acp_proposal_can_be_reviewed_and_approved(self):
         message = "FLAMETHROWER_ARCHITECT_PLAN\nImplement the approved request.\nEND_FLAMETHROWER_ARCHITECT_PLAN"

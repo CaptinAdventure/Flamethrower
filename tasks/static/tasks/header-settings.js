@@ -4,19 +4,25 @@
   const summary = disclosure.querySelector("summary");
   const pendingIndicators = disclosure.querySelectorAll("[data-pending-indicator]");
   const statusUrl = disclosure.dataset.pendingStatusUrl;
+  let requestNumber = 0;
+  let lastAppliedRequest = 0;
 
   const refreshPendingStatus = async () => {
+    const currentRequest = ++requestNumber;
     try {
       const response = await fetch(statusUrl, {
         headers: { Accept: "application/json" },
         credentials: "same-origin",
         cache: "no-store",
       });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error(`Pending ACP status request failed: ${response.status}`);
       const status = await response.json();
-      if (typeof status.pending !== "boolean") return;
+      if (typeof status.pending !== "boolean") throw new Error("Invalid pending ACP status response");
+      if (currentRequest < lastAppliedRequest) return;
       for (const indicator of pendingIndicators) indicator.hidden = !status.pending;
-    } catch (_) {
+      lastAppliedRequest = currentRequest;
+    } catch (error) {
+      console.warn("Could not refresh pending ACP status", error);
     }
   };
 

@@ -4,6 +4,7 @@ import hmac
 import http.client
 import json
 import math
+import os
 import secrets
 import time
 from pathlib import Path
@@ -44,14 +45,23 @@ def request_json(connection, endpoint, data, headers=None, *, method="POST"):
 
 def call_api(endpoint, data, *, method="POST"):
     storage = project_path / ".flamethrower"
-    if storage.is_symlink():
-        raise RuntimeError(f"Refusing symlinked project storage: {storage}")
+    connection_file = os.environ.get("FLAMETHROWER_API_CONNECTION")
+    path = Path(connection_file) if connection_file else storage / "server.json"
+    if connection_file and not path.is_absolute():
+        raise RuntimeError("The worker connection file must be an absolute path.")
+    if storage.is_symlink() or path.is_symlink():
+        raise RuntimeError(f"Refusing symlinked project storage or runtime record: {path}")
     try:
-        record = read_runtime_record(storage / "server.json")
+        record = read_runtime_record(path)
     except (OSError, ValueError) as error:
         raise RuntimeError(f"Cannot read Flamethrower runtime record: {error}") from error
     if record is None:
-        raise RuntimeError("Flamethrower is not running for this project: server.json is missing.")
+        if connection_file:
+            raise RuntimeError("The worker gateway connection file is missing.")
+        raise RuntimeError(
+            f"Flamethrower runtime record is missing for project {project_path}. "
+            "Check the MCP server's project argument and start Flamethrower for that project."
+        )
     if "token" not in record:
         raise RuntimeError("The runtime record has no API token. Restart Flamethrower.")
     try:
@@ -124,36 +134,40 @@ def read_task_comments(task_id: int, nickname: str, only_for_me: bool = False) -
     return task_operation("read_comments", task_id=task_id, nickname=nickname, only_for_me=only_for_me)
 
 
-@server.tool()
-def wait_for_task_comments(task_id: int, nickname: str, timeout: float = 30, only_for_me: bool = False) -> dict:
-    """Poll for new comments from others for up to 50 seconds; timeout returns an empty result."""
+def _poll(read, done, timeout):
+    """Call read every half second until done(result) or timeout; return (last result, done)."""
     if not math.isfinite(timeout) or not 0 <= timeout <= 50:
         raise ValueError("timeout must be between 0 and 50 seconds.")
     deadline = time.monotonic() + timeout
     while True:
-        result = read_task_comments(task_id, nickname, only_for_me)
-        if any(row["sender"] != nickname for row in result["results"]):
-            return result
+        result = read()
+        if done(result):
+            return result, True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return {**result, "results": []}
+            return result, False
         time.sleep(min(.5, remaining))
+
+
+@server.tool()
+def wait_for_task_comments(task_id: int, nickname: str, timeout: float = 30, only_for_me: bool = False) -> dict:
+    """Poll for new comments from others for up to 50 seconds; timeout returns an empty result."""
+    result, found = _poll(
+        lambda: read_task_comments(task_id, nickname, only_for_me),
+        lambda result: any(row["sender"] != nickname for row in result["results"]),
+        timeout,
+    )
+    return result if found else {**result, "results": []}
 
 
 @server.tool()
 def wait_for_task_reply(task_id: int, nickname: str, comment_id: int, timeout: float = 30) -> dict:
     """Wait for the first direct reply without advancing the read cursor."""
-    if not math.isfinite(timeout) or not 0 <= timeout <= 50:
-        raise ValueError("timeout must be between 0 and 50 seconds.")
-    deadline = time.monotonic() + timeout
-    while True:
-        result = task_operation("read_comments", task_id=task_id, nickname=nickname, reply_to=comment_id)
-        if result["results"]:
-            return result
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return result
-        time.sleep(min(.5, remaining))
+    return _poll(
+        lambda: task_operation("read_comments", task_id=task_id, nickname=nickname, reply_to=comment_id),
+        lambda result: bool(result["results"]),
+        timeout,
+    )[0]
 
 
 @server.tool()

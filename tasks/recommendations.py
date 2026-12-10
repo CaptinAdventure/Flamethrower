@@ -3,7 +3,8 @@ import re
 
 
 _BLOCK = re.compile(
-    r"(?:\A|\n)FLAMETHROWER_GATE_RECOMMENDATION\r?\n(.*?)\r?\nEND_FLAMETHROWER_GATE_RECOMMENDATION\s*\Z",
+    r"(?<![A-Za-z0-9_])FLAMETHROWER_GATE_RECOMMENDATION\s*(?=\{)"
+    r"(.*?)\s*(?:END_FLAMETHROWER_GATE_RECOMMENDATION)?\s*\Z",
     re.DOTALL,
 )
 _ARCHITECT_BLOCK = re.compile(
@@ -160,7 +161,12 @@ def final_agent_report(events):
     text = "".join(reversed(chunks)).strip()
     match = _BLOCK.search(text)
     recommendation = None
-    if match and unique_marker_lines(text, "FLAMETHROWER_GATE_RECOMMENDATION", "END_FLAMETHROWER_GATE_RECOMMENDATION"):
+    work_summary = None
+    narrative = ""
+    if match and not any(
+        line in ("FLAMETHROWER_GATE_RECOMMENDATION", "END_FLAMETHROWER_GATE_RECOMMENDATION")
+        for line in text[:match.start()].splitlines()
+    ):
         try:
             data = json.loads(match.group(1))
         except json.JSONDecodeError:
@@ -175,7 +181,34 @@ def final_agent_report(events):
                 }
                 if data["recommendation"] in allowed.get(data["result"], ()):
                     recommendation = {key: data[key].strip() for key in fields}
-    return {"text": text, "recommendation": recommendation}
+                    narrative = text[:match.start()].strip()
+            work_summary = parse_work_summary(data.get("work_summary"))
+    return {"text": text, "recommendation": recommendation, "work_summary": work_summary, "narrative": narrative}
+
+
+def parse_work_summary(data):
+    def valid_text(value):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= 2000
+
+    if not isinstance(data, dict) or set(data) != {"overview", "highlights", "limitations"}:
+        return None
+    highlights = data["highlights"]
+    if (
+        not valid_text(data["overview"]) or not valid_text(data["limitations"])
+        or not isinstance(highlights, list) or len(highlights) > 6
+    ):
+        return None
+    fields = ("title", "detail", "evidence", "how_to_see")
+    if not all(
+        isinstance(item, dict) and set(item) == set(fields) and all(valid_text(item[key]) for key in fields)
+        for item in highlights
+    ):
+        return None
+    return {
+        "overview": data["overview"].strip(),
+        "highlights": [{key: item[key].strip() for key in fields} for item in highlights],
+        "limitations": data["limitations"].strip(),
+    }
 
 
 def recommendation_evidence(run, recommendation):

@@ -9,7 +9,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from ..architect_tasks import LINK, QUERY, architect_task_context, handle_task_block, parse_task_block
 from ..models import AcpEndpoint, AgentRun, LinkType, Task, TaskLink, TaskLinkEvent
 from ..recommendations import architect_plan, final_agent_report
-from .fake_worker import open_test_worker
+from .fake_worker import open_test_worker, register_test_presence
 
 
 def block(marker, items):
@@ -180,8 +180,9 @@ class TaskProtocolACPServer:
 
 
 class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
     @patch("tasks.automation.continue_automatic_run")
-    def test_query_link_and_plan_continue_same_session(self, continuation):
+    def test_query_link_and_plan_continue_same_session(self, continuation, _available):
         from ..acp import create_run
         from ..agent_scheduler import start_scheduler
 
@@ -195,6 +196,7 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
         server = TaskProtocolACPServer(other.pk)
         server.thread.start()
         endpoint = AcpEndpoint.objects.create(name="Endpoint", worker_id=f"test-{server.port}")
+        register_test_presence(endpoint)
         run = create_run(
             task, stage=Task.Stage.ARCHITECT, task_version=task.version,
             request_snapshot=task.request, plan_snapshot="",

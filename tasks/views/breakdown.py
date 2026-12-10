@@ -7,8 +7,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from ..acp import AcpUnavailable, create_run
-from ..breakdown import accept_breakdown, parse_breakdown, unique_object
-from ..models import AgentRun, Task
+from ..breakdown import EPIC_CHILD_REVISION_PAUSE, accept_breakdown, parse_breakdown, unique_object
+from ..models import AgentRun, Approval, Task
 from ..recommendations import final_agent_report
 
 
@@ -38,12 +38,23 @@ def current_breakdown(task):
     return {"run": run, "data": data, "links": links, "text": json.dumps(data, ensure_ascii=False, indent=2)}
 
 
+def submitted_breakdown(request, task):
+    """Return the current proposal if the form was rendered for it, otherwise None."""
+    proposal = current_breakdown(task)
+    if (
+        not proposal or request.POST.get("run_id") != str(proposal["run"].pk)
+        or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
+    ):
+        return None
+    return proposal
+
+
 @require_POST
 def approve_breakdown(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-        proposal = current_breakdown(task)
-        if not proposal or request.POST.get("run_id") != str(proposal["run"].pk) or request.POST.get("version") != str(task.version) or request.POST.get("stage_version") != str(task.stage_version):
+        proposal = submitted_breakdown(request, task)
+        if not proposal:
             return render(request, "tasks/error.html", {"message": "The breakdown changed. Reload before approving."}, status=409)
         try:
             mode = request.POST.get("approval_mode", "json")
@@ -75,8 +86,8 @@ def refine_breakdown(request, task_id):
         return render(request, "tasks/error.html", {"message": "Provide feedback of 1–20000 characters."}, status=400)
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-        proposal = current_breakdown(task)
-        if not proposal or request.POST.get("run_id") != str(proposal["run"].pk) or request.POST.get("version") != str(task.version) or request.POST.get("stage_version") != str(task.stage_version):
+        proposal = submitted_breakdown(request, task)
+        if not proposal:
             return render(request, "tasks/error.html", {"message": "The breakdown changed. Reload before refining."}, status=409)
         try:
             run = create_run(
@@ -107,8 +118,7 @@ def reconcile_breakdown(request, task_id):
             task.kind != Task.Kind.EPIC or task.state != Task.State.PLAN_APPROVED
             or task.stage not in (Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
             or task.status != Task.Status.READY or task.finished
-            or request.POST.get("version") != str(task.version)
-            or request.POST.get("stage_version") != str(task.stage_version)
+            or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
             or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
             or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
         ):
@@ -130,4 +140,57 @@ def reconcile_breakdown(request, task_id):
     from ..automation import _launch
 
     _launch(run)
+    return redirect("task_detail", task_id=task_id)
+
+
+@require_POST
+def revise_plan(request, task_id):
+    feedback = request.POST.get("feedback", "").strip()
+    if len(feedback) > 20000:
+        return render(request, "tasks/error.html", {"message": "Revision guidance must be at most 20000 characters."}, status=400)
+    with transaction.atomic():
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        if connection.vendor == "sqlite":
+            Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+        if (
+            task.kind != Task.Kind.EPIC or task.state != Task.State.PLAN_APPROVED
+            or task.stage not in (Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
+            or task.status != Task.Status.READY or task.finished
+            or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
+            or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+            or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+        ):
+            return render(request, "tasks/error.html", {"message": "Stop and resolve epic and child runs, then reload before revising the plan."}, status=409)
+        task.state = Task.State.SCOPE_APPROVED
+        task.stage = Task.Stage.ARCHITECT
+        task.version += 1
+        task.stage_version += 1
+        task.work_cycle += 1
+        task.automatic_pause_reason = ""
+        task.automatic_gate_returns = {}
+        task.save(update_fields=[
+            "state", "stage", "version", "stage_version", "work_cycle",
+            "automatic_pause_reason", "automatic_gate_returns", "updated_at",
+        ])
+        task.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).update(
+            automatic_pause_reason=EPIC_CHILD_REVISION_PAUSE,
+        )
+        Approval.objects.create(task=task, kind=Approval.Kind.STAGE, content=(
+            "Human reopened the approved plan for revision." + (f"\n\n{feedback}" if feedback else "")
+        ))
+        run = None
+        if feedback:
+            try:
+                run = create_run(
+                    task, stage=Task.Stage.ARCHITECT, task_version=task.version, work_cycle=task.work_cycle,
+                    request_snapshot=f"{task.title}\n\n{task.request}", plan_snapshot=task.plan,
+                    context_snapshot=f"Human requested a revision of the approved plan:\n{feedback}",
+                )
+            except AcpUnavailable as error:
+                transaction.set_rollback(True)
+                return render(request, "tasks/error.html", {"message": str(error)}, status=409)
+    if run:
+        from ..automation import _launch
+
+        _launch(run)
     return redirect("task_detail", task_id=task_id)

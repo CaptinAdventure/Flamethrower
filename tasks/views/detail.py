@@ -1,7 +1,6 @@
 import hashlib
 import json
 import shlex
-from django.conf import settings
 from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -9,7 +8,7 @@ from django.urls import reverse
 
 from .activity import tool_call_summary
 from .planning import current_architect_proposal
-from ..acp import task_acp_state
+from ..acp import pending_capacity, task_acp_state
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
@@ -145,36 +144,66 @@ def run_attention_context(current_run, question_form=None, question_form_questio
     }
 
 
-def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None):
-    from .breakdown import current_breakdown
-    from ..dependencies import execution_block_reason
+EPIC_LANES = (
+    ("waiting", "Waiting"),
+    ("planning", "Planning"),
+    ("development", "Development"),
+    ("testing", "Testing"),
+    ("done", "Done"),
+)
 
-    task = get_object_or_404(Task, pk=task_id)
-    children = list(task.children.select_related("parent", "work_type").order_by("pk"))
+
+def _child_lane(child):
+    if child.status in (Task.Status.DONE, Task.Status.ABANDONED):
+        return "done"
+    if child.status != Task.Status.READY or child.dependency_reason:
+        return "waiting"
+    if child.stage in (Task.Stage.DRAFT, Task.Stage.ARCHITECT):
+        return "planning"
+    if child.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+        return "testing"
+    return "development"
+
+
+def _epic_swimlanes(children):
+    """Group an epic's children into status lanes with their attention and live run state."""
+    from .board import child_attention
+
+    lanes = {key: {"key": key, "label": label, "children": []} for key, label in EPIC_LANES}
     for child in children:
-        child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
-    runs = task.runs.select_related("acp_endpoint")
-    current_run = runs.first()
-    selected_run = request.GET.get("run") if request.method == "GET" else None
-    if selected_run is not None:
-        try:
-            run = get_object_or_404(runs, pk=int(selected_run))
-        except ValueError:
-            raise Http404
-        return redirect("run_activity", task_id=task.pk, run_id=run.pk)
-    acp_state = task_acp_state(task)
-    blocking_run = acp_state["blocking_run"]
-    stage_initial = {"version": task.version, "stage_version": task.stage_version}
-    current_report = None
-    developer_report = ""
-    developer_ready = bool(
-        task.stage == Task.Stage.DEVELOPER and task.state == Task.State.PLAN_APPROVED
-        and current_run and current_run.stage == Task.Stage.DEVELOPER
-        and current_run.status == AgentRun.Status.COMPLETED
-        and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
-    )
-    if developer_ready:
-        developer_report = final_agent_report(list(current_run.events.all()))["text"]
+        run = next(iter(child.runs.all()), None)
+        lanes[_child_lane(child)]["children"].append({
+            "task": child,
+            "attention": child_attention(child),
+            "run_status": run.get_status_display() if run and run.status in AgentRun.ACTIVE else "",
+        })
+    return list(lanes.values())
+
+
+def _workflow_steps(task):
+    stages = [
+        (Task.Stage.DRAFT, "Draft"),
+        (Task.Stage.ARCHITECT, "Architect"),
+        *(([(Task.Stage.BREAKDOWN, "Breakdown"), (Task.Stage.IMPLEMENTATION, "Implementation")]
+           if task.kind == Task.Kind.EPIC else [(Task.Stage.DEVELOPER, "Dev")])),
+        (Task.Stage.TESTING, "Testing"),
+        *(([(Task.Stage.REVIEW, "Review")] if task.kind == Task.Kind.EPIC or task.stage == Task.Stage.REVIEW else [])),
+        (Task.Stage.FINISHED, "Done"),
+    ]
+    current_stage_index = next(i for i, (stage, _) in enumerate(stages) if stage == task.stage)
+    return [
+        {
+            "key": stage,
+            "label": label,
+            "current": i == current_stage_index,
+            "complete": i < current_stage_index,
+            "next": i == current_stage_index + 1 and not task.finished,
+        }
+        for i, (stage, label) in enumerate(stages)
+    ]
+
+
+def _architect_context(task, stage_initial, architect_refinement_form):
     architect_proposal = None
     architect_form = None
     proposal = current_architect_proposal(task) if task.stage == Task.Stage.ARCHITECT else None
@@ -186,23 +215,49 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
             **stage_initial, "run_id": proposal["run"].pk, "report_hash": proposal["hash"],
         })
     architect_checks = checks_for_display(proposal["checks"]) if proposal else []
-    investigations_active = any(
-        investigation["status"] in AgentRun.ACTIVE
-        for check in architect_checks for investigation in check["investigations"]
-    )
-    if (
-            current_run and current_run.status == AgentRun.Status.COMPLETED
-            and current_run.stage == task.stage and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
-            and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
+    return {
+        "architect_proposal": architect_proposal,
+        "architect_proposal_source": proposal["plan"] if proposal else "",
+        "architect_checks": architect_checks,
+        "architect_unresolved": any(not check["resolved"] for check in architect_checks),
+        "architect_form": architect_form,
+        "architect_refinement_form": architect_refinement_form if architect_refinement_form is not None else (
+            ArchitectRefinementForm(initial=architect_form.initial) if architect_form else None
+        ),
+        "investigations_active": any(
+            investigation["status"] in AgentRun.ACTIVE
+            for check in architect_checks for investigation in check["investigations"]
+        ),
+    }
+
+
+def _current_gate_report(task, current_run):
+    if not (
+        current_run and current_run.status == AgentRun.Status.COMPLETED
+        and current_run.stage == task.stage and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
+        and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
     ):
-        current_report = final_agent_report(list(current_run.events.all()))
-        current_report["run"] = current_run
-        current_report["hash"] = hashlib.sha256(current_report["text"].encode("utf-8")).hexdigest()
-    latest_decision = task.gate_decisions.filter(
-        stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
-    ).first()
-    gate_initial = dict(stage_initial)
-    rework_initial = dict(stage_initial)
+        return None
+    report = final_agent_report(list(current_run.events.all()))
+    report["run"] = current_run
+    report["hash"] = hashlib.sha256(report["text"].encode("utf-8")).hexdigest()
+    return report
+
+
+def _review_summary(task, runs, current_report):
+    """Return the run and work summary to show for the Review stage or a finished task."""
+    if task.stage == Task.Stage.REVIEW and current_report:
+        return current_report["run"], current_report["work_summary"]
+    if task.stage == Task.Stage.FINISHED:
+        review_run = runs.filter(
+            stage=Task.Stage.REVIEW, task_version=task.version, work_cycle=task.work_cycle,
+        ).first()
+        if review_run and review_run.status == AgentRun.Status.COMPLETED:
+            return review_run, final_agent_report(list(review_run.events.all()))["work_summary"]
+    return None, None
+
+
+def _requested_workflow_action(request, task, gate_form, rework_form, architect_refinement_form):
     workflow_action = request.GET.get("next_action", "")
     if gate_form is not None and gate_form.is_bound:
         workflow_action = gate_form.data.get("gate_action") or (
@@ -214,7 +269,15 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     elif architect_refinement_form is not None and architect_refinement_form.is_bound:
         workflow_action = "refine_plan"
     if workflow_action not in ("pass", "fail", "hold", "waiver", "rework", "run", "approve", "refuse", "accept_plan", "refine_plan", "abandon_plan"):
-        workflow_action = ""
+        return ""
+    return workflow_action
+
+
+def _gate_initial_values(stage_initial, latest_decision, current_report, workflow_action):
+    """Return initial values for the gate and rework forms."""
+    gate_initial = dict(stage_initial)
+    rework_initial = dict(stage_initial)
+    current_run = current_report["run"] if current_report else None
     if latest_decision and not latest_decision.advanced:
         gate_initial.update(result=latest_decision.result, evidence=latest_decision.evidence, waiver=latest_decision.waiver)
     elif current_report and current_report["text"]:
@@ -231,30 +294,54 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
             gate_initial.update(result={"pass": "passed", "fail": "failed", "hold": "unverified"}[workflow_action], waiver="")
         elif gate_initial.get("result") not in ("failed", "unverified"):
             gate_initial["result"] = "unverified"
-    stages = [
-        (Task.Stage.DRAFT, "Draft"),
-        (Task.Stage.ARCHITECT, "Architect"),
-        *(([(Task.Stage.BREAKDOWN, "Breakdown"), (Task.Stage.IMPLEMENTATION, "Implementation")]
-           if task.kind == Task.Kind.EPIC else [(Task.Stage.DEVELOPER, "Dev")])),
-        (Task.Stage.TESTING, "Testing"),
-        *(([(Task.Stage.REVIEW, "Review")] if task.kind == Task.Kind.EPIC or task.stage == Task.Stage.REVIEW else [])),
-        (Task.Stage.FINISHED, "Done"),
-    ]
-    current_stage_index = next(i for i, (stage, _) in enumerate(stages) if stage == task.stage)
-    workflow_steps = [
-        {
-            "key": stage,
-            "label": label,
-            "current": i == current_stage_index,
-            "complete": i < current_stage_index,
-            "next": i == current_stage_index + 1 and not task.finished,
-        }
-        for i, (stage, label) in enumerate(stages)
-    ]
+    return gate_initial, rework_initial
+
+
+def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None):
+    from .breakdown import current_breakdown
+    from ..dependencies import execution_block_reason
+
+    task = get_object_or_404(Task.objects.select_related("parent"), pk=task_id)
+    runs = task.runs.select_related("acp_endpoint")
+    selected_run = request.GET.get("run") if request.method == "GET" else None
+    if selected_run is not None:
+        try:
+            run = get_object_or_404(runs, pk=int(selected_run))
+        except ValueError:
+            raise Http404
+        return redirect("run_activity", task_id=task.pk, run_id=run.pk)
+    from .board import child_runs_prefetch
+
+    children = list(task.children.select_related("parent", "work_type").prefetch_related(child_runs_prefetch()).order_by("pk"))
+    for child in children:
+        child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
+    current_run = runs.first()
+    pending_acp_reason, pending_acp_holders = "", []
+    if current_run and current_run.status == AgentRun.Status.PENDING:
+        pending_acp_reason, pending_acp_holders = pending_capacity(current_run)
+    stage_initial = {"version": task.version, "stage_version": task.stage_version}
+    developer_ready = bool(
+        task.stage == Task.Stage.DEVELOPER and task.state == Task.State.PLAN_APPROVED
+        and current_run and current_run.stage == Task.Stage.DEVELOPER
+        and current_run.status == AgentRun.Status.COMPLETED
+        and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
+    )
+    developer_report = final_agent_report(list(current_run.events.all()))["text"] if developer_ready else ""
+    architect = _architect_context(task, stage_initial, architect_refinement_form)
+    investigations_active = architect.pop("investigations_active")
+    current_report = _current_gate_report(task, current_run)
+    review_summary_run, review_summary = _review_summary(task, runs, current_report)
+    latest_decision = task.gate_decisions.filter(
+        stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
+    ).first()
+    workflow_action = _requested_workflow_action(request, task, gate_form, rework_form, architect_refinement_form)
+    gate_initial, rework_initial = _gate_initial_values(stage_initial, latest_decision, current_report, workflow_action)
     indexing_active = Task.objects.filter(
         relates_indexing__in=[Task.IndexingStatus.PENDING, Task.IndexingStatus.IN_PROGRESS],
     ).exists()
     current_run_active = bool(current_run and current_run.status in AgentRun.ACTIVE)
+    epic_swimlanes = _epic_swimlanes(children) if task.stage == Task.Stage.IMPLEMENTATION else None
+    children_active = any(item["run_status"] for lane in epic_swimlanes or () for item in lane["children"])
     show_next_action_request = (
         not current_run_active
         and not (current_run and current_run.status == AgentRun.Status.INTERRUPTED)
@@ -276,6 +363,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "task": task,
         "breakdown": current_breakdown(task) if task.stage == Task.Stage.BREAKDOWN else None,
         "children": children,
+        "epic_swimlanes": epic_swimlanes,
         "children_done": sum(child.status == Task.Status.DONE for child in children),
         "children_abandoned": sum(child.status == Task.Status.ABANDONED for child in children),
         "inline_title_edit": True,
@@ -285,7 +373,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "workflow_continue_block_reason": workflow_continue_block_reason(task, current_run),
         "manual_workflow_actions_available": not workflow_action_blocked(task),
         **task_link_context(task),
-        "workflow_steps": workflow_steps,
+        "workflow_steps": _workflow_steps(task),
         "stage_form": StageForm(initial=stage_initial),
         "gate_form": gate_form if gate_form is not None else GateDecisionForm(initial=gate_initial),
         "rework_form": rework_form if rework_form is not None else ReworkForm(initial=rework_initial),
@@ -293,16 +381,13 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
             **stage_initial, "run_id": current_run.pk, "report_hash": current_report["hash"],
         }) if current_report else None,
         "current_report": current_report,
+        "pending_acp_reason": pending_acp_reason,
+        "pending_acp_holders": pending_acp_holders,
+        "review_summary": review_summary,
+        "review_summary_run": review_summary_run,
         "latest_decision": latest_decision,
         "developer_report": developer_report,
-        "architect_proposal": architect_proposal,
-        "architect_proposal_source": proposal["plan"] if proposal else "",
-        "architect_checks": architect_checks,
-        "architect_unresolved": any(not check["resolved"] for check in architect_checks),
-        "architect_form": architect_form,
-        "architect_refinement_form": architect_refinement_form if architect_refinement_form is not None else (
-            ArchitectRefinementForm(initial=architect_form.initial) if architect_form else None
-        ),
+        **architect,
         "approvals": task.approvals.all(),
         "external_work_records": task.external_work_records.all()[:50],
         "gate_decisions": task.gate_decisions.all(),
@@ -310,13 +395,12 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "deferred_origin": getattr(task, "deferred_origin", None),
         "current_run": current_run,
         "current_run_active": current_run_active,
-        "blocking_run": blocking_run,
-        "should_poll": current_run_active or bool(blocking_run and blocking_run.status in AgentRun.ACTIVE) or indexing_active or investigations_active,
+        "should_poll": current_run_active or children_active or indexing_active or investigations_active,
         "indexing_active": indexing_active,
         "suggestions": suggestion_rows(task),
         "work_type_suggestion": work_type_suggestion(task),
         "developer_ready": developer_ready,
         "runs": runs,
         **run_attention_context(current_run, question_form, question_form_question_id),
-        **acp_state,
+        **task_acp_state(task),
     })
