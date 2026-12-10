@@ -1,0 +1,51 @@
+{% extends "tasks/base.html" %}
+{% block title %}Database · Flamethrower{% endblock %}
+{% block content %}
+<h1>SQLite database</h1>
+{% if database.error %}
+  <p role="alert">{{ database.error }}</p>
+{% else %}
+  <section class="card">
+    <h2>Database details</h2>
+    <dl>
+      <dt>Location</dt><dd><code>{{ database.name }}</code></dd>
+      <dt>SQLite version</dt><dd>{{ database.version }}</dd>
+      <dt>Journal mode</dt><dd>{{ database.journal_mode }}</dd>
+      <dt>Auto-vacuum</dt><dd>{{ database.auto_vacuum }}</dd>
+      <dt>Page size</dt><dd>{{ database.page_size|filesizeformat }}</dd>
+      <dt>Pages</dt><dd>{{ database.page_count }}</dd>
+      <dt>Free pages</dt><dd>{{ database.free_pages }} ({{ database.free_bytes|filesizeformat }} reusable inside the database)</dd>
+    </dl>
+    {% if database.files %}
+      <div class="summary-task-list-scroll">
+        <table class="summary-task-list index-task-list" aria-label="Database file sizes">
+          <thead><tr><th scope="col">File</th><th scope="col">Size</th></tr></thead>
+          <tbody>{% for file in database.files %}
+            <tr class="summary-task-row"><td>{{ file.label }}</td><td>{% if file.error %}Unavailable: {{ file.error }}{% elif file.missing %}Not present{% else %}{{ file.size|filesizeformat }}{% endif %}</td></tr>
+          {% endfor %}</tbody>
+        </table>
+      </div>
+    {% endif %}
+    <p class="muted">File sizes and page counts are a snapshot. Free pages can be reused; they are not necessarily removable from disk. WAL data may not yet be in the main file.</p>
+  </section>
+  <section class="card">
+    <h2>Optimize and compact</h2>
+    <p>Optimize updates SQLite query-planner statistics when useful. Compact runs VACUUM to rebuild the database and reclaim free space. Either can wait for or block other database work; compaction may require substantial temporary disk space. Back up the database first.</p>
+    <div class="actions">
+      <form method="post" action="{% url 'database_maintenance' %}">{% csrf_token %}<button type="submit" name="action" value="preview_optimize">Optimize</button></form>
+      <form method="post" action="{% url 'database_maintenance' %}">{% csrf_token %}<button type="submit" name="action" value="preview_compact" class="secondary">Compact</button></form>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Clean up history</h2>
+    <p>Permanently remove eligible old runs, their events and usage, and old approval, gate and link history. This changes historical credit reports. Tasks, current links, conversation and external work are not deleted.</p>
+    <p>Active and interrupted runs, their tasks' decisions, current workflow records, unresolved requests and architect investigations are protected. Other retained records can lose references to removed runs. Runs are aged by finish time; decisions and link history by creation time.</p>
+    <p class="automation-paused" role="note">Back up the database before deleting history. Deleting records does not necessarily reduce the file size; compact separately if needed.</p>
+    <form method="post" action="{% url 'database_maintenance' %}">
+      {% csrf_token %}
+      <div class="field">{{ cleanup_form.days.label_tag }} {{ cleanup_form.days }} {{ cleanup_form.days.errors }}</div>
+      <button type="submit" name="action" value="preview_cleanup">Preview cleanup</button>
+    </form>
+  </section>
+{% endif %}
+{% endblock %}

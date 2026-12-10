@@ -31,6 +31,27 @@ directory contains sensitive task data; the application creates a `.gitignore`
 inside it, but existing Git tracking and other tools' behavior should be
 checked independently.
 
+## Database maintenance
+
+The **Database** settings page reports the SQLite file and sidecar sizes,
+page usage, journal mode, and auto-vacuum setting. Its manual Optimize action
+runs `PRAGMA optimize`; Compact runs `VACUUM`. These operations can block
+database activity, and compaction needs temporary disk space. Take a consistent
+backup first: stop all database users before copying the files, or use SQLite's
+backup API while they are running. Do not copy only the main file of a live
+WAL-mode database.
+
+History cleanup is manual and requires a preview and confirmation. The default
+minimum age is 10 days. Eligible runs are aged by finish time; approvals, gate
+decisions, and link history by creation time. Deleting a run also removes its
+events, usage, and other associated records, including records newer than the
+cutoff. Some retained records lose their run references. Credit reports change
+when usage records are removed. Active and interrupted runs, their tasks'
+decisions, current workflow records, unresolved requests, and architect
+investigations are protected. Tasks, current links, conversation, and external
+work remain. Cleanup does not itself compact the database. Preview again if
+eligible records change before confirmation.
+
 Enforced independent review, remote validation, and network hosting are not
 implemented and are **NOT_YET_VERIFIED**. Existing
 `.ai-work` records are not imported or modified.
