@@ -163,6 +163,7 @@ def _render_permission_settings(request, safe_read_paths_form=None, status=200):
         "permission_judge_enabled": settings.PERMISSION_JUDGE_ENABLED,
         "allowed_command_prefixes": repository_settings.allowed_command_prefixes,
         "worker_allowed_command_prefixes": repository_settings.worker_allowed_command_prefixes,
+        "command_path_rules": repository_settings.allowed_command_path_prefixes,
         "allowed_mcp_tools": repository_settings.allowed_mcp_tools,
         "allowed_fetch_domains": repository_settings.allowed_fetch_domains,
         "safe_read_paths": repository_settings.safe_read_paths,
@@ -295,18 +296,34 @@ def remove_fetch_domain(request):
 def remove_command_prefix(request):
     prefix = request.POST.get("prefix")
     scope = request.POST.get("scope", "local")
-    if scope not in ("local", "worker"):
+    kind = request.POST.get("kind", "command")
+    if scope not in ("local", "worker") or kind not in ("command", "path"):
         return render(request, "tasks/error.html", {"message": "Invalid command rule scope."}, status=400)
-    field = "worker_allowed_command_prefixes" if scope == "worker" else "allowed_command_prefixes"
+    field = (
+        "allowed_command_path_prefixes" if kind == "path"
+        else "worker_allowed_command_prefixes" if scope == "worker" else "allowed_command_prefixes"
+    )
     with transaction.atomic():
         if not RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=F("allow_safe_operations")):
             return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
         repository_settings = RepositorySettings.objects.get(pk=1)
-        prefixes = getattr(repository_settings, field)
+        rules = getattr(repository_settings, field)
+        prefixes = rules.get(scope, []) if kind == "path" and isinstance(rules, dict) else rules
+        if not isinstance(prefixes, list):
+            return render(request, "tasks/error.html", {"message": "Command rules are invalid."}, status=409)
         if prefix not in prefixes:
             return render(request, "tasks/error.html", {"message": "The command prefix is no longer saved."}, status=409)
+        path_rules = repository_settings.allowed_command_path_prefixes
+        if kind == "command" and (
+            not isinstance(path_rules, dict) or not isinstance(path_rules.get(scope, []), list)
+        ):
+            return render(request, "tasks/error.html", {"message": "Command path-access rules are invalid."}, status=409)
         prefixes.remove(prefix)
-        repository_settings.save(update_fields=[field])
+        update_fields = [field]
+        if kind == "command" and prefix in path_rules.get(scope, []):
+            path_rules[scope].remove(prefix)
+            update_fields.append("allowed_command_path_prefixes")
+        repository_settings.save(update_fields=update_fields)
     messages.success(request, "Command prefix removed.")
     return redirect("permission_settings")
 
@@ -362,6 +379,7 @@ def acp_create(request):
 @require_http_methods(["GET", "POST"])
 def acp_edit(request, endpoint_id):
     endpoint = get_object_or_404(AcpEndpoint, pk=endpoint_id)
+    previous_worker_id = endpoint.worker_id
     form = AcpEndpointForm(request.POST or None, instance=endpoint)
     if request.method == "POST" and form.is_valid():
         try:
@@ -369,6 +387,8 @@ def acp_edit(request, endpoint_id):
         except IntegrityError:
             form.add_error(None, "An ACP with this name or worker ID already exists.")
         else:
+            if endpoint.worker_id != previous_worker_id:
+                AcpEndpoint.objects.filter(pk=endpoint.pk).update(available_models=[], models_checked_at=None)
             messages.success(request, "ACP endpoint updated.")
             return redirect("acp_list")
     return render(request, "tasks/acp/form.html", {"form": form, "endpoint": endpoint})
@@ -386,9 +406,9 @@ def acp_delete(request, endpoint_id):
             return render(request, "tasks/error.html", {
                 "message": "This ACP has run history. Reassign or delete its tasks and preserve the endpoint for run history.",
             }, status=409)
-        if endpoint.selected_tasks.exists():
+        if endpoint.selected_tasks.exists() or endpoint.model_tasks.exists():
             return render(request, "tasks/error.html", {
-                "message": "Reassign tasks that explicitly select this ACP before deleting it.",
+                "message": "Reassign tasks that explicitly select this ACP or one of its models before deleting it.",
             }, status=409)
         endpoint.delete()
         messages.success(request, "ACP endpoint deleted.")

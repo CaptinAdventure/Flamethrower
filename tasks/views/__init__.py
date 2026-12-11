@@ -3,13 +3,14 @@ from .database import database_maintenance, database_settings
 from .board import reorder_task, task_list
 from .detail import task_detail
 from .conversations import task_conversation
-from .editing import quick_task, set_task_metadata, task_create, task_edit, update_task_request, update_task_title
+from .editing import edit_task_content, quick_task, set_task_metadata, task_create, task_edit, update_task_request, update_task_title
 from .external_work import create_external_work, decide_external_work_view, external_work_detail
 from .links import add_task_link, create_linked_task, remove_task_link, retry_indexing, retry_work_type_suggestion, review_suggestion, task_links
 from .media import work_type_image
 from .planning import abandon_architect_plan, architect_check_detail, investigate_architect_check, refine_architect_plan, refine_plan, update_architect_check, use_architect_plan
 from .project_runs import decide_project_link, project_run_detail, project_runs
 from .runs import acknowledge_run, answer_agent_question, cancel_run, resolve_permission, run_activity
+from .settings import refresh_task_models, set_brave_mode, set_task_acp, set_task_model
 from .workflow import (
     accept_recommendation, advance_stage, approve_plan, approve_request,
     finish_task, record_gate, refuse_developer, reopen_task, return_to_developer,

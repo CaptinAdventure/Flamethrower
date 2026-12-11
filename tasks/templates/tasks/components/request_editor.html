@@ -8,7 +8,7 @@
             {% csrf_token %}
             <label class="sr-only" for="task-request-input">Requested change</label>
             <textarea id="task-request-input" name="request" rows="12" required data-request-input>{{ task.request }}</textarea>
-            {% if task.stage != "draft" or task.state != "draft" %}
+            {% if task.stage != "draft" or task.approval_state != "draft" %}
                 <p class="muted">Saving a changed request returns the task to Draft and requires reapproval.</p>
             {% endif %}
             <input type="hidden" name="version" value="{{ task.version }}">

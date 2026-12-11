@@ -154,6 +154,24 @@ class AcpEndpointTests(TestCase):
         self.assertContains(self.client.get(reverse("acp_list")), f'href="{url}"')
         self.assertContains(self.client.get(reverse("run_activity", args=[task.pk, run.pk])), f'href="{url}"')
 
+    def test_acp_detail_shows_known_models_and_distinguishes_empty_catalogs(self):
+        url = reverse("acp_detail", args=[self.first.pk])
+        self.assertContains(self.client.get(url), "No models discovered yet.")
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(
+            available_models=[{"id": "provider:model", "name": "Model <preview>"}],
+            models_checked_at=timezone.now(),
+        )
+        AcpEndpoint.objects.filter(pk=self.second.pk).update(
+            available_models=[{"id": "other:model", "name": "Other worker model"}],
+        )
+        page = self.client.get(url)
+        self.assertContains(page, 'aria-label="Known models"')
+        self.assertContains(page, "Model &lt;preview&gt;")
+        self.assertContains(page, "<code>provider:model</code>", html=True)
+        self.assertNotContains(page, "Other worker model")
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(available_models=[])
+        self.assertContains(self.client.get(url), "did not advertise selectable models at the last refresh")
+
     def test_acp_detail_missing_presence_and_paginated_history(self):
         WorkerPresence.objects.filter(worker_id=self.first.worker_id).delete()
         task = self.task()
@@ -242,7 +260,7 @@ class AcpEndpointTests(TestCase):
         )
 
     def run_task(self, **values):
-        return self.task(stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED, **values)
+        return self.task(stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED, **values)
 
     def test_auto_selection_queues_and_claims_by_priority_and_capacity(self):
         self.first.priority = 2
@@ -276,11 +294,11 @@ class AcpEndpointTests(TestCase):
         self.first.session_limit = 1
         self.first.save(update_fields=["session_limit"])
         task = self.run_task(
-            acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=self.first,
+             selected_acp_endpoint=self.first,
         )
         first = self.create_run_for_task(task)
         waiting = self.create_run_for_task(self.run_task(
-            acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=self.first,
+             selected_acp_endpoint=self.first,
         ))
         automatic = self.create_run_for_task(self.run_task())
         self.assertEqual((first.status, waiting.status), (AgentRun.Status.PENDING, AgentRun.Status.PENDING))
@@ -298,14 +316,14 @@ class AcpEndpointTests(TestCase):
         self.first.save(update_fields=["enabled"])
         with self.assertRaisesMessage(AcpUnavailable, "selected ACP is disabled"):
             self.create_run_for_task(self.run_task(
-                acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=self.first,
+                 selected_acp_endpoint=self.first,
             ))
 
     def test_explicit_selection_waits_for_connection_check_after_known_failure(self):
         self.first.last_error = "Connection refused"
         self.first.save(update_fields=["last_error"])
         task = self.run_task(
-            acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=self.first,
+             selected_acp_endpoint=self.first,
         )
         run = self.create_run_for_task(task)
         self.assertEqual(run.status, AgentRun.Status.PENDING)
@@ -328,7 +346,7 @@ class AcpEndpointTests(TestCase):
     def test_distinct_endpoints_can_run_concurrently(self):
         first_task = self.run_task()
         first_run = self.create_run_for_task(first_task)
-        second_task = self.run_task(acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=self.second)
+        second_task = self.run_task( selected_acp_endpoint=self.second)
         second_run = self.create_run_for_task(second_task)
         self.assertIsNone(first_run.acp_endpoint_id)
         self.assertEqual(second_run.acp_endpoint_id, self.second.pk)
@@ -345,7 +363,7 @@ class AcpEndpointTests(TestCase):
                 self.assertFalse(AcpEndpointForm(values).is_valid())
 
     def test_task_selection_is_persisted_without_invalidating_approval(self):
-        task = self.task(stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED)
+        task = self.task(stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED)
         response = self.client.post(reverse("task_edit", args=[task.pk]), {
             "version": task.version, "stage_version": task.stage_version,
             "title": task.title, "request": task.request, "plan": task.plan,
@@ -356,7 +374,7 @@ class AcpEndpointTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.acp_selection, Task.AcpSelection.EXPLICIT)
         self.assertEqual(task.selected_acp_endpoint, self.second)
-        self.assertEqual(task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(task.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.assertEqual(task.version, 0)
 
     def test_reserved_endpoint_cannot_be_deleted(self):

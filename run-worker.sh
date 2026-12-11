@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# Starts a Flamethrower RabbitMQ worker. Usage: ./run-worker.sh [project-path] [worker-id]
+# Starts a Flamethrower RabbitMQ worker. Usage: ./run-worker.sh [project-path] [worker-id] [copilot|junie]
 set -euo pipefail
 
+if [ "$#" -gt 3 ]; then
+    echo "Usage: $0 [project-path] [worker-id] [copilot|junie]" >&2
+    exit 1
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project="$(cd "${1:-$PWD}" && pwd)"
 worker_id="${2:-worker-$(hostname | tr '[:upper:]' '[:lower:]')}"
+agent="${3:-copilot}"
+case "$agent" in
+    copilot|junie) ;;
+    *) echo "Unsupported agent: $agent (choose copilot or junie)" >&2; exit 1 ;;
+esac
 
 venv_python="$root/.venv/bin/python"
 if [ ! -x "$venv_python" ]; then
@@ -45,5 +54,5 @@ done
 export FLAMETHROWER_RABBITMQ_URL="$url"
 cd "$project"
 
-echo "Starting worker '$worker_id' for $project"
-exec "$venv_python" -m flamethrower.rabbit_worker --worker-id "$worker_id" --project "$project"
+echo "Starting $agent worker '$worker_id' for $project"
+exec "$venv_python" -m flamethrower.rabbit_worker --worker-id "$worker_id" --project "$project" --agent "$agent"

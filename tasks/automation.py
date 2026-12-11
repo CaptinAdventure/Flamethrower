@@ -14,7 +14,7 @@ def gate_advance_stage(task):
 
 
 def workflow_action_blocked(task):
-    return not task.automatic_pause_reason and task.state == Task.State.PLAN_APPROVED
+    return not task.automatic_pause_reason and task.approval_state == Task.ApprovalState.PLAN_APPROVED
 
 
 def workflow_continue_block_reason(task, current_run):
@@ -31,18 +31,18 @@ def workflow_continue_block_reason(task, current_run):
             ):
                 return "Resolve the current run before continuing the workflow."
             return "A run is already active."
-    if task.state == Task.State.DRAFT or task.stage == Task.Stage.DRAFT:
+    if task.approval_state == Task.ApprovalState.DRAFT or task.stage == Task.Stage.DRAFT:
         return "Approve the request before continuing the workflow."
     matching_run = bool(
         current_run and current_run.stage == task.stage
         and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
         and current_run.status == AgentRun.Status.COMPLETED
     )
-    if task.stage == Task.Stage.ARCHITECT and task.state == Task.State.SCOPE_APPROVED:
+    if task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.SCOPE_APPROVED:
         if task.plan.strip() or matching_run:
             return "Review and approve a plan before continuing the workflow."
         return ""
-    if task.state != Task.State.PLAN_APPROVED:
+    if task.approval_state != Task.ApprovalState.PLAN_APPROVED:
         return "Approve the request and plan before continuing the workflow."
     if task.kind == Task.Kind.TASK and task.stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
         from .dependencies import execution_block_reason
@@ -119,8 +119,8 @@ def continue_automatic_task(task_id):
             task.automatic_pause_reason or task.finished
             or task.status != Task.Status.READY
             or not (
-                (task.state == Task.State.SCOPE_APPROVED and task.stage == Task.Stage.ARCHITECT)
-                or (task.state == Task.State.PLAN_APPROVED and task.stage in (
+                (task.approval_state == Task.ApprovalState.SCOPE_APPROVED and task.stage == Task.Stage.ARCHITECT)
+                or (task.approval_state == Task.ApprovalState.PLAN_APPROVED and task.stage in (
                     Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION,
                     Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
                 ))
@@ -231,7 +231,7 @@ def _advance_to_gate(task, next_stage, *, is_return):
         pause_at_gate = count >= 3
 
     changed = Task.objects.filter(
-        pk=task.pk, state=Task.State.PLAN_APPROVED, finished=False, status=Task.Status.READY,
+        pk=task.pk, approval_state=Task.ApprovalState.PLAN_APPROVED, status=Task.Status.READY,
         stage=task.stage, version=task.version, stage_version=task.stage_version,
     ).update(
         stage=next_stage,
@@ -271,7 +271,7 @@ def _return_to_developer(task, run, result, evidence):
         f"Evidence: {evidence}"
     )
     changed = Task.objects.filter(
-        pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage, finished=False,
+        pk=task.pk, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=task.stage,
         status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
     ).update(
         stage=Task.Stage.DEVELOPER, stage_version=F("stage_version") + 1,
@@ -301,7 +301,7 @@ def continue_automatic_run(run_id):
             if run.status != AgentRun.Status.COMPLETED:
                 _pause(task.pk, f"The {run.get_stage_display()} run did not complete normally. Inspect it before continuing.")
             return
-        if task.state != Task.State.PLAN_APPROVED:
+        if task.approval_state != Task.ApprovalState.PLAN_APPROVED:
             _pause(task.pk, "The request and plan are not approved. Review and approve them before continuing.")
             return
         if task.runs.first().pk != run.pk:
@@ -361,11 +361,10 @@ def continue_automatic_run(run_id):
             if result == GateDecision.Result.PASSED and action == "advance":
                 next_stage = gate_advance_stage(task)
                 changed = Task.objects.filter(
-                    pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage,
-                    finished=False, status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
+                    pk=task.pk, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=task.stage,
+                    status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
                 ).update(
                     stage=next_stage,
-                    finished=next_stage == Task.Stage.FINISHED,
                     status=Task.Status.DONE if next_stage == Task.Stage.FINISHED else Task.Status.READY,
                     stage_version=F("stage_version") + 1,
                     updated_at=timezone.now(),

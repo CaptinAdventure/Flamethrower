@@ -103,6 +103,10 @@ def main():
     parser = argparse.ArgumentParser(description="Open Flamethrower for a project.")
     parser.add_argument("project", nargs="?", default=".", help="Project directory (default: current directory)")
     parser.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
+    parser.add_argument(
+        "--migrate-only", action="store_true",
+        help="Apply database migrations and exit without starting services",
+    )
     args = parser.parse_args()
     project = Path(args.project).expanduser().resolve()
     if not project.is_dir():
@@ -125,7 +129,9 @@ def main():
         parser.exit(1, "Refusing symlinked application lock.\n")
     try:
         with portalocker.Lock(lock_path, mode="a", timeout=0):
-            call_command("migrate", interactive=False, verbosity=0)
+            call_command("migrate", interactive=False, verbosity=1 if args.migrate_only else 0)
+            if args.migrate_only:
+                return
             from tasks.agent_scheduler import recover_interrupted_runs, start_scheduler
             recover_interrupted_runs()
             from tasks.similarity import recover_interrupted, start_worker

@@ -29,6 +29,8 @@ class AcpEndpoint(models.Model):
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_success_at = models.DateTimeField(null=True, blank=True)
     last_error = models.TextField(blank=True)
+    available_models = models.JSONField(default=list, blank=True)
+    models_checked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -87,6 +89,10 @@ class Approval(models.Model):
 
 class AgentRun(models.Model):
     PROJECT = "project"
+    class ProjectMode(models.TextChoices):
+        INQUIRY = "inquiry", "Inquiry"
+        PLANNING = "planning", "Create and organize work"
+
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
         STARTING = "starting", "Connecting"
@@ -105,6 +111,7 @@ class AgentRun(models.Model):
         AcpEndpoint, null=True, blank=True, on_delete=models.PROTECT, related_name="runs",
     )
     stage = models.CharField(max_length=16, choices=[*Task.Stage.choices, (PROJECT, "Project")], default=Task.Stage.DEVELOPER)
+    project_mode = models.CharField(max_length=16, choices=ProjectMode.choices, default=ProjectMode.INQUIRY)
     work_cycle = models.PositiveIntegerField(default=0)
     task_version = models.PositiveIntegerField()
     request_snapshot = models.TextField()
@@ -113,6 +120,7 @@ class AgentRun(models.Model):
     initial_prompt = models.TextField(null=True, blank=True)
     status = models.CharField(max_length=32, choices=Status.choices, default=Status.PENDING)
     session_id = models.CharField(max_length=255, blank=True)
+    model_id = models.CharField(max_length=512, blank=True)
     worker_instance_id = models.UUIDField(null=True, blank=True)
     dispatch_after = models.DateTimeField(null=True, blank=True)
     acp_host = models.CharField(max_length=255, blank=True)

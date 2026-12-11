@@ -12,7 +12,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from ..breakdown import EPIC_CHILD_REVISION_PAUSE
 from ..forms import QuickTaskForm, StageForm, TaskForm, TaskMetadataForm
-from ..models import AgentRun, Task
+from ..models import AgentRun, Approval, Task
 from ..title_generation import UnusableTitleError, generate_title
 from .board import task_list
 
@@ -25,6 +25,94 @@ class TaskTitleForm(forms.Form):
 
 class TaskRequestForm(forms.Form):
     request = forms.CharField(widget=forms.Textarea)
+
+
+class TaskPlanForm(forms.Form):
+    plan = forms.CharField(widget=forms.Textarea(attrs={"rows": 18}))
+
+
+def _content_edit_block_reason(task, field, *, lock_parent=False):
+    if task.finished or task.status != Task.Status.READY:
+        return "Reopen or restore this task to Ready before revising and restarting its workflow."
+    if task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists():
+        return "Finish or cancel active runs and acknowledge interruptions before revising this task."
+    if task.kind == Task.Kind.EPIC and task.children.filter(
+        runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED),
+    ).exists():
+        return "Finish or cancel child runs and acknowledge interruptions before revising this Epic."
+    if task.parent_id:
+        parent = Task.objects.select_for_update().get(pk=task.parent_id) if lock_parent else task.parent
+        if parent.kind == Task.Kind.EPIC and parent.stage != Task.Stage.IMPLEMENTATION:
+            return "Reconcile the Epic before revising and restarting a child task."
+    if field == "plan" and task.approval_state == Task.ApprovalState.DRAFT:
+        return "Approve the request before approving an edited plan, or send the revised request to the Architect."
+    return ""
+
+
+@require_http_methods(["GET", "POST"])
+def edit_task_content(request, task_id, *, field):
+    from ..automation import continue_automatic_task
+
+    task = get_object_or_404(Task, pk=task_id)
+    form_class = TaskRequestForm if field == "request" else TaskPlanForm
+    form = form_class(request.POST if request.method == "POST" else None, initial={field: getattr(task, field)})
+    revision = StageForm(request.POST if request.method == "POST" else None, initial={
+        "version": task.version, "stage_version": task.stage_version,
+    })
+    block_reason = _content_edit_block_reason(task, field, lock_parent=True)
+    status = 200
+    if request.method == "POST":
+        status = 400
+        if form.is_valid() and revision.is_valid():
+            with transaction.atomic():
+                task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+                if connection.vendor == "sqlite":
+                    Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+                block_reason = _content_edit_block_reason(task, field)
+                if task.is_stale(**revision.cleaned_data):
+                    form.add_error(None, "This task changed. Reload before revising it.")
+                    status = 409
+                elif block_reason:
+                    form.add_error(None, block_reason)
+                    status = 409
+                else:
+                    values = {key: getattr(task, key) for key in ("title", "request", "plan")}
+                    values[field] = form.cleaned_data[field]
+                    if field == "request":
+                        values["plan"] = ""
+                    if not persist_task_content(task.pk, task, values, **revision.cleaned_data):
+                        form.add_error(None, "The task or its Epic changed. Resolve related runs and reload before revising.")
+                        status = 409
+                    else:
+                        next_stage = (
+                            Task.Stage.ARCHITECT if field == "request" else
+                            Task.Stage.BREAKDOWN if task.kind == Task.Kind.EPIC else Task.Stage.DEVELOPER
+                        )
+                        Task.objects.filter(pk=task.pk).update(
+                            approval_state=Task.ApprovalState.SCOPE_APPROVED if field == "request" else Task.ApprovalState.PLAN_APPROVED,
+                            stage=next_stage, version=task.version + 1, stage_version=task.stage_version + 1,
+                            work_cycle=task.work_cycle + 1, automatic_pause_reason="", automatic_gate_returns={},
+                            rework_note="", updated_at=timezone.now(),
+                        )
+                        if task.kind == Task.Kind.EPIC:
+                            task.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).update(
+                                automatic_pause_reason=EPIC_CHILD_REVISION_PAUSE,
+                            )
+                        previous_plan = f"\n\nPrevious plan (superseded):\n{task.plan}" if field == "request" and task.plan else ""
+                        Approval.objects.create(
+                            task=task, kind=Approval.Kind.SCOPE if field == "request" else Approval.Kind.PLAN,
+                            content=(
+                                "Human approved the revised request and sent it back to the Architect."
+                                if field == "request" else "Human approved the edited plan and resumed the workflow."
+                            ) + f"\n\nRequest: {task.title}\n\n{values['request']}\n\nPlan:\n{values['plan']}" + previous_plan,
+                        )
+                        transaction.on_commit(lambda: continue_automatic_task(task_id))
+                        return redirect("task_detail", task_id=task_id)
+        elif not revision.is_valid():
+            form.add_error(None, "Invalid task revision. Reload before revising.")
+    return render(request, "tasks/content_edit.html", {
+        "task": task, "form": form, "version_form": revision, "field": field, "block_reason": block_reason,
+    }, status=status)
 
 
 @transaction.atomic
@@ -41,7 +129,11 @@ def persist_task_content(
         parent = Task.objects.select_for_update().get(pk=original.parent_id)
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=parent.pk).update(stage_version=F("stage_version"))
-        if parent.kind == Task.Kind.EPIC and parent.stage != Task.Stage.IMPLEMENTATION:
+        planning_draft = (
+            parent.stage == Task.Stage.DRAFT and original.stage == Task.Stage.DRAFT
+            and original.approval_state == Task.ApprovalState.DRAFT
+        )
+        if parent.kind == Task.Kind.EPIC and parent.stage != Task.Stage.IMPLEMENTATION and not planning_draft:
             return False
     if content_changed and original.status in (Task.Status.DONE, Task.Status.ABANDONED) and has_running_dependents(original):
         return False
@@ -59,18 +151,18 @@ def persist_task_content(
     if not content_changed:
         if not acp_changed:
             return True
-        return bool(candidates.exclude(runs__status__in=AgentRun.ACTIVE).update(
-            acp_selection=acp_selection,
+        return bool(candidates.exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
             selected_acp_endpoint=selected_acp_endpoint,
+            stage_version=F("stage_version") + 1,
             updated_at=timezone.now(),
         ))
 
-    state = original.state
+    approval_state = original.approval_state
     if values["title"] != original.title or values["request"] != original.request:
-        state = Task.State.DRAFT
+        approval_state = Task.ApprovalState.DRAFT
         stage = Task.Stage.DRAFT
-    elif values["plan"] != original.plan and state == Task.State.PLAN_APPROVED:
-        state = Task.State.SCOPE_APPROVED
+    elif values["plan"] != original.plan and approval_state == Task.ApprovalState.PLAN_APPROVED:
+        approval_state = Task.ApprovalState.SCOPE_APPROVED
         stage = Task.Stage.ARCHITECT
     else:
         stage = original.stage
@@ -79,8 +171,8 @@ def persist_task_content(
     pause_reason = original.automatic_pause_reason
     gate_returns = original.automatic_gate_returns
     if (
-        (request_changed and original.state in (Task.State.SCOPE_APPROVED, Task.State.PLAN_APPROVED))
-        or (plan_changed and original.state == Task.State.PLAN_APPROVED)
+        (request_changed and original.approval_state in (Task.ApprovalState.SCOPE_APPROVED, Task.ApprovalState.PLAN_APPROVED))
+        or (plan_changed and original.approval_state == Task.ApprovalState.PLAN_APPROVED)
     ):
         pause_reason = "An approved request or plan changed. Review and reapprove it before continuing the workflow."
         gate_returns = {}
@@ -92,11 +184,11 @@ def persist_task_content(
             "indexing_error": "", "embedding": None,
         }
     acp_update = {} if not update_acp else {
-        "acp_selection": acp_selection, "selected_acp_endpoint": selected_acp_endpoint,
+        "selected_acp_endpoint": selected_acp_endpoint,
     }
     changed = candidates.exclude(runs__status__in=AgentRun.ACTIVE).update(
         title=values["title"], request=values["request"], plan=values["plan"],
-        state=state, stage=stage, finished=False, rework_note="", stage_version=F("stage_version") + 1,
+        approval_state=approval_state, stage=stage, rework_note="", stage_version=F("stage_version") + 1,
         automatic_pause_reason=pause_reason, automatic_gate_returns=gate_returns,
         version=F("version") + 1, updated_at=timezone.now(),
         status=Task.Status.READY if original.status == Task.Status.DONE else original.status,
@@ -186,6 +278,12 @@ def set_task_metadata(request, task_id):
         if task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"]):
             return action_error(request, "The task changed. Reload before changing its details.", 409)
         if not form.is_valid():
+            if request.POST.get("return_to") == "settings":
+                from .detail import task_detail
+
+                response = task_detail(request, task_id, settings_forms={"metadata_form": form})
+                response.status_code = 400
+                return response
             return render_task_edit(
                 request, task, TaskForm(instance=task),
                 StageForm(initial={"version": task.version, "stage_version": task.stage_version}),
@@ -211,7 +309,7 @@ def set_task_metadata(request, task_id):
         reason = form.cleaned_data["blocked_reason"] if status == Task.Status.BLOCKED else ""
         work_type = form.cleaned_data["work_type"]
         if (status, form.cleaned_data["severity"], work_type.pk, reason) == (task.status, task.severity, task.work_type_id, task.blocked_reason):
-            return redirect("task_detail", task_id=task_id)
+            return _metadata_redirect(request, task_id)
         pause_reason = task.automatic_pause_reason
         if status != Task.Status.READY and not pause_reason:
             pause_reason = "Task status prevents advancement. Set it to Ready before continuing the workflow."
@@ -228,7 +326,14 @@ def set_task_metadata(request, task_id):
             from ..dependencies import wake_dependents
 
             transaction.on_commit(lambda: wake_dependents(task_id))
-    return redirect("task_detail", task_id=task_id)
+    return _metadata_redirect(request, task_id)
+
+
+def _metadata_redirect(request, task_id):
+    from django.urls import reverse
+
+    url = reverse("task_detail", args=[task_id])
+    return redirect(url + "#settings" if request.POST.get("return_to") == "settings" else url)
 
 @require_http_methods(["GET", "POST"])
 def task_edit(request, task_id):

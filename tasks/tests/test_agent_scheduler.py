@@ -26,10 +26,10 @@ class PendingRunTests(TestCase):
     def task(self, title, endpoint=None):
         values = {}
         if endpoint:
-            values = {"acp_selection": Task.AcpSelection.EXPLICIT, "selected_acp_endpoint": endpoint}
+            values = {"selected_acp_endpoint": endpoint}
         return Task.objects.create(
             title=title, request=f"{title} request", stage=Task.Stage.DEVELOPER,
-            state=Task.State.PLAN_APPROVED, **values,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, **values,
         )
 
     def prepare(self, task):
@@ -58,7 +58,7 @@ class PendingRunTests(TestCase):
     def test_architect_prompt_snapshots_task_context_at_preparation(self):
         task = Task.objects.create(
             title="Architect", request="Design request", stage=Task.Stage.ARCHITECT,
-            state=Task.State.SCOPE_APPROVED,
+            approval_state=Task.ApprovalState.SCOPE_APPROVED,
         )
         other = self.task("Related")
         run = self.prepare(task)
@@ -115,7 +115,7 @@ class PendingRunTests(TestCase):
             with self.subTest(status=status):
                 task = Task.objects.create(
                     title=status, request="Design", stage=Task.Stage.ARCHITECT,
-                    state=Task.State.SCOPE_APPROVED, automatic_pause_reason="Inspect the previous run.",
+                    approval_state=Task.ApprovalState.SCOPE_APPROVED, automatic_pause_reason="Inspect the previous run.",
                 )
                 previous = AgentRun.objects.create(
                     task=task, stage=task.stage, status=status, task_version=task.version,
@@ -137,7 +137,7 @@ class PendingRunTests(TestCase):
     def test_refine_plan_failure_preserves_pause_and_does_not_queue(self, wake):
         task = Task.objects.create(
             title="Architect", request="Design", stage=Task.Stage.ARCHITECT,
-            state=Task.State.SCOPE_APPROVED, automatic_pause_reason="Inspect the previous run.",
+            approval_state=Task.ApprovalState.SCOPE_APPROVED, automatic_pause_reason="Inspect the previous run.",
         )
         with patch("tasks.acp.build_initial_prompt", side_effect=RuntimeError("Prompt preparation failed")):
             with self.assertRaisesMessage(RuntimeError, "Prompt preparation failed"):
@@ -153,7 +153,7 @@ class PendingRunTests(TestCase):
     def test_refine_plan_rejects_unacknowledged_interruption_without_clearing_pause(self, wake):
         task = Task.objects.create(
             title="Architect", request="Design", stage=Task.Stage.ARCHITECT,
-            state=Task.State.SCOPE_APPROVED, automatic_pause_reason="Inspect the interrupted run.",
+            approval_state=Task.ApprovalState.SCOPE_APPROVED, automatic_pause_reason="Inspect the interrupted run.",
         )
         AgentRun.objects.create(
             task=task, stage=task.stage, status=AgentRun.Status.INTERRUPTED,
@@ -221,7 +221,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345")
         register_test_presence(endpoint)
         task = Task.objects.create(
-            title="Run", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            title="Run", request="r", stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         run = claim_next_run()
@@ -243,7 +243,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         endpoint = AcpEndpoint.objects.create(name="Only", worker_id="test-12345", session_limit=1)
         register_test_presence(endpoint)
         task = Task.objects.create(
-            title="Failure", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            title="Failure", request="r", stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         run = create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         run = claim_next_run()
@@ -265,7 +265,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         register_test_presence(endpoint)
         for index in range(2):
             task = Task.objects.create(
-                title=str(index), request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+                title=str(index), request="r", stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
             )
             create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         barrier = Barrier(2)

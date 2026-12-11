@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,44 @@ from flamethrower.launcher import prepare_storage, runtime_record
 
 
 class RuntimeRecordTests(SimpleTestCase):
+    def test_migration_only_upgrades_the_project_database_without_starting_services(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            prepare_storage(project)
+            environment = {
+                **os.environ, "FLAMETHROWER_PROJECT": str(project),
+                "DJANGO_SETTINGS_MODULE": "flamethrower.settings",
+            }
+            setup = subprocess.run(
+                [sys.executable, "-c",
+                 "import django; django.setup(); "
+                 "from django.core.management import call_command; "
+                 "call_command('migrate', 'tasks', '0030_task_model_selection', interactive=False, verbosity=0)"],
+                env=environment, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(setup.returncode, 0, setup.stderr)
+            database = project / ".flamethrower" / "tasks.sqlite3"
+            with sqlite3.connect(database) as db:
+                self.assertIn("finished", {row[1] for row in db.execute("PRAGMA table_info(tasks_task)")})
+            for attempt in range(2):
+                with self.subTest(attempt=attempt):
+                    result = subprocess.run(
+                        [sys.executable, "-c", "from flamethrower.launcher import main; main()",
+                         str(project), "--migrate-only"],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("Open:", result.stdout)
+                    self.assertFalse((project / ".flamethrower" / "server.json").exists())
+            with sqlite3.connect(database) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(tasks_task)")}
+                self.assertIn("approval_state", columns)
+                self.assertNotIn("finished", columns)
+                self.assertNotIn("acp_selection", columns)
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM django_migrations WHERE app = 'tasks' AND name = '0031_task_consistency'",
+                ).fetchone()[0], 1)
+
     def test_records_port_replaces_stale_file_and_cleans_up(self):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)

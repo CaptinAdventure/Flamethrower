@@ -19,7 +19,7 @@ from .detail import task_detail
 
 def completed_developer_run(task, run):
     return bool(
-        task.stage == Task.Stage.DEVELOPER and task.state == Task.State.PLAN_APPROVED
+        task.stage == Task.Stage.DEVELOPER and task.approval_state == Task.ApprovalState.PLAN_APPROVED
         and run and run.stage == Task.Stage.DEVELOPER and run.status == AgentRun.Status.COMPLETED
         and run.task_version == task.version and run.work_cycle == task.work_cycle
     )
@@ -32,13 +32,20 @@ def approve_request(request, task_id, *, actor="human"):
         return action_error(request, "Invalid request approval.", 400)
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        from ..breakdown import EPIC_CHILD_REVISION_PAUSE
+
+        pause_reason = (
+            EPIC_CHILD_REVISION_PAUSE
+            if getattr(request, "_project_planning", False) and task.automatic_pause_reason == EPIC_CHILD_REVISION_PAUSE
+            else ""
+        )
         changed = Task.objects.filter(
-            pk=task_id, state=Task.State.DRAFT, stage__in=(Task.Stage.DRAFT, Task.Stage.ARCHITECT),
+            pk=task_id, approval_state=Task.ApprovalState.DRAFT, stage__in=(Task.Stage.DRAFT, Task.Stage.ARCHITECT),
             status=Task.Status.READY, version=form.cleaned_data["version"],
             stage_version=form.cleaned_data["stage_version"],
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-            state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
-            stage_version=F("stage_version") + 1, automatic_pause_reason="", updated_at=timezone.now(),
+            approval_state=Task.ApprovalState.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
+            stage_version=F("stage_version") + 1, automatic_pause_reason=pause_reason, updated_at=timezone.now(),
         )
         if not changed:
             return action_error(request, "The task changed or is not ready for request approval. Reload it first.", 409)
@@ -46,7 +53,10 @@ def approve_request(request, task_id, *, actor="human"):
         Approval.objects.create(task=task, kind=Approval.Kind.SCOPE, content=f"{prefix}{task.title}\n\n{task.request}")
     from ..automation import continue_automatic_task
 
-    continue_automatic_task(task_id)
+    if getattr(request, "_project_planning", False):
+        transaction.on_commit(lambda: continue_automatic_task(task_id))
+    else:
+        continue_automatic_task(task_id)
     return redirect("task_detail", task_id=task_id)
 
 
@@ -59,15 +69,22 @@ def approve_plan(request, task_id, *, actor="human"):
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if not task.plan.strip():
             return action_error(request, "Write a plan before approving it.", 400)
+        from ..breakdown import EPIC_CHILD_REVISION_PAUSE
+
+        pause_reason = (
+            EPIC_CHILD_REVISION_PAUSE
+            if getattr(request, "_project_planning", False) and task.automatic_pause_reason == EPIC_CHILD_REVISION_PAUSE
+            else ""
+        )
         next_stage = Task.Stage.BREAKDOWN if task.kind == Task.Kind.EPIC else Task.Stage.DEVELOPER
         changed = Task.objects.filter(
-            pk=task_id, state=Task.State.SCOPE_APPROVED,
+            pk=task_id, approval_state=Task.ApprovalState.SCOPE_APPROVED,
             stage=Task.Stage.ARCHITECT, status=Task.Status.READY, version=version_form.cleaned_data["version"],
             stage_version=version_form.cleaned_data["stage_version"],
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-            state=Task.State.PLAN_APPROVED, stage=next_stage,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=next_stage,
             stage_version=F("stage_version") + 1, version=F("version") + 1,
-            automatic_pause_reason="", updated_at=timezone.now(),
+            automatic_pause_reason=pause_reason, updated_at=timezone.now(),
         )
         if not changed:
             return action_error(request, "The task changed or is not ready for this approval. Reload it first.", 409)
@@ -77,7 +94,10 @@ def approve_plan(request, task_id, *, actor="human"):
         Approval.objects.create(task=task, kind=Approval.Kind.PLAN, content=content)
     from ..automation import continue_automatic_task
 
-    continue_automatic_task(task_id)
+    if getattr(request, "_project_planning", False):
+        transaction.on_commit(lambda: continue_automatic_task(task_id))
+    else:
+        continue_automatic_task(task_id)
     return redirect("task_detail", task_id=task_id)
 
 @require_POST
@@ -178,8 +198,8 @@ def refuse_developer(request, task_id):
             response.status_code = 409
             return response
         changed = Task.objects.filter(
-            pk=task_id, stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
-            status=Task.Status.READY, finished=False, version=form.cleaned_data["version"],
+            pk=task_id, stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
+            status=Task.Status.READY, version=form.cleaned_data["version"],
             stage_version=form.cleaned_data["stage_version"],
         ).update(
             stage_version=F("stage_version") + 1, work_cycle=F("work_cycle") + 1,
@@ -219,7 +239,7 @@ def start_run(request, task_id):
             return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before starting a manual run."}, status=409)
         if (
             not version_form.is_valid() or task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"])
-            or task.state != Task.State.PLAN_APPROVED or task.finished
+            or task.approval_state != Task.ApprovalState.PLAN_APPROVED or task.finished
             or task.status != Task.Status.READY
             or task.stage not in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW)
         ):
@@ -283,10 +303,10 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
     if advance and task.status != Task.Status.READY:
         return "Only a ready task can advance."
     changed = Task.objects.filter(
-        pk=task.pk, state=Task.State.PLAN_APPROVED, stage=task.stage, finished=False,
+        pk=task.pk, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=task.stage,
         version=form.cleaned_data["version"], stage_version=form.cleaned_data["stage_version"],
     ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-        stage=next_stage, finished=next_stage == Task.Stage.FINISHED,
+        stage=next_stage,
         status=Task.Status.DONE if next_stage == Task.Stage.FINISHED else task.status,
         automatic_pause_reason="" if advance else task.automatic_pause_reason,
         stage_version=F("stage_version") + 1, updated_at=timezone.now(),
@@ -405,7 +425,7 @@ def return_to_developer(request, task_id):
             if decision.waiver:
                 note += f"\nWaiver: {decision.waiver}"
         changed = Task.objects.filter(
-            pk=task_id, stage=task.stage, state=Task.State.PLAN_APPROVED, finished=False, status=Task.Status.READY,
+            pk=task_id, stage=task.stage, approval_state=Task.ApprovalState.PLAN_APPROVED, status=Task.Status.READY,
             version=form.cleaned_data["version"], stage_version=form.cleaned_data["stage_version"],
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
             stage=Task.Stage.DEVELOPER,
@@ -439,16 +459,16 @@ def reopen_task(request, task_id):
     if not version_form.is_valid():
         return render(request, "tasks/error.html", {"message": "Invalid reopen request."}, status=400)
     next_stage = (
-        (Task.Stage.REVIEW if task.kind == Task.Kind.EPIC else Task.Stage.TESTING) if task.state == Task.State.PLAN_APPROVED else
-        Task.Stage.ARCHITECT if task.state == Task.State.SCOPE_APPROVED else Task.Stage.DRAFT
+        (Task.Stage.REVIEW if task.kind == Task.Kind.EPIC else Task.Stage.TESTING) if task.approval_state == Task.ApprovalState.PLAN_APPROVED else
+        Task.Stage.ARCHITECT if task.approval_state == Task.ApprovalState.SCOPE_APPROVED else Task.Stage.DRAFT
     )
     changed = Task.objects.filter(
-        pk=task_id, finished=True, stage=Task.Stage.FINISHED, version=version_form.cleaned_data["version"],
-        stage_version=version_form.cleaned_data["stage_version"], state=task.state,
+        pk=task_id, status=Task.Status.DONE, stage=Task.Stage.FINISHED, version=version_form.cleaned_data["version"],
+        stage_version=version_form.cleaned_data["stage_version"], approval_state=task.approval_state,
     ).update(
-        finished=False, stage=next_stage, status=Task.Status.READY,
+        stage=next_stage, status=Task.Status.READY,
         stage_version=F("stage_version") + 1,
-        **({"work_cycle": F("work_cycle") + 1} if task.kind == Task.Kind.TASK and task.state == Task.State.PLAN_APPROVED else {}),
+        **({"work_cycle": F("work_cycle") + 1} if task.kind == Task.Kind.TASK and task.approval_state == Task.ApprovalState.PLAN_APPROVED else {}),
         automatic_pause_reason="Task reopened. Review its current state before continuing the workflow.",
         updated_at=timezone.now(),
     )

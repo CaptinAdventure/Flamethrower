@@ -11,7 +11,7 @@ class PlanningWorkflowTests(TestCase):
         self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345", enabled=False)
         self.task = Task.objects.create(
             title="Add export", request="Export the report", plan="Add an endpoint",
-            stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED,
+            stage=Task.Stage.ARCHITECT, approval_state=Task.ApprovalState.SCOPE_APPROVED,
         )
 
     def approve(self, version):
@@ -30,13 +30,13 @@ class PlanningWorkflowTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
         task = Task.objects.get(title="Fix issue")
-        self.assertEqual(task.state, Task.State.DRAFT)
+        self.assertEqual(task.approval_state, Task.ApprovalState.DRAFT)
         self.assertEqual(task.stage, Task.Stage.DRAFT)
         self.assertEqual(self.client.post(reverse("approve_plan", args=[task.pk]), {"version": 0, "stage_version": 0}).status_code, 409)
         self.assertEqual(self.client.post(reverse("approve_request", args=[task.pk]), {"version": 0, "stage_version": 0}).status_code, 302)
         self.assertEqual(self.client.post(reverse("approve_plan", args=[task.pk]), {"version": 0, "stage_version": 1}).status_code, 302)
         task.refresh_from_db()
-        self.assertEqual(task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(task.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.assertEqual(list(task.approvals.order_by("id").values_list("kind", flat=True)), ["scope", "plan"])
         self.assertIn("Fix the problem", task.approvals.get(kind="scope").content)
         self.assertIn("Add a check", task.approvals.get(kind="plan").content)
@@ -46,7 +46,7 @@ class PlanningWorkflowTests(TestCase):
         self.approve(0)
         self.assertEqual(self.edit(1, plan="Add a different endpoint").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.SCOPE_APPROVED)
         self.assertIn("Add an endpoint", self.task.approvals.get(kind="plan").content)
         self.assertEqual(self.approve(2).status_code, 302)
         self.assertEqual(self.task.approvals.filter(kind="plan").count(), 2)
@@ -55,7 +55,7 @@ class PlanningWorkflowTests(TestCase):
         self.approve(0)
         self.assertEqual(self.edit(1, request="Export a different report").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.DRAFT)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.DRAFT)
         self.assertEqual(self.approve(1).status_code, 409)
 
     def test_stale_forms_cannot_overwrite_or_approve(self):
@@ -72,7 +72,7 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.approve(0).status_code, 400)
         self.assertEqual(self.client.get(reverse("approve_combined", args=[self.task.pk])).status_code, 405)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.SCOPE_APPROVED)
 
     @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
     def test_next_action_explains_pending_run_waiting_for_full_acp(self, _available):
@@ -98,7 +98,7 @@ class PlanningWorkflowTests(TestCase):
         self.assertContains(response, f'href="/tasks/{blocking_task.pk}/#next-action"')
 
     def test_legacy_scope_approval_remains_valid_history(self):
-        self.task.state = Task.State.SCOPE_APPROVED
+        self.task.approval_state = Task.ApprovalState.SCOPE_APPROVED
         self.task.save()
         Approval.objects.create(task=self.task, kind=Approval.Kind.SCOPE, content="Earlier decision")
         self.assertEqual(self.approve(0).status_code, 302)
@@ -140,7 +140,7 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.client.post(advance, values).status_code, 409)
 
     def test_stale_gate_and_edit_actions_cannot_change_a_new_stage(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.automatic_pause_reason = "Review the recorded gate before continuing."
         self.task.save()
@@ -156,14 +156,14 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(self.task.gate_decisions.count(), 1)
 
     def test_plan_edit_preserves_gate_history_but_requires_new_approval(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.REVIEW
         self.task.save()
         GateDecision.objects.create(task=self.task, stage=Task.Stage.TESTING, task_version=0, result="passed", evidence="Old test")
         self.assertEqual(self.edit(0, plan="Revised plan").status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual(self.task.stage, Task.Stage.ARCHITECT)
-        self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.SCOPE_APPROVED)
         self.assertEqual(self.task.version, 1)
         self.assertEqual(self.task.gate_decisions.get().task_version, 0)
 

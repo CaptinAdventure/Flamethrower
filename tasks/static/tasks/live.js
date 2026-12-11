@@ -23,11 +23,14 @@
   }
 
   function isInUse(element) {
-    return element.contains(document.activeElement) ||
+    return element.hasAttribute("data-settings-errors") ||
+      element.contains(document.activeElement) ||
       element.querySelector("[data-title-editor][data-title-editing='true'], [data-title-editor][data-title-saving='true'], [data-request-editor][data-request-editing='true'], [data-request-editor][data-request-saving='true']") ||
-      element.querySelector("details[open], [data-action-editor]:not([hidden]), [data-link-error]") ||
-      [...element.querySelectorAll("[data-breakdown-editor] input, [data-breakdown-editor] textarea, [data-epic-reconcile] textarea, [data-epic-revise-plan] textarea")]
-        .some((field) => field.value !== field.defaultValue) ||
+      element.querySelector("details[open], dialog[open], [data-action-editor]:not([hidden]), [data-link-error]") ||
+      [...element.querySelectorAll("[data-breakdown-editor] input, [data-breakdown-editor] textarea, [data-epic-reconcile] textarea, [data-epic-revise-plan] textarea, #task-settings input:not([type='hidden']), #task-settings textarea, #task-settings select, #task-ai-settings select")]
+        .some((field) => field.tagName === "SELECT"
+          ? [...field.options].some((option) => option.selected !== option.defaultSelected)
+          : field.value !== field.defaultValue) ||
       hasSelection(element);
   }
 
@@ -37,13 +40,14 @@
     const main = document.querySelector("main");
     const version = contentVersion;
     try {
-      const response = await fetch(window.location.href, { cache: "no-store" });
+      const taskUrl = document.querySelector("[data-task-detail-url]")?.dataset.taskDetailUrl;
+      const response = await fetch(taskUrl || window.location.href, { cache: "no-store" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
       if (document.querySelector("main") !== main || version !== contentVersion || document.body.dataset.actionPending || document.body.classList.contains("task-dragging")) return;
       let held = false;
       const regions = isBoard ? ["task-board"] : isActivity ? ["task-heading", "session-activity-page", "run-history"] :
-        ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "epic-board", "epic-tasks", "work-type-suggestion", "task-suggestions", "task-links", "conversation-comments", "conversation-participants"];
+        ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "epic-board", "epic-tasks", "work-type-suggestion", "task-suggestions", "task-links", "conversation-comments", "conversation-participants", "task-settings", "task-ai-settings"];
       const requestRegions = ["next-action", "task-request"].map((id) => ({
         current: document.getElementById(id), next: page.getElementById(id),
       }));

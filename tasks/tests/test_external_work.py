@@ -12,7 +12,7 @@ class ExternalWorkTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(
             title="Feature", request="Build it", plan="Approved plan",
-            stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         self.payload = {
             "events": [
@@ -61,7 +61,7 @@ class ExternalWorkTests(TestCase):
         self.assertEqual(record.outcome, "accepted")
         self.assertEqual(record.payload["events"], self.payload["events"])
         self.assertFalse(self.task.runs.exists())
-        self.assertEqual(self.task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.assertEqual(self.task.gate_decisions.count(), 1)
         testing = self.task.gate_decisions.get(stage=Task.Stage.TESTING)
         self.assertEqual(testing.result, "passed")
@@ -142,19 +142,19 @@ class ExternalWorkTests(TestCase):
         decide_external_work(record.pk, "accept")
 
     def test_import_does_not_invent_plan_approval_and_reopens_at_original_workflow(self):
-        Task.objects.filter(pk=self.task.pk).update(stage="draft", state="draft", plan="")
+        Task.objects.filter(pk=self.task.pk).update(stage="draft", approval_state="draft", plan="")
         self.task.refresh_from_db()
         record = self.propose()
         decide_external_work(record.pk, "accept")
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.DRAFT)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.DRAFT)
         self.assertFalse(self.task.approvals.filter(kind=Approval.Kind.PLAN).exists())
         response = self.client.post(reverse("reopen_task", args=[self.task.pk]), {
             "version": self.task.version, "stage_version": self.task.stage_version,
         })
         self.assertEqual(response.status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.stage, self.task.state, self.task.finished), ("draft", "draft", False))
+        self.assertEqual((self.task.stage, self.task.approval_state, self.task.finished), ("draft", "draft", False))
 
     @override_settings(LOCAL_API_TOKEN="external-work-test-token")
     def test_mcp_can_only_propose_and_human_confirms(self):

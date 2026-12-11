@@ -47,7 +47,11 @@ def create_run(task, **values):
 
                 if not epic_gate_ready(task):
                     raise AcpUnavailable("Finish or abandon all epic tasks before integration gates.")
-            if task.acp_selection == Task.AcpSelection.EXPLICIT:
+            if task.model_endpoint_id:
+                endpoint = AcpEndpoint.objects.filter(pk=task.model_endpoint_id, enabled=True).first()
+                if endpoint is None:
+                    raise AcpUnavailable("The model's selected worker is disabled or no longer exists. Update AI Settings.")
+            elif task.acp_selection == Task.AcpSelection.EXPLICIT:
                 if not task.selected_acp_endpoint_id:
                     raise AcpUnavailable("Select an ACP endpoint before starting this task.")
                 endpoint = AcpEndpoint.objects.filter(pk=task.selected_acp_endpoint_id, enabled=True).first()
@@ -59,7 +63,7 @@ def create_run(task, **values):
                     raise AcpUnavailable("No enabled ACP is configured.")
             if task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists():
                 raise AcpUnavailable("This task already has an active run or an interruption awaiting acknowledgement.")
-            run = AgentRun.objects.create(acp_endpoint=endpoint, task=task, **values)
+            run = AgentRun.objects.create(acp_endpoint=endpoint, task=task, model_id=task.model_id, **values)
             run.initial_prompt = build_initial_prompt(run)
             run.save(update_fields=["initial_prompt"])
             return run
@@ -74,7 +78,9 @@ def create_run(task, **values):
         raise
 
 
-def create_project_run(request_text, endpoint=None):
+def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY):
+    if mode not in AgentRun.ProjectMode.values:
+        raise ValueError("Invalid project run mode.")
     with transaction.atomic():
         if endpoint is not None:
             endpoint = AcpEndpoint.objects.filter(pk=endpoint.pk, enabled=True).first()
@@ -84,7 +90,7 @@ def create_project_run(request_text, endpoint=None):
             raise AcpUnavailable("No enabled ACP is configured.")
         run = AgentRun.objects.create(
             task=None, stage=AgentRun.PROJECT, task_version=0, request_snapshot=request_text,
-            plan_snapshot="", acp_endpoint=endpoint,
+            plan_snapshot="", acp_endpoint=endpoint, project_mode=mode,
         )
         run.initial_prompt = build_initial_prompt(run)
         run.save(update_fields=["initial_prompt"])
@@ -183,6 +189,12 @@ def mark_endpoint_checked(endpoint_id, error=None):
 
 
 def task_acp_state(task):
+    if task.model_endpoint_id:
+        endpoint = task.model_endpoint
+        return {
+            "acp_issue": "" if endpoint.enabled else "The model's selected worker is disabled. Update AI Settings.",
+            "acp_selection_label": f"{endpoint.name} ({endpoint.address}) · Model: {task.model_id}",
+        }
     if task.acp_selection == Task.AcpSelection.EXPLICIT:
         endpoint = task.selected_acp_endpoint
         if not endpoint:
@@ -198,6 +210,8 @@ def task_acp_state(task):
 
 
 async def _check_endpoint_connection(endpoint):
+    from django.conf import settings
+
     class ProbeClient(Client):
         async def session_update(self, session_id, update, **kwargs):
             return None
@@ -206,12 +220,16 @@ async def _check_endpoint_connection(endpoint):
     try:
         presence = await sync_to_async(WorkerPresence.objects.get, thread_sensitive=True)(worker_id=endpoint.worker_id)
         reader, writer = await open_worker(endpoint.worker_id, instance_id=presence.instance_id)
-        connection = connect_worker(ProbeClient(), reader, writer)
+        connection = connect_worker(ProbeClient(), reader, writer, use_unstable_protocol=True)
         initialized = await asyncio.wait_for(
             connection.initialize(protocol_version=acp.PROTOCOL_VERSION), timeout=30,
         )
         if initialized.protocol_version != acp.PROTOCOL_VERSION:
             raise RuntimeError(f"Unsupported ACP protocol version: {initialized.protocol_version}")
+        session = await asyncio.wait_for(
+            connection.new_session(cwd=str(settings.PROJECT_PATH), mcp_servers=[]), timeout=60,
+        )
+        return session
     finally:
         if connection:
             await connection.close()
@@ -221,11 +239,15 @@ async def _check_endpoint_connection(endpoint):
 
 
 def check_endpoint_connection(endpoint):
+    from .model_selection import cache_endpoint_models, session_models
+
     try:
-        asyncio.run(_check_endpoint_connection(endpoint))
+        session = asyncio.run(_check_endpoint_connection(endpoint))
     except WorkerUnavailableBeforeStart:
         raise
     except Exception as error:
         mark_endpoint_checked(endpoint.pk, str(error))
         raise
     mark_endpoint_checked(endpoint.pk)
+    models, _ = session_models(session)
+    cache_endpoint_models(endpoint, models)

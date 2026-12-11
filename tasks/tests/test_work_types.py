@@ -53,13 +53,13 @@ class WorkTypeTests(TestCase):
         self.assertEqual(response.status_code, 302)
         created = Task.objects.get(title="Investigate")
         self.assertEqual(created.work_type, custom)
-        Task.objects.filter(pk=self.task.pk).update(state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER)
+        Task.objects.filter(pk=self.task.pk).update(approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER)
         self.assertEqual(self.metadata(work_type=custom.pk).status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual(self.task.work_type, custom)
         self.assertEqual(self.task.version, 0)
         self.assertEqual(self.task.stage_version, 1)
-        self.assertEqual(self.task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.PLAN_APPROVED)
 
     def test_default_type_survives_renaming_and_omitted_fields_preserve_it(self):
         default = self.task.work_type

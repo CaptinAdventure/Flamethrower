@@ -1,19 +1,37 @@
 {% extends "tasks/base.html" %}
-{% block title %}Ask about the project · Flamethrower{% endblock %}
+{% block title %}Project runs · Flamethrower{% endblock %}
 {% block content %}
-    <h1>Ask about the project</h1>
-    <section class="card">
-        <p>Ask an ACP to investigate the project or review its tasks. Task-link suggestions require your approval. The ACP may send project content to its provider; permissions do not sandbox it.</p>
+    <h1>Project runs</h1>
+    <p><a href="#new-project-run">Start a project inquiry or plan</a></p>
+    {% if form.errors %}<p role="alert">Could not start the run. <a href="#new-project-run">Review the form errors.</a></p>{% endif %}
+    <section class="card" aria-labelledby="project-run-history">
+        <h2 id="project-run-history">Run history</h2>
+        {% if runs %}
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="Project run history">
+                    <thead><tr><th scope="col">Run</th><th scope="col">Action</th><th scope="col">Status</th><th scope="col">Request</th><th scope="col">Created</th></tr></thead>
+                    <tbody>
+                        {% for run in runs %}
+                            <tr class="summary-task-row">
+                                <td><a href="{% url 'project_run_detail' run.id %}">#{{ run.id }}</a></td>
+                                <td>{{ run.get_project_mode_display }}</td>
+                                <td>{{ run.get_status_display }}</td>
+                                <td>{{ run.request_snapshot|truncatechars:120 }}</td>
+                                <td>{{ run.created_at }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}<p>No project runs yet.</p>{% endif %}
+    </section>
+    <section class="card" id="new-project-run">
+        <h2>Start a project inquiry or plan</h2>
+        <p>Ask an ACP to investigate the project, or choose Create and organize work to let it create, approve, and link new work and edit existing tasks. Approvals can start runs immediately, potentially before all dependencies are linked. Inquiry-mode link suggestions require approval. The ACP may send project content to its provider; permissions do not sandbox it.</p>
         <form method="post">
             {% csrf_token %}
             {{ form.as_p }}
             <button type="submit">Ask ACP</button>
         </form>
-    </section>
-    <section class="card">
-        <h2>Project inquiries</h2>
-        {% for run in runs %}
-            <p><a href="{% url 'project_run_detail' run.id %}">Run #{{ run.id }}</a> — {{ run.get_status_display }} — {{ run.request_snapshot|truncatechars:120 }}</p>
-        {% empty %}<p>No project inquiries yet.</p>{% endfor %}
     </section>
 {% endblock %}

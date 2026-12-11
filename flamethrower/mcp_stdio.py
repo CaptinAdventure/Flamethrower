@@ -305,9 +305,15 @@ def find_similar_tasks(task_id: int, limit: int = 20, offset: int = 0) -> dict:
 
 
 @server.tool()
-def create_task(title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic") -> dict:
-    """Create a Ready draft Epic or standalone Task without approving it."""
-    return task_operation("create_task", title=title, request=request, plan=plan, work_type_id=work_type_id, kind=kind)
+def create_task(
+    title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic",
+    parent_id: int | None = None, parent_version: int | None = None, parent_stage_version: int | None = None,
+) -> dict:
+    """Create an unapproved Epic or Task. For an Epic child, provide the parent's current revisions."""
+    return task_operation(
+        "create_task", title=title, request=request, plan=plan, work_type_id=work_type_id, kind=kind,
+        parent_id=parent_id, parent_version=parent_version, parent_stage_version=parent_stage_version,
+    )
 
 
 @server.tool()

@@ -5,6 +5,8 @@ import re
 from urllib.parse import urlsplit
 
 from django.core.exceptions import TooManyFieldsSent
+from django.db import connection, transaction
+from django.db.models import F
 from django.http import HttpRequest, QueryDict
 from django.urls import Resolver404, resolve
 
@@ -12,7 +14,7 @@ from flamethrower.rabbit_transport import MAX_MESSAGE
 
 from . import conversations, local_api
 from .mcp_tasks import McpInputError
-from .models import AgentRun
+from .models import AgentRun, LinkType, RunEvent, Task
 
 
 READ_OPERATIONS = frozenset({
@@ -23,7 +25,26 @@ READ_OPERATIONS = frozenset({
     "list_architect_check_investigations", "get_architect_check_text", "similar_tasks",
     "list_links", "list_comments", "list_participants", "relationship_types", "list_work_types",
 })
+PROJECT_PLANNING_WRITES = frozenset({"create_task", "update_task", "link_task", "approve_request", "approve_plan"})
 MAX_API_RESPONSE_BYTES = MAX_MESSAGE - 65536
+
+
+def project_created_task_ids(run_id):
+    ids = set()
+    for content in RunEvent.objects.filter(run_id=run_id, kind="project task change").values_list("content", flat=True):
+        change = json.loads(content)
+        if change["operation"] == "create_task":
+            ids.add(change["result"]["id"])
+    return ids
+
+
+def pending_project_approvals(run_id):
+    run = AgentRun.objects.get(pk=run_id)
+    if run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.PLANNING:
+        return []
+    ids = project_created_task_ids(run_id)
+    approved = set(Task.objects.filter(pk__in=ids, approval_state=Task.ApprovalState.PLAN_APPROVED).values_list("pk", flat=True))
+    return sorted(ids - approved)
 
 
 def conversation_request(run_id, message):
@@ -68,6 +89,55 @@ def conversation_request(run_id, message):
         if len(response.content) > MAX_API_RESPONSE_BYTES:
             return 413, {"error": "Response is too large for the worker gateway; request a smaller page."}
         return response.status_code, json.loads(response.content)
+
+    if run.task_id is None and run.stage == AgentRun.PROJECT and run.project_mode == AgentRun.ProjectMode.PLANNING:
+        try:
+            match = resolve(parts.path)
+        except Resolver404:
+            match = None
+        operation = match.kwargs.get("operations", {}).get(method) if match and match.func is local_api.resource else None
+        if operation in PROJECT_PLANNING_WRITES:
+            data = message.get("payload")
+            if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
+                return 400, {"error": "Expected a JSON object without query parameters."}
+            with transaction.atomic():
+                if connection.vendor == "sqlite":
+                    AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
+                run = AgentRun.objects.select_for_update().get(pk=run_id)
+                if (
+                    run.status not in AgentRun.EXECUTING or run.cancel_requested or run.task_id is not None
+                    or run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.PLANNING
+                ):
+                    return 403, {"error": "This project planning run is no longer active."}
+                path_values = {key: value for key, value in match.kwargs.items() if key != "operations"}
+                if operation in ("approve_request", "approve_plan") and path_values["task_id"] not in project_created_task_ids(run_id):
+                    return 403, {"error": "Project planning can approve only work created by this run."}
+                if operation == "approve_request":
+                    plan = Task.objects.filter(pk=path_values["task_id"]).values_list("plan", flat=True).first()
+                    if plan is not None and not plan.strip():
+                        return 409, {"error": "Write a plan before approving this request."}
+                if operation == "update_task" and AgentRun.objects.filter(
+                    task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
+                ).exists():
+                    return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
+                request = HttpRequest()
+                request.method = method
+                request.META["CONTENT_TYPE"] = "application/json"
+                request.content_type = "application/json"
+                request._body = json.dumps(data).encode("utf-8")
+                request._project_planning = True
+                response = local_api.dispatch_resource(request, {method: operation}, **path_values)
+                body = json.loads(response.content)
+                if response.status_code < 400 and (
+                    operation != "update_task" or body.get("version") != data.get("version")
+                ):
+                    change = {
+                        "operation": operation, "input": {**path_values, **data}, "result": body,
+                    }
+                    if operation == "link_task":
+                        change["relationship"] = LinkType.objects.get(pk=body["type_id"]).outward_description
+                    RunEvent.objects.create(run=run, kind="project task change", content=json.dumps(change, ensure_ascii=False))
+            return response.status_code, body
 
     match = re.fullmatch(r"/api/tasks/([1-9][0-9]*)/(participants/|comments/|comments/read/)", parts.path)
     if not match or int(match[1]) != run.task_id:

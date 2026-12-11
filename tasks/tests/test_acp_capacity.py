@@ -30,7 +30,7 @@ class AcpCapacityTests(TestCase):
     def task(self, endpoint=None):
         values = {}
         if endpoint:
-            values = {"acp_selection": Task.AcpSelection.EXPLICIT, "selected_acp_endpoint": endpoint}
+            values = {"selected_acp_endpoint": endpoint}
         return Task.objects.create(title="Task", request="Request", stage=Task.Stage.DEVELOPER, **values)
 
     def start(self, task):
@@ -173,8 +173,13 @@ class AcpCapacityTests(TestCase):
         worker.session_limit = 2
         worker.save(update_fields=["session_limit"])
         page = self.client.get(reverse("acp_list"))
-        self.assertContains(page, "Configured: 5; worker: 2")
-        self.assertContains(page, "0 / 2")
+        self.assertContains(
+            page, f'<a href="{reverse("acp_detail", args=[self.endpoint.pk])}">Primary</a>', html=True,
+        )
+        page = self.client.get(reverse("acp_detail", args=[self.endpoint.pk]))
+        self.assertContains(page, "5 configured")
+        self.assertContains(page, "2 worker limit")
+        self.assertContains(page, "0 reserved / 2 effective")
         worker.version = 2
         worker.session_limit = None
         worker.save(update_fields=["version", "session_limit"])

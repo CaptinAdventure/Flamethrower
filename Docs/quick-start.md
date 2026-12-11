@@ -39,6 +39,11 @@ check fails. You do not need to activate the environment. If you omit the
 project argument, it uses your current working directory, not the script's
 directory.
 
+Both UI scripts apply pending migrations to the selected project's database
+before starting the worker or UI. A migration failure aborts startup. Migrations
+use the application lock, so stop an existing instance for that project first.
+Direct launcher startup also applies migrations before serving requests.
+
 On the first run, enter the RabbitMQ connection string when prompted.
 The URL has the form
 `amqps://<user>:<password>@<broker>:5671/<project-vhost>`.

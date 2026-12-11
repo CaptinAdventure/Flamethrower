@@ -12,13 +12,15 @@
     {% include "tasks/detail/progress.html" %}
     <p id="live-status" role="status" class="muted"></p>
 
-    <div data-task-tabs>
+    <div data-task-tabs data-task-detail-url="{% url 'task_detail' task.id %}">
         <nav class="task-tabs" aria-label="Task detail sections" data-task-tab-list>
             <a id="tab-overview" href="#overview" data-task-tab="overview">Overview</a>
             <a id="tab-plan" href="#plan" data-task-tab="plan">Plan</a>
             <a id="tab-history" href="#history" data-task-tab="history">History</a>
             <a id="tab-links" href="#links" data-task-tab="links">Links</a>
             <a id="tab-conversation" href="#conversation" data-task-tab="conversation">Conversation</a>
+            <a id="tab-settings" href="#settings" data-task-tab="settings">Settings</a>
+            <a id="tab-ai-settings" href="#ai-settings" data-task-tab="ai-settings">AI Settings</a>
         </nav>
         <div id="overview" data-task-tab-panel>
             {% if task.kind == "epic" and task.stage == "implementation" %}{% include "tasks/detail/epic_board.html" %}{% endif %}
@@ -28,6 +30,7 @@
         </div>
         <div id="plan" data-task-tab-panel>
             {% include "tasks/detail/plan.html" %}
+            {% include "tasks/detail/edit_plan_actions.html" %}
             {% include "tasks/detail/work_type_suggestion.html" %}
         </div>
         <div id="history" data-task-tab-panel>
@@ -44,6 +47,14 @@
         <div id="conversation" data-task-tab-panel>
             {% include "tasks/detail/conversation.html" with embedded=True %}
         </div>
+        <div id="settings" data-task-tab-panel>
+            <div id="task-settings"{% if settings_metadata_form.errors or settings_acp_form.errors %} data-settings-errors{% endif %}>
+                {% include "tasks/detail/settings.html" %}
+            </div>
+        </div>
+        <div id="ai-settings" data-task-tab-panel>
+            {% include "tasks/detail/ai_settings.html" %}
+        </div>
     </div>
 
     <script src="{% static 'tasks/task-tabs.js' %}" defer></script>
@@ -52,4 +63,5 @@
     <script src="{% static 'tasks/live.js' %}" defer></script>
     <script src="{% static 'tasks/title-editor.js' %}" defer></script>
     <script src="{% static 'tasks/request-editor.js' %}" defer></script>
+    <script src="{% static 'tasks/brave-mode.js' %}" defer></script>
 {% endblock %}

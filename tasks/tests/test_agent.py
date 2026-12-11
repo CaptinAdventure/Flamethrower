@@ -19,7 +19,7 @@ class AgentViewTests(TransactionTestCase):
         RepositorySettings.objects.update_or_create(pk=1, defaults={"allowed_mcp_tools": []})
         self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
-            title="Change", request="A request", plan="A plan", state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER, version=2,
+            title="Change", request="A request", plan="A plan", approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER, version=2,
         )
 
     @patch("tasks.agent_scheduler.wake_scheduler")
@@ -599,6 +599,109 @@ class AgentViewTests(TransactionTestCase):
         self.assertEqual(self.client.post(reverse("remove_command_prefix"), {"prefix": "python3", "scope": "worker"}).status_code, 302)
         self.assertIsNone(approve(run.pk, call, [option], option))
 
+    def test_worker_can_approve_docker_command_and_its_path_access(self):
+        from asgiref.sync import async_to_sync
+        from ..agent import auto_approve_safe_operation
+
+        run = AgentRun.objects.create(
+            task=self.task, acp_endpoint=self.endpoint, task_version=2,
+            request_snapshot="r", plan_snapshot="p", status="waiting",
+        )
+        option = {"optionId": "allow", "kind": "allow_once", "name": "Allow once"}
+        command = """docker run --rm -v "$PWD:/work" image sh -c 'cmake -S /work && cmake --build /work/build'"""
+        call = {
+            "kind": "read", "rawInput": {"path": "/project:/work"}, "locations": [{"path": "/project:/work"}],
+            "originToolCall": {"kind": "execute", "title": command, "rawInput": {"command": command}},
+        }
+        approve = async_to_sync(auto_approve_safe_operation)
+        RepositorySettings.objects.filter(pk=1).update(worker_allowed_command_prefixes=["docker"])
+        self.assertIsNone(approve(run.pk, call, [option], option))
+        permission = PermissionRequest.objects.create(run=run, tool_call=call, options=[option])
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, "Always allow docker")
+        self.assertContains(page, "including access outside trusted directories")
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
+            "option": "allow", "command_prefix": "docker", "command_path_access": "true",
+        }).status_code, 302)
+        settings = RepositorySettings.objects.get(pk=1)
+        self.assertEqual(settings.allowed_command_path_prefixes, {"worker": ["docker"]})
+        self.assertEqual(approve(run.pk, call, [option], option), "allow")
+        self.assertEqual(json.loads(run.events.filter(kind="permission decision").last().content)["origin"],
+                         "repository_command_path_policy")
+        local = AgentRun.objects.create(task=self.task, task_version=2, request_snapshot="r", plan_snapshot="p", status="running")
+        self.assertIsNone(approve(local.pk, call, [option], option))
+        for unsafe in (
+            command + "; rm file",
+            command + " && rm file",
+            command.replace("$PWD", "$(touch file)"),
+            command.replace("$PWD", "$PWD_SUFFIX"),
+        ):
+            with self.subTest(command=unsafe):
+                changed = {**call, "originToolCall": {"kind": "execute", "title": unsafe, "rawInput": {"command": unsafe}}}
+                self.assertIsNone(approve(run.pk, changed, [option], option))
+        for changed in (
+            {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": "edit"}},
+            {**call, "originToolCall": {**call["originToolCall"], "title": "different command"}},
+            {**call, "rawInput": {"path": "/different"}},
+            {**call, "kind": "edit"},
+        ):
+            with self.subTest(call=changed):
+                self.assertIsNone(approve(run.pk, changed, [option], option))
+        self.assertContains(self.client.get(reverse("permission_settings")), "Remove worker path-access rule docker")
+        self.assertEqual(self.client.post(reverse("remove_command_prefix"), {
+            "scope": "worker", "kind": "path", "prefix": "docker",
+        }).status_code, 302)
+        self.assertIsNone(approve(run.pk, call, [option], option))
+        settings.refresh_from_db()
+        self.assertEqual(settings.worker_allowed_command_prefixes, ["docker"])
+        settings.allowed_command_path_prefixes = {"worker": ["docker"]}
+        settings.save(update_fields=["allowed_command_path_prefixes"])
+        self.assertEqual(self.client.post(reverse("remove_command_prefix"), {
+            "scope": "worker", "prefix": "docker",
+        }).status_code, 302)
+        settings.refresh_from_db()
+        self.assertEqual(settings.allowed_command_path_prefixes["worker"], [])
+
+    def test_docker_pipeline_path_permission_requires_all_command_prefixes(self):
+        from asgiref.sync import async_to_sync
+        from ..agent import auto_approve_safe_operation
+
+        run = AgentRun.objects.create(
+            task=self.task, acp_endpoint=self.endpoint, task_version=2,
+            request_snapshot="r", plan_snapshot="p", status="waiting",
+        )
+        option = {"optionId": "allow", "kind": "allow_once", "name": "Allow once"}
+        command = r"""docker run --rm -v "$PWD:/work" -w /work image gcc -M source.c | tr '\\' ' ' | tr '\n' ' ' | fold -w 180 | head -8"""
+        path = "/project:/work, /work/source.c"
+        call = {
+            "kind": "read", "rawInput": {"path": path}, "locations": [{"path": path}],
+            "originToolCall": {"kind": "execute", "title": command, "rawInput": {"command": command}},
+        }
+        RepositorySettings.objects.filter(pk=1).update(
+            worker_allowed_command_prefixes=["docker"],
+            allowed_command_path_prefixes={"worker": ["docker"]},
+        )
+        approve = async_to_sync(auto_approve_safe_operation)
+        self.assertIsNone(approve(run.pk, call, [option], option))
+        permission = PermissionRequest.objects.create(run=run, tool_call=call, options=[option])
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertEqual(len(page.context["command_approval_commands"]), 5)
+        self.assertTrue(page.context["command_approval_path_access"])
+        self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
+            "option": "allow", "command_path_access": "true",
+            "command_prefix": ["docker", "tr", "tr", "fold", "head"],
+        }).status_code, 302)
+        self.assertEqual(approve(run.pk, call, [option], option), "allow")
+        for suffix in (" | rm file", " > output", "; rm file"):
+            changed = command + suffix
+            denied = {**call, "originToolCall": {
+                "kind": "execute", "title": changed, "rawInput": {"command": changed},
+            }}
+            with self.subTest(suffix=suffix):
+                self.assertIsNone(approve(run.pk, denied, [option], option))
+        decision = json.loads(run.events.filter(kind="permission decision").last().content)
+        self.assertEqual(decision["allowedCommandPrefixes"], ["docker", "tr", "tr", "fold", "head"])
+
     def test_compound_command_requires_every_part_to_match_a_prefix(self):
         from ..command_permissions import matching_command_prefixes
 
@@ -606,6 +709,7 @@ class AgentViewTests(TransactionTestCase):
         for command in (
             "python -m py_compile tasks/agent.py && git diff --check",
             "python -m py_compile tasks/agent.py || git diff --check",
+            "python -m py_compile tasks/agent.py | git diff --check",
             "python -m py_compile tasks/agent.py&&git diff --check || python -m py_compile tasks/tests/test_tasks.py",
         ):
             tool_call = {"kind": "execute", "rawInput": {"command": command, "commands": ["python"]}}
@@ -616,7 +720,11 @@ class AgentViewTests(TransactionTestCase):
                 self.assertIsNone(matching_command_prefixes(tool_call, prefixes[:1]))
         for command in (
             "python -m py_compile a.py && rm file",
-            "python -m py_compile a.py | git diff --check",
+            "python -m py_compile a.py | rm file",
+            "python -m py_compile a.py |& git diff --check",
+            "python -m py_compile a.py ||| git diff --check",
+            "| python -m py_compile a.py",
+            "python -m py_compile a.py |",
             "python -m py_compile a.py && git diff --check; rm file",
             "python -m py_compile a.py && git diff --check > file",
             "python -m py_compile a.py && git diff --check $(touch file)",
@@ -865,6 +973,7 @@ class FakeACPServer:
         self, session_id="test-session", message=None, permission_kind="edit",
         locations=None, permission_options=None, raw_input=None, usage_updates=None, prompt_usage=None, permission_call=None,
         tool_title="Write test", permission_title="Write test",
+        config_options=None, reject_model=False,
     ):
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", 0))
@@ -885,6 +994,9 @@ class FakeACPServer:
         self.tool_title = tool_title
         self.permission_title = permission_title
         self.prompt = None
+        self.config_options = config_options
+        self.reject_model = reject_model
+        self.model_request = None
         self.thread = threading.Thread(target=self.serve, daemon=True)
 
     def start(self):
@@ -904,8 +1016,25 @@ class FakeACPServer:
                 request = read()
                 send({"jsonrpc": "2.0", "id": request["id"], "result": {"protocolVersion": 1}})
                 request = read()
-                send({"jsonrpc": "2.0", "id": request["id"], "result": {"sessionId": self.session_id}})
+                session = {"sessionId": self.session_id}
+                if self.config_options is not None:
+                    session["configOptions"] = self.config_options
+                send({"jsonrpc": "2.0", "id": request["id"], "result": session})
                 request = read()
+                if request["method"] == "session/set_config_option":
+                    self.model_request = request["params"]
+                    if self.reject_model:
+                        send({"jsonrpc": "2.0", "id": request["id"], "error": {
+                            "code": -32602, "message": "Requested model is not available",
+                        }})
+                    else:
+                        send({"jsonrpc": "2.0", "id": request["id"], "result": {
+                            "configOptions": [
+                                {**option, "currentValue": self.model_request["value"]}
+                                for option in self.config_options
+                            ],
+                        }})
+                    request = read()
                 self.prompt = request["params"]["prompt"][0]["text"]
                 prompt_id = request["id"]
                 for usage_update in self.usage_updates:
@@ -1028,7 +1157,7 @@ class AgentIntegrationTests(TransactionTestCase):
         self.set_endpoint_port(server.port)
         task = Task.objects.create(
             title="List", request="A request", plan="A plan",
-            state="plan_approved", stage="testing", version=2,
+            approval_state="plan_approved", stage="testing", version=2,
         )
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
@@ -1060,7 +1189,7 @@ class AgentIntegrationTests(TransactionTestCase):
         server = FakeACPServer(message=message)
         server.start()
         self.set_endpoint_port(server.port)
-        task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
+        task = Task.objects.create(title="Change", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2)
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.exists())
         permission = PermissionRequest.objects.get()
@@ -1085,7 +1214,7 @@ class AgentIntegrationTests(TransactionTestCase):
         )
         server.start()
         self.set_endpoint_port(server.port)
-        task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
+        task = Task.objects.create(title="Change", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2)
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.exists())
         permission = PermissionRequest.objects.get()
@@ -1117,7 +1246,7 @@ class AgentIntegrationTests(TransactionTestCase):
         self.set_endpoint_port(server.port)
         task = Task.objects.create(
             title="Track usage", request="A request", plan="A plan",
-            state="plan_approved", stage="testing", version=2,
+            approval_state="plan_approved", stage="testing", version=2,
         )
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task).exists())
@@ -1160,7 +1289,7 @@ class AgentIntegrationTests(TransactionTestCase):
             self.set_endpoint_port(server.port)
             task = Task.objects.create(
                 title="Browser check", request="A request", plan="A plan",
-                state="plan_approved", stage="testing", version=2,
+                approval_state="plan_approved", stage="testing", version=2,
             )
             with override_settings(PROJECT_PATH=root):
                 self.start_automatic_run(task)
@@ -1188,7 +1317,7 @@ class AgentIntegrationTests(TransactionTestCase):
         server.start()
         self.set_endpoint_port(server.port)
         RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
-        task = Task.objects.create(title="Read", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
+        task = Task.objects.create(title="Read", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2)
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.exists())
         permission = PermissionRequest.objects.get()
@@ -1211,7 +1340,7 @@ class AgentIntegrationTests(TransactionTestCase):
         server.start()
         self.set_endpoint_port(server.port)
         RepositorySettings.objects.filter(pk=1).update(allow_safe_operations=True)
-        task = Task.objects.create(title="Read", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
+        task = Task.objects.create(title="Read", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2)
         self.start_automatic_run(task)
         self.wait_for(lambda: PermissionRequest.objects.exists())
         permission = PermissionRequest.objects.get()
@@ -1227,7 +1356,7 @@ class AgentIntegrationTests(TransactionTestCase):
 
     def test_testing_and_review_use_distinct_sessions_and_recorded_evidence(self):
         task = Task.objects.create(
-            kind=Task.Kind.EPIC, title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2,
+            kind=Task.Kind.EPIC, title="Change", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2,
         )
         Task.objects.create(title="Child", request="Work", parent=task, status=Task.Status.DONE)
         held = {
@@ -1281,7 +1410,7 @@ class AgentIntegrationTests(TransactionTestCase):
         server = FakeACPServer(message=message)
         server.start()
         self.set_endpoint_port(server.port)
-        task = Task.objects.create(title="Change", request="A request", plan="A plan", state="plan_approved", stage="testing", version=2)
+        task = Task.objects.create(title="Change", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2)
         self.start_automatic_run(task)
         first_run = task.runs.first()
         with patch("tasks.agent_scheduler.wake_scheduler") as review_worker:
@@ -1305,6 +1434,35 @@ class AgentIntegrationTests(TransactionTestCase):
         decision = task.gate_decisions.get()
         self.assertEqual(decision.source_run_id, first_run.pk)
         self.assertTrue(decision.automatic)
+
+    def test_model_selection_is_sent_before_prompt_and_rejection_does_not_restart_the_run(self):
+        from .test_model_selection import model_option
+
+        for rejected in (False, True):
+            with self.subTest(rejected=rejected):
+                server = FakeACPServer(config_options=[model_option()], reject_model=rejected)
+                server.start()
+                self.set_endpoint_port(server.port)
+                task = Task.objects.create(
+                    title="Check", request="r", plan="p", approval_state=Task.ApprovalState.PLAN_APPROVED,
+                    stage=Task.Stage.TESTING, brave_mode=True,
+                    model_endpoint=self.endpoint, model_id="chosen:model",
+                )
+                self.start_automatic_run(task)
+                self.wait_for(lambda: task.runs.filter(status=AgentRun.Status.COMPLETED).exists())
+                self.wait_for_automatic_pause(task)
+                self.wait_for_workers(task)
+                server.thread.join(timeout=5)
+                self.assertIsNone(server.error)
+                self.assertEqual(server.model_request["value"], "chosen:model")
+                self.assertEqual(server.model_request["configId"], "provider-model")
+                self.assertIsNotNone(server.prompt)
+                self.assertEqual(task.runs.count(), 1)
+                events = task.runs.get().events
+                if rejected:
+                    self.assertTrue(events.filter(kind="warning", content__contains="could not be applied").exists())
+                else:
+                    self.assertTrue(events.filter(kind="status", content__contains="Using requested model").exists())
 
     def test_cancel_before_connection_never_sends_prompt(self):
         from asgiref.sync import async_to_sync

@@ -31,11 +31,10 @@
         <span class="badge">{{ task.get_stage_display }}</span>
         <span class="badge">{{ task.get_status_display }}</span>
         <span class="badge">Priority {{ task.priority }}</span>
+        {% if task.brave_mode %}<a class="badge danger" href="#settings">Brave Mode on</a>{% endif %}
     </div>
 
     <div class="actions heading-actions hide-popover">
-        <a class="button secondary" href="{% url 'task_links' task.id %}" data-popover data-popover-refresh="task-links">Link task</a>
-        <a class="button secondary" href="{% url 'task_edit' task.id %}">Edit</a>
         {% if current_run_active and not current_run.cancel_requested %}
             <form method="post" action="{% url 'cancel_run' current_run.id %}">
                 {% csrf_token %}

@@ -6,6 +6,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, call, patch
 from types import SimpleNamespace
 
+from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync
 
 from django.test import TestCase, TransactionTestCase
@@ -33,7 +34,7 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual(self.post("approve_plan", version=0, stage_version=0).status_code, 400)
         self.assertEqual(self.approve_request().status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.state, self.task.stage), (Task.State.SCOPE_APPROVED, Task.Stage.ARCHITECT))
+        self.assertEqual((self.task.approval_state, self.task.stage), (Task.ApprovalState.SCOPE_APPROVED, Task.Stage.ARCHITECT))
         self.assertEqual(self.task.approvals.get().kind, Approval.Kind.SCOPE)
         run = self.task.runs.get()
         run.status = AgentRun.Status.ACKNOWLEDGED
@@ -46,7 +47,7 @@ class ArchitectWorkflowTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.state, self.task.stage), (Task.State.DRAFT, Task.Stage.DRAFT))
+        self.assertEqual((self.task.approval_state, self.task.stage), (Task.ApprovalState.DRAFT, Task.Stage.DRAFT))
         self.assertEqual(self.post("refine_plan", version=self.task.version, stage_version=self.task.stage_version).status_code, 409)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
@@ -62,7 +63,7 @@ class ArchitectWorkflowTests(TestCase):
         })
         self.assertEqual(response.status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.DRAFT)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.DRAFT)
         self.assertIn("changed", self.task.automatic_pause_reason)
         worker.assert_called_once()
 
@@ -71,7 +72,7 @@ class ArchitectWorkflowTests(TestCase):
         Task.objects.filter(pk=self.task.pk).update(plan="Manual plan")
         self.assertEqual(self.approve_request().status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.SCOPE_APPROVED)
         self.assertEqual(self.task.automatic_pause_reason, "")
         self.assertFalse(self.task.runs.exists())
 
@@ -98,7 +99,7 @@ class ArchitectWorkflowTests(TestCase):
         continue_automatic_run(run.pk)
         continue_automatic_task(self.task.pk)
         self.task.refresh_from_db()
-        self.assertEqual(self.task.state, Task.State.SCOPE_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.SCOPE_APPROVED)
         self.assertEqual(self.task.plan, "")
         self.assertEqual(self.task.runs.count(), 1)
 
@@ -117,7 +118,7 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual(self.post("use_architect_plan", **form).status_code, 409)
         self.task.refresh_from_db()
         self.assertEqual(self.task.plan, "Proposed design")
-        self.assertEqual(self.task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(self.task.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.assertEqual(self.task.stage, Task.Stage.DEVELOPER)
         self.assertEqual(list(self.task.approvals.order_by("id").values_list("kind", flat=True)), ["scope", "plan"])
         self.assertEqual(worker.call_args_list, [call(), call()])
@@ -182,7 +183,7 @@ class ArchitectWorkflowTests(TestCase):
         Task.objects.filter(pk=self.task.pk).update(automatic_pause_reason="Review this proposal.")
         self.assertEqual(self.post("use_architect_plan", **values).status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.stage, self.task.state, self.task.automatic_pause_reason), (Task.Stage.DEVELOPER, Task.State.PLAN_APPROVED, ""))
+        self.assertEqual((self.task.stage, self.task.approval_state, self.task.automatic_pause_reason), (Task.Stage.DEVELOPER, Task.ApprovalState.PLAN_APPROVED, ""))
         developer = self.task.runs.first()
         self.assertEqual(developer.stage, Task.Stage.DEVELOPER)
         self.assertEqual(developer.plan_snapshot, "Proposed design")
@@ -197,7 +198,7 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual(self.post("refine_architect_plan", **values, feedback="Use a single service boundary.").status_code, 302)
         self.task.refresh_from_db()
         run = self.task.runs.first()
-        self.assertEqual((self.task.stage, self.task.state, self.task.plan), (Task.Stage.ARCHITECT, Task.State.SCOPE_APPROVED, ""))
+        self.assertEqual((self.task.stage, self.task.approval_state, self.task.plan), (Task.Stage.ARCHITECT, Task.ApprovalState.SCOPE_APPROVED, ""))
         self.assertEqual(run.plan_snapshot, "Proposed design")
         self.assertIn("Use a single service boundary.", run.context_snapshot)
         self.assertIn(f"Architect run #{previous.pk}", run.context_snapshot)
@@ -252,7 +253,7 @@ class StructuredArchitectTests(TestCase):
         self.endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Feature", request="Implement it", stage=Task.Stage.ARCHITECT,
-            state=Task.State.SCOPE_APPROVED,
+            approval_state=Task.ApprovalState.SCOPE_APPROVED,
         )
         self.run = AgentRun.objects.create(
             task=self.task, stage=Task.Stage.ARCHITECT, task_version=0,
@@ -487,7 +488,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
 
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         register_test_presence(endpoint)
-        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", approval_state="scope_approved")
         architect = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it",
             plan_snapshot="", status="running",
@@ -511,7 +512,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         connection.initialize = AsyncMock(return_value=SimpleNamespace(
             protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
         ))
-        connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="analyst-session"))
+        connection.new_session = AsyncMock(return_value=NewSessionResponse(session_id="analyst-session"))
         connection.close = AsyncMock()
         connection.cancel = AsyncMock()
 
@@ -537,7 +538,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
 
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
         presence = register_test_presence(endpoint)
-        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", approval_state="scope_approved")
         run = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it", plan_snapshot="", status="running",
             worker_instance_id=presence.instance_id,
@@ -556,7 +557,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         connection.initialize = AsyncMock(return_value=SimpleNamespace(
             protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
         ))
-        connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="architect-session"))
+        connection.new_session = AsyncMock(return_value=NewSessionResponse(session_id="architect-session"))
         connection.close = AsyncMock()
         connection.cancel = AsyncMock()
 
@@ -585,7 +586,7 @@ class ArchitectInvestigationSchedulingTests(TransactionTestCase):
         from ..deferred import complete_run
 
         AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
-        task = Task.objects.create(title="Feature", request="Build it", stage="architect", state="scope_approved")
+        task = Task.objects.create(title="Feature", request="Build it", stage="architect", approval_state="scope_approved")
         architect = AgentRun.objects.create(
             task=task, stage="architect", task_version=0, request_snapshot="Build it",
             plan_snapshot="", status="running",
@@ -667,12 +668,12 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         task.refresh_from_db()
         self.assertEqual(task.plan, "Implement the approved request.")
         self.assertEqual(task.stage, Task.Stage.DEVELOPER)
-        self.assertEqual(task.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(task.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.wait_for_worker(task.runs.first())
         server.thread.join(timeout=5)
         self.assertIsNone(server.error)
         task.refresh_from_db()
-        self.assertEqual((task.state, task.stage), (Task.State.PLAN_APPROVED, Task.Stage.DEVELOPER))
+        self.assertEqual((task.approval_state, task.stage), (Task.ApprovalState.PLAN_APPROVED, Task.Stage.DEVELOPER))
 
     def test_architect_session_returns_proposal_without_creating_tasks(self):
         message = (
@@ -683,7 +684,7 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         server = FakeACPServer(message=message)
         server.start()
         self.endpoint(server.port)
-        task = Task.objects.create(title="Change", request="A request", state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT)
+        task = Task.objects.create(title="Change", request="A request", approval_state=Task.ApprovalState.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT)
         self.assertEqual(self.client.post(reverse("refine_plan", args=[task.pk]), {"version": 0, "stage_version": 0}).status_code, 302)
         deadline = time.monotonic() + 10
         while not PermissionRequest.objects.exists() and time.monotonic() < deadline:

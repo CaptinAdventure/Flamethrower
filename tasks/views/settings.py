@@ -1,0 +1,167 @@
+from django.contrib import messages
+import logging
+
+from django.db import connection, transaction
+from django.db.models import F, Q
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_POST
+
+from ..forms import StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm
+from ..models import AcpEndpoint, AgentRun, Task, WorkerPresence
+
+logger = logging.getLogger(__name__)
+
+
+def task_settings_context(task, *, metadata_form=None, acp_form=None, model_form=None):
+    return {
+        "settings_metadata_form": metadata_form if metadata_form is not None else TaskMetadataForm(
+            task=task, initial={
+                "status": task.status, "severity": task.severity,
+                "work_type": task.work_type_id, "blocked_reason": task.blocked_reason,
+            }, auto_id="settings_%s",
+        ),
+        "settings_acp_form": acp_form if acp_form is not None else TaskAcpForm(instance=task, auto_id="acp_%s"),
+        "ai_model_form": model_form if model_form is not None else TaskModelForm(task=task, auto_id="ai_%s"),
+    }
+
+
+@require_POST
+def set_task_model(request, task_id):
+    from .detail import task_detail
+
+    with transaction.atomic():
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        if connection.vendor == "sqlite":
+            Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+        form = TaskModelForm(request.POST, task=task, auto_id="ai_%s")
+        revision = StageForm(request.POST)
+        status = 400
+        if form.is_valid() and revision.is_valid():
+            if task.is_stale(**revision.cleaned_data):
+                form.add_error(None, "The task changed. Reload before changing its model.")
+                status = 409
+            else:
+                endpoint_id, model_id = form.selections[form.cleaned_data["model"]]
+                descendants = set()
+                children = [task.pk]
+                while children:
+                    children = list(
+                        Task.objects.filter(parent_id__in=children).exclude(pk__in=descendants | {task.pk})
+                        .values_list("pk", flat=True)
+                    )
+                    descendants.update(children)
+                propagation = form.cleaned_data["propagation"]
+                if descendants and not propagation:
+                    return render(request, "tasks/model_propagation.html", {
+                        "task": task, "form": form, "revision": revision,
+                        "child_count": len(descendants),
+                    })
+                targets = Task.objects.filter(pk=task.pk)
+                if propagation == "all":
+                    targets = Task.objects.filter(pk__in=descendants | {task.pk})
+                elif propagation == "automatic":
+                    targets = Task.objects.filter(Q(pk=task.pk) | Q(pk__in=descendants, model_id=""))
+                targets.exclude(model_endpoint_id=endpoint_id, model_id=model_id).update(
+                    model_endpoint_id=endpoint_id, model_id=model_id,
+                    stage_version=F("stage_version") + 1, updated_at=timezone.now(),
+                )
+                messages.success(request, "Model preference saved for future runs. Existing runs were not restarted or changed.")
+                return redirect(reverse("task_detail", args=[task.pk]) + "#ai-settings")
+        elif not revision.is_valid():
+            form.add_error(None, "Invalid task revision. Reload before changing its model.")
+    response = task_detail(request, task_id, settings_forms={"model_form": form})
+    response.status_code = status
+    return response
+
+
+@require_POST
+def refresh_task_models(request, task_id):
+    from flamethrower.rabbit_presence import discovery_available
+    from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart
+    from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, worker_capacity
+
+    get_object_or_404(Task, pk=task_id)
+    endpoints = list(AcpEndpoint.objects.filter(enabled=True).order_by("priority", "id"))
+    if not endpoints:
+        messages.error(request, "No enabled workers are configured. Add or enable an ACP first.")
+    discovery = discovery_available()
+    for endpoint in endpoints:
+        presence = WorkerPresence.objects.filter(worker_id=endpoint.worker_id).first()
+        _, reason = worker_capacity(endpoint, presence, discovery=discovery)
+        if not reason and endpoint.runs.filter(status__in=RESERVED_RUN_STATUSES).exists():
+            reason = "Finish active runs and acknowledge interruptions before refreshing this worker's models."
+        if reason:
+            messages.warning(request, f"{endpoint.name}: {reason}")
+            continue
+        try:
+            check_endpoint_connection(endpoint)
+        except WorkerUnavailableBeforeStart as error:
+            messages.warning(request, f"{endpoint.name}: {error}")
+        except Exception as error:
+            logger.exception("Could not refresh models for ACP %s", endpoint.pk)
+            messages.error(request, f"{endpoint.name}: Could not refresh models: {error}")
+        else:
+            endpoint.refresh_from_db(fields=["available_models"])
+            if endpoint.available_models:
+                messages.success(request, f"{endpoint.name}: Refreshed {len(endpoint.available_models)} model choices.")
+            else:
+                messages.warning(request, f"{endpoint.name}: The worker does not advertise selectable models.")
+    return redirect(reverse("task_detail", args=[task_id]) + "#ai-settings")
+
+
+@require_POST
+def set_task_acp(request, task_id):
+    from .detail import task_detail
+    from .editing import persist_task_content
+
+    task = get_object_or_404(Task, pk=task_id)
+    form = TaskAcpForm(request.POST, instance=task, auto_id="acp_%s")
+    revision = StageForm(request.POST)
+    status = 400
+    if form.is_valid() and revision.is_valid():
+        original = get_object_or_404(Task, pk=task_id)
+        if (
+            not original.is_stale(**revision.cleaned_data)
+            and persist_task_content(
+                task_id, original, {key: getattr(original, key) for key in ("title", "request", "plan")},
+                **revision.cleaned_data, acp_selection=form.cleaned_data["acp_selection"],
+                selected_acp_endpoint=form.cleaned_data["selected_acp_endpoint"], update_acp=True,
+            )
+        ):
+            messages.success(request, "ACP selection saved. The task's workflow state is unchanged.")
+            return redirect(reverse("task_detail", args=[task.pk]) + "#settings")
+        form.add_error(None, "The task changed or has an active or interrupted run. Reload, finish or cancel active runs, and acknowledge interruptions before changing ACP selection.")
+        status = 409
+    elif not revision.is_valid():
+        form.add_error(None, "Invalid task revision. Reload before changing ACP selection.")
+    response = task_detail(request, task_id, settings_forms={"acp_form": form})
+    response.status_code = status
+    return response
+
+
+@require_POST
+def set_brave_mode(request, task_id):
+    enabled = request.POST.get("enabled")
+    previous = request.POST.get("previous")
+    if enabled not in ("true", "false") or previous not in ("true", "false"):
+        return render(request, "tasks/error.html", {"message": "Invalid Brave Mode setting."}, status=400)
+    if enabled == "true" and request.POST.get("confirmed") != "true":
+        return render(request, "tasks/error.html", {"message": "Confirm before enabling Brave Mode."}, status=400)
+    with transaction.atomic():
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        Task.objects.filter(pk=task.pk).update(brave_mode=F("brave_mode"))
+        task.refresh_from_db(fields=["brave_mode"])
+        if task.brave_mode != (previous == "true"):
+            return render(request, "tasks/error.html", {
+                "message": "Brave Mode changed. Reload the task settings before trying again.",
+            }, status=409)
+        affected = {task.pk}
+        children = [task.pk]
+        while children:
+            children = list(Task.objects.filter(parent_id__in=children).exclude(pk__in=affected).values_list("pk", flat=True))
+            affected.update(children)
+        Task.objects.filter(pk__in=affected).update(brave_mode=enabled == "true", updated_at=timezone.now())
+    messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this task and its children.")
+    return redirect(reverse("task_detail", args=[task.pk]) + "#settings")

@@ -18,6 +18,8 @@ from flamethrower.rabbit_worker import (
     ProtocolError,
     RabbitWorker,
     agent_command_arguments,
+    parse_args,
+    worker_permission_judge_enabled,
     flamethrower_mcp_server,
     check_broker_metadata,
     claim_channel,
@@ -72,11 +74,38 @@ class RabbitWorkerProtocolTests(TestCase):
     def test_copilot_launch_overrides_global_flamethrower_mcp_config(self):
         server = flamethrower_mcp_server(Path("/work/project"), "/tmp/gateway.json")
         self.assertEqual(agent_command_arguments("/usr/bin/gemini", ["--acp"], server), ["--acp"])
+        for executable in ("/usr/bin/junie", "/programs/junie.exe"):
+            self.assertEqual(agent_command_arguments(executable, ["--acp", "true"], server), ["--acp", "true"])
         arguments = agent_command_arguments("/opt/homebrew/bin/copilot", ["--acp"], server)
         self.assertEqual(arguments[:2], ["--acp", "--additional-mcp-config"])
         config = json.loads(arguments[2])["mcpServers"]["flamethrower"]
         self.assertEqual(config["args"], server["args"])
         self.assertEqual(config["env"]["FLAMETHROWER_API_CONNECTION"], "/tmp/gateway.json")
+
+    def test_junie_preset_and_custom_commands_preserve_copilot_as_default(self):
+        common = ["--worker-id", "test-worker", "--project", "."]
+        self.assertEqual(parse_args(common).command, ["copilot", "--acp"])
+        selected = parse_args([*common, "--agent", "junie", "--session-limit", "2"])
+        self.assertEqual(selected.command, ["junie", "--acp", "true"])
+        self.assertEqual(selected.session_limit, 2)
+        custom = ["/programs/junie.exe", "--acp", "true", "--skip-update-check"]
+        self.assertEqual(parse_args([*common, "--command", *custom]).command, custom)
+        for arguments in (
+            ["--agent", "unknown"], ["--command"],
+            ["--agent", "junie", "--command", "other"],
+        ):
+            with self.subTest(arguments=arguments), patch("sys.stderr"), self.assertRaises(SystemExit):
+                parse_args([*common, *arguments])
+
+    def test_junie_workers_do_not_require_the_copilot_permission_judge(self):
+        with patch("flamethrower.permission_judge.enabled", return_value=True) as enabled:
+            for command in (["junie", "--acp", "true"], ["/programs/junie.exe", "--acp", "true"]):
+                self.assertFalse(worker_permission_judge_enabled(command))
+            enabled.assert_not_called()
+            self.assertTrue(worker_permission_judge_enabled(["copilot", "--acp"]))
+            enabled.assert_called_once_with()
+        with patch.dict(os.environ, {"FLAMETHROWER_PERMISSION_JUDGE": "0"}):
+            self.assertFalse(worker_permission_judge_enabled(["copilot", "--acp"]))
 
     def test_open_requires_uuid_and_server_generated_host_queue(self):
         channel_id = str(uuid.uuid4())

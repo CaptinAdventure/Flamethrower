@@ -13,7 +13,7 @@
     {% endif %}
 {% elif question %}
     <section class="permission-card">
-        <h2>Agent needs your answer</h2>
+        <h2>{% if fallback_review %}Agent response needs review{% else %}Agent needs your answer{% endif %}</h2>
         <p>{{ question.message|linebreaksbr }}</p>
         {% if fallback_run_url %}
             {% if fallback_response %}
@@ -41,6 +41,11 @@
             {% endfor %}
             <button type="submit">Send answer</button>
         </form>
+        <form method="post" action="{% url 'cancel_run' current_run.id %}">
+            {% csrf_token %}
+            <button type="submit" class="secondary">Cancel run</button>
+        </form>
+        <p>Cancel the run if it should stop instead of continuing. An interrupted run must be reviewed and acknowledged before the worker slot is released.</p>
     </section>
 {% elif permission %}
     <section class="permission-card permission-{{ permission_summary.category_class }}">
@@ -75,7 +80,7 @@
                     <p>Allow this request once and automatically approve future HTTP/HTTPS fetches to this exact host across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; this rule does not enforce redirect destinations or sandbox network access. Remove saved domains in <a href="{% url 'permission_settings' %}">permission settings</a>.</p>
                 {% endif %}
                 {% if mcp_approval_tool %}
-                    <p>Allow this request once and save a rule across tasks and ACP endpoints. Tool names and arguments are agent-reported, not independently verified. An entire server may include tools that execute commands or change files.</p>
+                    <p>Allow this request once and save a rule across tasks and ACP endpoints. Tool names and arguments are agent-reported, not independently verified; the same server name may refer to different tools on different workers. An entire server may include tools that execute commands or change files.</p>
                     {% if mcp_kind_mismatch %}
                         <p>The original tool reports <code>{{ mcp_kind_mismatch.origin }}</code>, and the permission reports <code>{{ mcp_kind_mismatch.permission }}</code>{% if mcp_kind_mismatch.intermediate %}; an update also reported <code>{{ mcp_kind_mismatch.intermediate }}</code>{% endif %}. This rule applies only to those reported kinds; existing rules remain unchanged. These kinds are not independently verified.</p>
                     {% endif %}
@@ -107,10 +112,12 @@
                 {% endif %}
                 {% if command_approval_commands %}
                     <p>Saved command rules apply across tasks {% if command_approval_worker %}and all workers{% else %}for local runs{% endif %}. Any matching arguments are allowed; interpreters can execute arbitrary code, read secrets, or change files. Agent-reported commands and executable paths are not independently verified. This is not a sandbox.</p>
+                    {% if command_approval_path_access %}<p>Saving these prefixes also automatically allows future path-access requests from matching commands, including access outside trusted directories.</p>{% endif %}
                     {% if command_approval_commands|length == 1 %}
                         <form method="post" action="{% url 'resolve_permission' permission.id %}" class="permission-option">
                             {% csrf_token %}
                             <input type="hidden" name="command_prefix" value="{{ command_approval_commands.0.executable }}">
+                            {% if command_approval_path_access %}<input type="hidden" name="command_path_access" value="true">{% endif %}
                             <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ command_approval_commands.0.executable }}</button>
                             <small>Allow this request once and save the executable prefix</small>
                         </form>
@@ -118,9 +125,10 @@
                     <details>
                         <summary>Always allow command prefixes</summary>
                         <p>Allow the entire request once and save the selected prefixes.</p>
-                        <p>Use complete unquoted arguments from the beginning of each command; clear a field to avoid saving that prefix. Commands joined by <code>&amp;&amp;</code> or <code>||</code> are automatically approved only if every part matches a saved prefix. Other shell operators and expansions outside single quotes require manual approval.</p>
+                        <p>Use complete unquoted arguments from the beginning of each command; clear a field to avoid saving that prefix. Commands joined by <code>&amp;&amp;</code>, <code>||</code>, or a pipe (<code>|</code>) are automatically approved only if every part matches a saved prefix. Other shell operators and expansions require manual approval, except inside single quotes or quoted <code>$PWD</code>.</p>
                         <form method="post" action="{% url 'resolve_permission' permission.id %}">
                             {% csrf_token %}
+                            {% if command_approval_path_access %}<input type="hidden" name="command_path_access" value="true">{% endif %}
                             {% for command in command_approval_commands %}
                                 <div class="field">
                                     <label for="command-prefix-{{ forloop.counter }}">Prefix for <code>{{ command.display }}</code></label>

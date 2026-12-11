@@ -10,7 +10,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display, proposal_checks
-from ..command_permissions import command_tokens, reported_commands
+from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..network_permissions import reported_fetch_domain
 from ..models import AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
@@ -118,6 +118,7 @@ def resolve_permission(request, permission_id):
         directory = request.POST.get("directory")
         submitted_prefixes = request.POST.getlist("command_prefix")
         command_rule = "command_prefix" in request.POST
+        command_path_access = request.POST.get("command_path_access") == "true"
         mcp_scope = request.POST.get("mcp_scope")
         fetch_domain = request.POST.get("fetch_domain")
         if sum((directory is not None, command_rule, mcp_scope is not None, fetch_domain is not None)) > 1:
@@ -138,7 +139,10 @@ def resolve_permission(request, permission_id):
             if directory is not None and directory not in protected_read_directories(permission.tool_call, repository_settings.safe_read_paths):
                 return render(request, "tasks/error.html", {"message": "The directory is not eligible or the permission changed. Reload it first."}, status=409)
             if command_rule:
-                commands = reported_commands(permission.tool_call)
+                commands = (
+                    reported_command_path_commands(permission.tool_call) if command_path_access
+                    else reported_commands(permission.tool_call)
+                )
                 if not commands or len(commands) != len(submitted_prefixes):
                     return render(request, "tasks/error.html", {"message": "The commands are invalid or the permission changed. Reload it first."}, status=400)
                 for tokens, prefix in zip(commands, submitted_prefixes):
@@ -152,6 +156,11 @@ def resolve_permission(request, permission_id):
                         command_prefixes.append(normalized)
                 if not command_prefixes:
                     return render(request, "tasks/error.html", {"message": "Enter at least one command prefix."}, status=400)
+                if command_path_access:
+                    path_rules = repository_settings.allowed_command_path_prefixes
+                    scope = "worker" if permission.run.acp_endpoint_id else "local"
+                    if not isinstance(path_rules, dict) or not isinstance(path_rules.get(scope, []), list):
+                        return render(request, "tasks/error.html", {"message": "Command path-access rules are invalid."}, status=409)
             if mcp_scope is not None:
                 identity = reported_mcp_tool(permission.tool_call)
                 if mcp_scope not in ("tool", "server") or identity is None:
@@ -174,7 +183,9 @@ def resolve_permission(request, permission_id):
             for prefix in command_prefixes:
                 if prefix not in saved_prefixes:
                     saved_prefixes.append(prefix)
-            repository_settings.save(update_fields=[command_field])
+                if command_path_access and prefix not in path_rules.setdefault(scope, []):
+                    path_rules[scope].append(prefix)
+            repository_settings.save(update_fields=[command_field, "allowed_command_path_prefixes"] if command_path_access else [command_field])
         elif mcp_rule:
             if mcp_rule not in repository_settings.allowed_mcp_tools:
                 repository_settings.allowed_mcp_tools.append(mcp_rule)
@@ -192,9 +203,10 @@ def resolve_permission(request, permission_id):
             })
         elif command_rule:
             decision.update({
-                "origin": "manual_command_allowlist",
+                "origin": "manual_command_path_allowlist" if command_path_access else "manual_command_allowlist",
                 "allowedCommandPrefixes": command_prefixes,
-                "reason": "The request was allowed once and command prefixes were saved for future approvals.",
+                "reason": "The request was allowed once and command prefixes were saved for future command and path-access approvals."
+                          if command_path_access else "The request was allowed once and command prefixes were saved for future approvals.",
             })
             if len(command_prefixes) == 1:
                 decision["allowedCommandPrefix"] = command_prefixes[0]

@@ -27,10 +27,11 @@ from .deferred import complete_run, handle_deferred_block
 from .acp import dispatch_preflight, mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .breakdown import parse_breakdown
-from .command_permissions import matching_command_prefixes
+from .command_permissions import matching_command_path_prefixes, matching_command_prefixes
 from .mcp_permissions import matching_mcp_rule, reported_mcp_kind_mismatch, reported_mcp_tool
 from .network_permissions import matching_fetch_domain
 from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
+from .model_selection import configure_run_model
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
 from .recommendations import (
     architect_plan, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
@@ -256,6 +257,37 @@ def protected_read_directories(tool_call, allowed_paths=()):
 
 
 @sync_to_async(thread_sensitive=True)
+def auto_approve_brave_operation(run_id, tool_call, options, option, permission_id=None):
+    with transaction.atomic():
+        runs = AgentRun.objects.filter(pk=run_id, status__in=AgentRun.EXECUTING, cancel_requested=False)
+        if not runs.update(cancel_requested=F("cancel_requested")):
+            return None
+        run = runs.get()
+        if run.task_id is None:
+            return None
+        task = Task.objects.select_for_update().get(pk=run.task_id)
+        if not task.brave_mode:
+            return None
+        if permission_id is None:
+            PermissionRequest.objects.create(
+                run=run, tool_call=tool_call, options=options,
+                selected_option=option["optionId"], resolved=True,
+            )
+        else:
+            if not PermissionRequest.objects.filter(pk=permission_id, run=run, resolved=False).update(
+                selected_option=option["optionId"], resolved=True,
+            ):
+                return None
+            refresh_wait_state(run_id)
+        RunEvent.objects.create(run=run, kind="permission decision", content=json.dumps({
+            "toolCall": tool_call, "selectedOption": option, "automatic": True,
+            "origin": "task_brave_mode", "taskId": run.task_id,
+            "reason": "Brave Mode is enabled for this task; user approval was bypassed.",
+        }, indent=2, ensure_ascii=False))
+        return option["optionId"]
+
+
+@sync_to_async(thread_sensitive=True)
 def auto_approve_safe_operation(run_id, tool_call, options, option):
     with transaction.atomic():
         active_run = AgentRun.objects.filter(
@@ -269,16 +301,19 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
         fetch_domain = matching_fetch_domain(tool_call, repository_settings.allowed_fetch_domains)
         worker_run = active_run.filter(acp_endpoint__isnull=False).exists()
         identity = reported_mcp_tool(tool_call)
-        mcp_rule = (
-            matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
-            if not worker_run or (identity and identity["server"] == "flamethrower") else None
-        )
+        mcp_rule = matching_mcp_rule(tool_call, repository_settings.allowed_mcp_tools)
         mcp_mismatch = identity and reported_mcp_kind_mismatch(tool_call)
         command_rules = (
             repository_settings.worker_allowed_command_prefixes if worker_run
             else repository_settings.allowed_command_prefixes
         )
         prefixes = None if mcp_mismatch else matching_command_prefixes(tool_call, command_rules)
+        path_rules = repository_settings.allowed_command_path_prefixes
+        scope = "worker" if worker_run else "local"
+        path_prefixes = (
+            matching_command_path_prefixes(tool_call, path_rules.get(scope))
+            if not mcp_mismatch and isinstance(path_rules, dict) else None
+        )
         origin = tool_call.get("originToolCall")
         safe_read = (
             not worker_run and not mcp_mismatch and repository_settings.allow_safe_operations
@@ -289,7 +324,7 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
             )
             and _safe_read_locations(tool_call, repository_settings.safe_read_paths)
         )
-        if not prefixes and not safe_read and not mcp_rule and not fetch_domain:
+        if not prefixes and not path_prefixes and not safe_read and not mcp_rule and not fetch_domain:
             return None
         permission = PermissionRequest.objects.create(
             run_id=run_id, tool_call=tool_call, options=options,
@@ -302,9 +337,10 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
                 "toolCall": tool_call,
                 "selectedOption": option,
                 "automatic": True,
-                "origin": "repository_fetch_policy" if fetch_domain else "repository_mcp_policy" if mcp_rule else "repository_command_policy" if prefixes else "repository_safe_read_policy",
+                "origin": "repository_fetch_policy" if fetch_domain else "repository_mcp_policy" if mcp_rule else "repository_command_path_policy" if path_prefixes else "repository_command_policy" if prefixes else "repository_safe_read_policy",
                 "reason": "The reported fetch URL matched an exact saved domain." if fetch_domain else
                           "The reported MCP tool matched a saved rule." if mcp_rule else
+                          "Every reported originating command matched a saved path-access prefix." if path_prefixes else
                           "Every reported command matched a saved prefix." if prefixes else
                           "Every reported location resolved within the configured project directory "
                           "or matched an explicitly allowed file or directory.",
@@ -312,6 +348,7 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
                 **({"allowedFetchDomain": fetch_domain} if fetch_domain else {}),
                 **({"allowedCommandPrefixes": prefixes} if prefixes else {}),
                 **({"allowedCommandPrefix": prefixes[0]} if prefixes and len(prefixes) == 1 else {}),
+                **({"allowedCommandPrefixes": path_prefixes} if path_prefixes else {}),
             }, indent=2, ensure_ascii=False),
         )
         return permission.selected_option
@@ -495,6 +532,12 @@ class RunClient(Client):
             ),
             None,
         )
+        if allow_once:
+            selected = await auto_approve_brave_operation(self.run_id, details, choices, allow_once)
+            if selected is not None:
+                return RequestPermissionResponse(outcome=AllowedOutcome(outcome="selected", optionId=selected))
+            if await is_cancelled(self.run_id):
+                return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         if (
             allow_once
             and (details.get("kind") in ("read", "search", "execute", "fetch") or reported_mcp_tool(details))
@@ -525,6 +568,8 @@ class RunClient(Client):
         while True:
             if await is_cancelled(self.run_id):
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+            if allow_once:
+                await auto_approve_brave_operation(self.run_id, details, choices, allow_once, permission_id)
             resolved, selected = await permission_result(permission_id)
             if resolved:
                 await resume_after_permission(self.run_id)
@@ -599,6 +644,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
         session = await asyncio.wait_for(connection.new_session(cwd=str(settings.PROJECT_PATH), mcp_servers=[]), timeout=60)
         session_id = session.session_id
         await update_run(run_id, session_id=session_id)
+        await configure_run_model(connection, session, run_id, endpoint)
         if capabilities and capabilities.title is not None:
             title = await session_title(run_id)
             try:
@@ -611,6 +657,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
         await stop_if_cancelled(run_id)
         monitor = asyncio.create_task(watch_cancel(connection, session_id, run_id))
         format_retried = False
+        planning_approval_retried = False
         while True:
             prompt_task = asyncio.ensure_future(connection.prompt(session_id=session_id, prompt=[TextContentBlock(text=prompt)]))
             done, _ = await asyncio.wait([prompt_task, monitor], return_when=asyncio.FIRST_COMPLETED)
@@ -650,6 +697,21 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 developer_complete(text) if stage == Task.Stage.DEVELOPER else
                 bool(report["recommendation"])
             )
+            approval_question = ""
+            if stage == AgentRun.PROJECT and complete and not question:
+                from .rabbit_gateway import pending_project_approvals
+
+                pending = await sync_to_async(pending_project_approvals, thread_sensitive=True)(run_id)
+                if pending:
+                    approval_question = (
+                        f"Project planning created work that is not plan-approved or is unavailable: {pending}. "
+                        "Inspect each item, approve its request and plan where safe, and explain any blocker."
+                    )
+                    if not planning_approval_retried:
+                        planning_approval_retried = True
+                        prompt = approval_question + " Then provide the required final project answer."
+                        continue
+                    complete = False
             if not question and complete:
                 break
             plan_error = (
@@ -668,7 +730,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                     "without a Markdown fence, then END_FLAMETHROWER_ARCHITECT_PLAN_JSON on its own line."
                 )
                 continue
-            message = question or (
+            message = question or approval_question or (
                 "The agent did not provide a recognized completion or question. "
                 + (f"Its {'breakdown' if stage == Task.Stage.BREAKDOWN else 'architect plan'} block was rejected: {plan_error} " if plan_error else "")
                 + "Its latest response is shown below when available. Review the run activity and provide guidance "
@@ -717,7 +779,7 @@ def requeue_before_start(run_id, reason):
         else:
             run.status = AgentRun.Status.PENDING
             run.dispatch_after = timezone.now() + timedelta(seconds=5)
-            if run.task and run.task.acp_selection == Task.AcpSelection.AUTO:
+            if run.task and run.task.acp_selection == Task.AcpSelection.AUTO and not run.model_id:
                 run.acp_endpoint = None
         run.worker_instance_id = None
         run.error = reason

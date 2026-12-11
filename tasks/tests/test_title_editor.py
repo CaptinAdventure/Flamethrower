@@ -17,10 +17,10 @@ class InlineTaskTitleTests(TestCase):
         })
 
     def test_title_update_returns_canonical_title_and_preserves_edit_semantics(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.plan = "Approved plan"
-        self.task.save(update_fields=["state", "stage", "plan"])
+        self.task.save(update_fields=["approval_state", "stage", "plan"])
         approval = Approval.objects.create(
             task=self.task, kind=Approval.Kind.PLAN, content="Original title and approved plan",
         )
@@ -41,7 +41,7 @@ class InlineTaskTitleTests(TestCase):
             "title": "Revised title", "version": 0, "stage_version": 1,
         })
         self.task.refresh_from_db()
-        self.assertEqual((self.task.state, self.task.stage), (Task.State.PLAN_APPROVED, Task.Stage.DEVELOPER))
+        self.assertEqual((self.task.approval_state, self.task.stage), (Task.ApprovalState.PLAN_APPROVED, Task.Stage.DEVELOPER))
         self.assertEqual(self.task.plan, "Approved plan")
         self.assertEqual(self.task.version, run.task_version)
         self.assertEqual(self.task.title, "Revised title")
@@ -56,9 +56,9 @@ class InlineTaskTitleTests(TestCase):
     def test_title_update_keeps_current_architect_proposal_eligible(self):
         from ..views.planning import current_architect_proposal
 
-        self.task.state = Task.State.SCOPE_APPROVED
+        self.task.approval_state = Task.ApprovalState.SCOPE_APPROVED
         self.task.stage = Task.Stage.ARCHITECT
-        self.task.save(update_fields=["state", "stage"])
+        self.task.save(update_fields=["approval_state", "stage"])
         run = AgentRun.objects.create(
             task=self.task, stage=Task.Stage.ARCHITECT, task_version=self.task.version,
             request_snapshot=self.task.request, plan_snapshot="",

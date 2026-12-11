@@ -41,6 +41,30 @@
     {% endif %}
 </section>
 <section class="card">
+    <h2>Known models</h2>
+    <p><strong>Last refreshed:</strong> {{ row.endpoint.models_checked_at|default_if_none:"Never" }}</p>
+    <p class="muted">Models last advertised by this worker. Updated when a run starts or its connection is checked; availability is checked again for each session.</p>
+    {% if row.endpoint.available_models %}
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Known models">
+                <thead><tr><th scope="col">Name</th><th scope="col">Model ID</th></tr></thead>
+                <tbody>
+                    {% for model in row.endpoint.available_models %}
+                        <tr class="summary-task-row">
+                            <td>{{ model.name }}</td>
+                            <td><code>{{ model.id }}</code></td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% elif row.endpoint.models_checked_at %}
+        <p>This worker did not advertise selectable models at the last refresh.</p>
+    {% else %}
+        <p>No models discovered yet. Check the connection when the worker is available to discover its models.</p>
+    {% endif %}
+</section>
+<section class="card">
     <h2>Reserved runs</h2>
     {% for run in row.runs %}
         <p>{% include "tasks/components/run_link.html" with run=run only %} · {{ run.get_status_display }}{% if run.task_id %} · <a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% endif %}</p>

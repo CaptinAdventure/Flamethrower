@@ -63,7 +63,11 @@ also attach a `flamethrower` MCP server to every ACP session, pointed at the
 worker's project and its per-session gateway; it overrides any global MCP entry
 with the same name (for Copilot, through `--additional-mcp-config`). Through
 that gateway, project-wide task information is read-only and conversation
-writes are limited to the run's own task. External agents can use MCP or the
+writes are limited to the run's own task, except that an explicitly selected
+project planning run can create Ready work, approve its request and plan, edit
+task content, and create links. It can approve only work created in that run;
+it cannot change status or delete links through the gateway. Approvals may
+start runs immediately. External agents can use MCP or the
 API skills. Wait tools poll from the client for up to 50 seconds, so they do not
 block the web server; agents must actively read or wait to receive comments.
 See the `flamethrower-inspect` skill for the REST resources and cursor behavior.
@@ -121,7 +125,11 @@ recorded in its content. Gate decisions separately record their actor.
 
 The bundled direct-API skills expose the same reads.
 
-`create_task` creates a Ready draft without approving it. `update_task` and
+`create_task` creates a Ready draft without approving it; project planning
+requires a plan and subsequently approves the request and plan. To create a child Task, provide `parent_id` and the
+Epic's current `parent_version` and `parent_stage_version`; refresh these
+after each child is added. Only draft or Implementation-stage Epics can accept
+children, and Implementation children require reconciliation. `update_task` and
 `update_task_metadata` require the current `version` and `stage_version`
 from `get_task` and use the same validation, run restrictions, and approval
 invalidation as the UI. Work types and relationships can be listed with

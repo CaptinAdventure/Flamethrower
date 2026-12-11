@@ -95,16 +95,24 @@ TASK_MCP_READ_INSTRUCTIONS = (
 
 def _project_prompt(run):
     request_text = run.request_snapshot
-    return (
+    planning = run.project_mode == AgentRun.ProjectMode.PLANNING
+    objective = (
+        "Organize the human's project-wide plan into Epics, Tasks, and relationships using project evidence. "
+        "Create or edit work and links through the available Flamethrower tools when justified. "
+    ) if planning else (
         "Answer the human's project-wide question using available project evidence. "
+        "Do not change tasks or links directly. "
+    )
+    return (
+        objective +
         "Distinguish verified facts from assumptions and report uncertainty. "
-        "Do not modify project files, commit, push, publish, or change tasks or links directly. "
+        "Do not modify project files, commit, push, or publish. "
         "Agent permissions are not a sandbox; use tools only as needed for this question.\n\n"
         f"QUESTION:\n{request_text}\n\n"
         "If you need a human decision, use an available question form, or end a turn with:\n"
         "FLAMETHROWER_QUESTION\n<question and context>\nEND_FLAMETHROWER_QUESTION"
         + TASK_MCP_READ_INSTRUCTIONS
-        + project_task_context()
+        + project_task_context(planning=planning)
         + "\n\nWhen finished, end your response with exactly one block, without a Markdown fence:\n"
         "FLAMETHROWER_PROJECT_ANSWER\n<answer, evidence, and uncertainties>\nEND_FLAMETHROWER_PROJECT_ANSWER"
     )

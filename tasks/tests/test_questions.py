@@ -207,11 +207,24 @@ class QuestionTests(TestCase):
             TEXT_SCHEMA, "turn",
         )
         response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "Agent response needs review")
+        self.assertNotContains(response, "Agent needs your answer")
+        self.assertContains(response, reverse("cancel_run", args=[self.run.pk]))
         self.assertContains(response, "Latest agent response")
         self.assertContains(response, "The plan lacks an ownership contract.")
         self.assertContains(response, reverse("run_activity", args=[self.task.pk, self.run.pk]))
         self.assertNotContains(response, "Private thought")
         self.assertNotContains(response, "Old response")
+
+    def test_agent_question_offers_cancel_without_mislabeling_it_as_review(self):
+        create_question(self.run.pk, "Which option?", TEXT_SCHEMA, "turn")
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "Agent needs your answer")
+        self.assertContains(response, reverse("cancel_run", args=[self.run.pk]))
+        self.assertNotContains(response, "Agent response needs review")
+        self.assertEqual(self.client.post(reverse("cancel_run", args=[self.run.pk])).status_code, 302)
+        self.run.refresh_from_db()
+        self.assertTrue(self.run.cancel_requested)
 
     def test_fallback_without_a_response_does_not_show_previous_turn(self):
         RunEvent.objects.create(run=self.run, kind="message", content="Previous turn")
@@ -251,7 +264,7 @@ class QuestionTests(TestCase):
         with self.assertRaises(RuntimeError):
             complete_run(self.run.pk, "end_turn")
         task = Task.objects.create(
-            title="Other", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            title="Other", request="r", stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         pending = create_run(
             task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p",
@@ -278,8 +291,8 @@ class QuestionTests(TestCase):
 
     def test_ambiguous_completed_developer_run_does_not_advance(self):
         self.task.stage = Task.Stage.DEVELOPER
-        self.task.state = Task.State.PLAN_APPROVED
-        self.task.save(update_fields=["stage", "state"])
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.task.save(update_fields=["stage", "approval_state"])
         self.run.stage = Task.Stage.DEVELOPER
         self.run.status = AgentRun.Status.COMPLETED
         self.run.save(update_fields=["stage", "status"])
@@ -423,8 +436,8 @@ class QuestionIntegrationTests(TransactionTestCase):
                 endpoint = AcpEndpoint.objects.create(name=mode, worker_id=f"test-{server.port}")
                 register_test_presence(endpoint)
                 task = Task.objects.create(
-                    title=mode, request="r", plan="p", state="plan_approved", stage="developer",
-                    acp_selection=Task.AcpSelection.EXPLICIT, selected_acp_endpoint=endpoint,
+                    title=mode, request="r", plan="p", approval_state="plan_approved", stage="developer",
+                     selected_acp_endpoint=endpoint,
                 )
                 run = create_run(
                     task, stage="developer", task_version=0,

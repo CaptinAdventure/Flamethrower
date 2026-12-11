@@ -132,6 +132,7 @@ class RepositorySettings(models.Model):
     safe_read_paths = models.JSONField(default=list, blank=True)
     allowed_command_prefixes = models.JSONField(default=list, blank=True)
     worker_allowed_command_prefixes = models.JSONField(default=list, blank=True)
+    allowed_command_path_prefixes = models.JSONField(default=dict, blank=True)
     allowed_mcp_tools = models.JSONField(default=default_mcp_rules, blank=True)
     allowed_fetch_domains = models.JSONField(default=list, blank=True)
 

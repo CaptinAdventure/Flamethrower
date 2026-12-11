@@ -12,7 +12,7 @@ from ..acp import pending_capacity, task_acp_state
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
-from ..command_permissions import command_tokens, reported_commands
+from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..network_permissions import reported_fetch_domain
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
@@ -75,10 +75,12 @@ def run_attention_context(current_run, question_form=None, question_form_questio
     directory_approval_paths = []
     directory_approval_enabled = False
     command_approval_commands = []
+    command_approval_path_access = False
     mcp_approval_tool = None
     fallback_response = None
     fallback_response_truncated = False
     fallback_run_url = ""
+    fallback_review = False
     if current_run and current_run.status in AgentRun.ACTIVE:
         question = current_run.questions.filter(outcome="pending").order_by("id").first()
         if question_form is not None and (not question or question.pk != question_form_question_id):
@@ -89,6 +91,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
             question.source == "fallback"
             or question.message.startswith("The agent did not provide a recognized completion or question.")
         ):
+            fallback_review = True
             events = list(current_run.events.filter(created_at__lte=question.created_at))
             boundary = next((
                 index for index in range(len(events) - 1, -1, -1)
@@ -117,6 +120,9 @@ def run_attention_context(current_run, question_form=None, question_form_questio
                 )
                 directory_approval_enabled = repository_settings.allow_safe_operations
                 commands = reported_commands(permission.tool_call)
+                if not commands:
+                    commands = reported_command_path_commands(permission.tool_call)
+                    command_approval_path_access = bool(commands)
                 if commands:
                     command_approval_commands = [{
                         "display": shlex.join(command),
@@ -131,6 +137,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         "fallback_response": fallback_response,
         "fallback_response_truncated": fallback_response_truncated,
         "fallback_run_url": fallback_run_url,
+        "fallback_review": fallback_review,
         "mcp_approval_tool": mcp_approval_tool,
         "fetch_approval_domain": reported_fetch_domain(permission.tool_call) if permission and directory_approval_option and not current_run.cancel_requested else None,
         "mcp_kind_mismatch": reported_mcp_kind_mismatch(permission.tool_call) if mcp_approval_tool else None,
@@ -138,6 +145,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         "directory_approval_paths": directory_approval_paths,
         "directory_approval_enabled": directory_approval_enabled,
         "command_approval_commands": command_approval_commands,
+        "command_approval_path_access": command_approval_path_access,
         "command_approval_worker": bool(current_run and current_run.acp_endpoint_id),
         "permission_summary": tool_call_summary(permission.tool_call) if permission else None,
         "permission_details": json.dumps(permission.tool_call, indent=2, ensure_ascii=False) if permission else "",
@@ -297,9 +305,10 @@ def _gate_initial_values(stage_initial, latest_decision, current_report, workflo
     return gate_initial, rework_initial
 
 
-def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None, conversation_form=None):
+def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None, conversation_form=None, settings_forms=None):
     from .breakdown import current_breakdown
     from .conversations import conversation_context, task_conversation
+    from .settings import task_settings_context
     from ..dependencies import execution_block_reason
 
     if request.method == "POST" and request.POST.get("conversation_submit") == "1" and conversation_form is None:
@@ -324,7 +333,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         pending_acp_reason, pending_acp_holders = pending_capacity(current_run)
     stage_initial = {"version": task.version, "stage_version": task.stage_version}
     developer_ready = bool(
-        task.stage == Task.Stage.DEVELOPER and task.state == Task.State.PLAN_APPROVED
+        task.stage == Task.Stage.DEVELOPER and task.approval_state == Task.ApprovalState.PLAN_APPROVED
         and current_run and current_run.stage == Task.Stage.DEVELOPER
         and current_run.status == AgentRun.Status.COMPLETED
         and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
@@ -352,18 +361,19 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         and task.status == Task.Status.READY
         and (
             task.stage == Task.Stage.DRAFT
-            or (task.stage == Task.Stage.ARCHITECT and task.state == Task.State.DRAFT)
+            or (task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.DRAFT)
         )
     )
     can_approve_request = (
         task.stage in (Task.Stage.DRAFT, Task.Stage.ARCHITECT)
-        and task.state == Task.State.DRAFT
+        and task.approval_state == Task.ApprovalState.DRAFT
         and task.status == Task.Status.READY
         and not task.finished
         and not task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
     )
     return render(request, "tasks/detail.html", {
         "task": task,
+        **task_settings_context(task, **(settings_forms or {})),
         **conversation_context(task, request.GET.get("conversation_page"), conversation_form),
         "breakdown": current_breakdown(task) if task.stage == Task.Stage.BREAKDOWN else None,
         "children": children,

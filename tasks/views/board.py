@@ -84,7 +84,7 @@ def task_list(request, *, quick_form=None, status=200):
         elif task.stage == Task.Stage.DRAFT:
             attention = "Approve request"
         elif task.stage == Task.Stage.ARCHITECT:
-            if task.state == Task.State.DRAFT:
+            if task.approval_state == Task.ApprovalState.DRAFT:
                 attention = "Approve request"
             else:
                 attention = "Approve plan" if task.plan.strip() else "Prepare plan"

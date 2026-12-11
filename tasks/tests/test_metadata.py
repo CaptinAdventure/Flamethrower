@@ -91,7 +91,7 @@ class TaskMetadataTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_blocked_task_cannot_start_or_automatically_advance(self, worker):
         Task.objects.filter(pk=self.task.pk).update(
-            status="blocked", blocked_reason="Waiting", state="plan_approved",
+            status="blocked", blocked_reason="Waiting", approval_state="plan_approved",
             stage="developer",
         )
         response = self.client.post(reverse("start_run", args=[self.task.pk]), {"version": 0, "stage_version": 0})
@@ -132,7 +132,7 @@ class TaskMetadataTests(TestCase):
 
     def test_gate_finishing_and_reopening_synchronize_done_status(self):
         Task.objects.filter(pk=self.task.pk).update(
-            stage="review", state="plan_approved",
+            stage="review", approval_state="plan_approved",
             automatic_pause_reason="Review the current gate before continuing.",
         )
         response = self.client.post(reverse("record_gate", args=[self.task.pk]), {
@@ -150,7 +150,7 @@ class TaskMetadataTests(TestCase):
 
     def test_blocked_task_cannot_advance_gate_or_request_rework(self):
         Task.objects.filter(pk=self.task.pk).update(
-            stage="review", state="plan_approved", status="blocked", blocked_reason="Waiting",
+            stage="review", approval_state="plan_approved", status="blocked", blocked_reason="Waiting",
         )
         gate = self.client.post(reverse("record_gate", args=[self.task.pk]), {
             "version": 0, "stage_version": 0, "result": "passed", "evidence": "Verified", "action": "advance",

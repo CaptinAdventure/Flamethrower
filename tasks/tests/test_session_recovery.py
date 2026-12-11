@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from acp.exceptions import RequestError
+from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase
 from django.urls import reverse
@@ -22,7 +23,7 @@ class SessionInterruptionTests(TransactionTestCase):
         discovery.start()
         self.addCleanup(discovery.stop)
         self.task = Task.objects.create(
-            title="A task", request="r", stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            title="A task", request="r", stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         self.run = create_run(
             self.task, stage=self.task.stage, task_version=self.task.version, work_cycle=self.task.work_cycle,
@@ -35,7 +36,7 @@ class SessionInterruptionTests(TransactionTestCase):
                 session_capabilities=SimpleNamespace(title=None),
             ),
         ))
-        self.connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="session-1"))
+        self.connection.new_session = AsyncMock(return_value=NewSessionResponse(session_id="session-1"))
         self.connection.set_session_title = AsyncMock(return_value=SimpleNamespace(title="normalized title"))
         self.connection.close = AsyncMock()
         self.connection.cancel = AsyncMock()

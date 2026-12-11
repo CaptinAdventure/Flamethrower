@@ -1,11 +1,27 @@
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Max
+from django.db.models import F, Max
 
 from .work_type import default_work_type_id
 
 
+def completion_updates(values):
+    values = dict(values)
+    if values.get("status") == Task.Status.DONE:
+        values["stage"] = Task.Stage.FINISHED
+    elif values.get("stage") == Task.Stage.FINISHED:
+        raise ValidationError({"stage": "Only Done tasks can be in the Finished stage."})
+    return values
+
+
+class TaskQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        return super().update(**completion_updates(kwargs))
+
+
 class Task(models.Model):
+    objects = TaskQuerySet.as_manager()
+
     class Kind(models.TextChoices):
         EPIC = "epic", "Epic"
         TASK = "task", "Task"
@@ -34,7 +50,7 @@ class Task(models.Model):
         DONE = "DONE", "Done"
         FAILED = "FAILED", "Failed"
 
-    class State(models.TextChoices):
+    class ApprovalState(models.TextChoices):
         DRAFT = "draft", "Planning"
         SCOPE_APPROVED = "scope_approved", "Planning"
         PLAN_APPROVED = "plan_approved", "Plan approved"
@@ -59,19 +75,28 @@ class Task(models.Model):
     blocked_reason = models.TextField(blank=True)
     request = models.TextField()
     plan = models.TextField(blank=True)
-    state = models.CharField(max_length=32, choices=State.choices, default=State.DRAFT)
+    approval_state = models.CharField(max_length=32, choices=ApprovalState.choices, default=ApprovalState.DRAFT)
     stage = models.CharField(max_length=16, choices=Stage.choices, default=Stage.DRAFT)
-    stage_version = models.PositiveIntegerField(default=0)
+    stage_version = models.PositiveIntegerField(
+        "Workflow/settings revision", default=0,
+        help_text="Optimistic concurrency token for workflow and settings edits; independent of content evidence.",
+    )
     work_cycle = models.PositiveIntegerField(default=0)
     rework_note = models.TextField(blank=True)
-    finished = models.BooleanField(default=False)
     automatic_pause_reason = models.TextField(blank=True)
+    brave_mode = models.BooleanField(default=False)
     automatic_gate_returns = models.JSONField(default=dict, blank=True)
-    acp_selection = models.CharField(max_length=16, choices=AcpSelection.choices, default=AcpSelection.AUTO)
     selected_acp_endpoint = models.ForeignKey(
         "tasks.AcpEndpoint", null=True, blank=True, on_delete=models.PROTECT, related_name="selected_tasks",
     )
-    version = models.PositiveIntegerField(default=0)
+    model_id = models.CharField(max_length=512, blank=True)
+    model_endpoint = models.ForeignKey(
+        "tasks.AcpEndpoint", null=True, blank=True, on_delete=models.PROTECT, related_name="model_tasks",
+    )
+    version = models.PositiveIntegerField(
+        "Content/evidence revision", default=0,
+        help_text="Revision used to match runs and approvals to the task's current request and plan.",
+    )
     relates_indexing = models.CharField(max_length=16, choices=IndexingStatus.choices, default=IndexingStatus.PENDING)
     indexing_revision = models.PositiveIntegerField(default=0)
     indexing_error = models.TextField(blank=True)
@@ -93,15 +118,23 @@ class Task(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(acp_selection="auto", selected_acp_endpoint__isnull=True)
-                    | models.Q(acp_selection="explicit", selected_acp_endpoint__isnull=False)
+                    models.Q(status="done", stage="finished")
+                    | (~models.Q(status="done") & ~models.Q(stage="finished"))
                 ),
-                name="task_acp_selection_consistent",
+                name="task_completion_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(model_id="", model_endpoint__isnull=True)
+                    | (~models.Q(model_id="") & models.Q(model_endpoint__isnull=False))
+                ),
+                name="task_model_selection_consistent",
             ),
         ]
 
     def clean(self):
         super().clean()
+        self.stage = completion_updates({"status": self.status, "stage": self.stage})["stage"]
         parent_id = self.parent_id
         seen = set()
         while parent_id is not None:
@@ -114,10 +147,27 @@ class Task(models.Model):
         """Whether submitted version tokens (ints or raw POST strings) no longer match this task."""
         return str(self.version) != str(version) or str(self.stage_version) != str(stage_version)
 
+    @property
+    def finished(self):
+        return self.status == self.Status.DONE
+
+    @property
+    def acp_selection(self):
+        return self.AcpSelection.EXPLICIT if self.selected_acp_endpoint_id else self.AcpSelection.AUTO
+
     def save(self, *args, **kwargs):
-        if self._state.adding and not self.priority:
+        self.stage = completion_updates({"status": self.status, "stage": self.stage})["stage"]
+        if kwargs.get("update_fields") is not None and "status" in kwargs["update_fields"]:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"stage"}
+        if self._state.adding:
             with transaction.atomic():
-                self.priority = next_priority()
+                if self.parent_id:
+                    parent = Task.objects.select_for_update().get(pk=self.parent_id)
+                    Task.objects.filter(pk=parent.pk).update(brave_mode=F("brave_mode"))
+                    parent.refresh_from_db(fields=["brave_mode"])
+                    self.brave_mode = parent.brave_mode
+                if not self.priority:
+                    self.priority = next_priority()
                 return super().save(*args, **kwargs)
         return super().save(*args, **kwargs)
 

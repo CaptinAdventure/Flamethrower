@@ -8,10 +8,12 @@
             <p>Check: {{ investigation.proposal_check.title }} ·
                 <a href="{% url 'task_detail' investigation.proposal_check.run.task_id %}">Back to task</a></p>
         {% else %}<p>The original check is no longer available.</p>{% endif %}
+    {% elif run.project_mode == "planning" %}
+        <h1>Project planning #{{ run.id }}</h1>
     {% else %}
         <h1>Project inquiry #{{ run.id }}</h1>
     {% endif %}
-    <p><a href="{% url 'project_runs' %}">Back to project inquiries</a></p>
+    <p><a href="{% url 'project_runs' %}">Back to project runs</a></p>
     <p id="live-status" role="status" class="muted"></p>
     <div id="session-activity-page" data-active="{% if should_poll %}true{% else %}false{% endif %}">
         {% if run.status == "interrupted" %}
@@ -24,6 +26,20 @@
                 {% if not run.cancel_requested %}
                     <form method="post" action="{% url 'cancel_run' run.id %}">{% csrf_token %}<button type="submit" class="secondary">Cancel run</button></form>
                 {% endif %}
+            </section>
+        {% endif %}
+        {% if run.project_mode == "planning" %}
+            <section class="card">
+                <h2>Changes applied</h2>
+                <p>Changes and agent approvals are saved immediately, even if this run is interrupted. Approvals can start runs.</p>
+                {% if changes %}
+                    <div class="summary-task-list-scroll"><table class="summary-task-list index-task-list" aria-label="Project planning changes">
+                        <thead><tr><th scope="col">Action</th><th scope="col">Work</th></tr></thead>
+                        <tbody>{% for change in changes %}
+                            <tr class="summary-task-row"><td>{{ change.action }}</td><td><a href="{% url 'task_detail' change.task_id %}">#{{ change.task_id }} {{ change.title }}</a>{% if change.target_id %} {{ change.relationship }} <a href="{% url 'task_detail' change.target_id %}">#{{ change.target_id }}</a>{% endif %}{% if change.fields %} (fields: {{ change.fields }}){% endif %}</td></tr>
+                        {% endfor %}</tbody>
+                    </table></div>
+                {% else %}<p>No changes applied yet.</p>{% endif %}
             </section>
         {% endif %}
         {% if proposals %}

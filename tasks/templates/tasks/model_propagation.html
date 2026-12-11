@@ -1,0 +1,23 @@
+{% extends "tasks/base.html" %}
+{% block title %}Apply model preference · {{ task.title }} · Flamethrower{% endblock %}
+{% block content %}
+    <p><a href="{% url 'task_detail' task.pk %}#ai-settings">Back to AI Settings</a></p>
+    <section class="card">
+        <h1>Apply model preference</h1>
+        <p>Choose whether to apply this model preference to the {{ child_count }} child task{{ child_count|pluralize }} under {{ task.title }}, including nested children. Nothing has been saved yet.</p>
+        <p>This changes preferences for future runs only. Existing queued or running runs are not changed or restarted, and workflow state and approvals stay unchanged. Propagating Automatic restores each child's own ACP routing.</p>
+        <form method="post" action="{% url 'set_task_model' task.pk %}#ai-settings">
+            {% csrf_token %}
+            {{ revision }}
+            {{ form.non_field_errors }}
+            <div class="field">{{ form.model.label_tag }} {{ form.model }} {{ form.model.errors }}</div>
+            <fieldset>
+                <legend>{{ form.propagation.label }}</legend>
+                {{ form.propagation }}
+                {{ form.propagation.errors }}
+            </fieldset>
+            <button type="submit">Save model preference</button>
+            <a class="button secondary" href="{% url 'task_detail' task.pk %}#ai-settings">Cancel</a>
+        </form>
+    </section>
+{% endblock %}

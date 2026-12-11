@@ -1,4 +1,4 @@
-"""RabbitMQ transport for a local Copilot ACP worker."""
+"""RabbitMQ transport for a local ACP agent worker."""
 
 import argparse
 import asyncio
@@ -37,6 +37,10 @@ API_TIMEOUT_SECONDS = 15
 ACP_CWD_METHODS = {"session/new", "session/resume", "session/load"}
 SERVER_QUEUE_RE = re.compile(r"amq\.gen-[A-Za-z0-9_-]+\Z")
 logger = logging.getLogger(__name__)
+AGENT_COMMANDS = {
+    "copilot": ("copilot", "--acp"),
+    "junie": ("junie", "--acp", "true"),
+}
 
 
 class ProtocolError(ValueError):
@@ -117,6 +121,14 @@ def agent_command_arguments(executable, arguments, mcp_server):
         "env": {item["name"]: item["value"] for item in mcp_server["env"]}, "tools": ["*"],
     }}}
     return [*arguments, "--additional-mcp-config", json.dumps(config)]
+
+
+def worker_permission_judge_enabled(command):
+    if Path(command[0]).stem.lower() == "junie":
+        logger.info("Junie worker: not starting the Copilot-only permission judge. Normal permission handling still applies.")
+        return False
+    from .permission_judge import enabled
+    return enabled()
 
 
 def rewrite_acp_frames(data, project, mcp_server=None):
@@ -302,8 +314,8 @@ class LocalApiGateway:
                     headers[key] = value.decode("latin-1").strip()
                 if "transfer-encoding" in headers:
                     raise ProtocolError("transfer encoding is not supported")
-                if method == "POST" and "content-length" not in headers:
-                    raise ProtocolError("POST requires a content length")
+                if method in ("POST", "PATCH") and "content-length" not in headers:
+                    raise ProtocolError("POST and PATCH require a content length")
                 length_text = headers.get("content-length", "0")
                 if not length_text.isdigit():
                     raise ProtocolError("invalid content length")
@@ -325,7 +337,7 @@ class LocalApiGateway:
                         status, body = 405, {"error": "Health requires POST JSON."}
                     else:
                         status, body = self._health(payload)
-                elif method not in ("GET", "POST"):
+                elif method not in ("GET", "POST", "PATCH"):
                     status, body = 405, {"error": "Method not allowed."}
                 elif not hmac.compare_digest(
                     headers.get("authorization", "").encode("utf-8"),
@@ -427,7 +439,7 @@ class RabbitWorker:
         self.worker_id = worker_id
         self.instance_id = str(uuid.uuid4())
         self.project = normalize_project(project)
-        self.command = list(command or ("copilot", "--acp"))
+        self.command = list(command or AGENT_COMMANDS["copilot"])
         if not self.command:
             raise ValueError("command must not be empty")
         self.session_limit = session_limit
@@ -589,7 +601,7 @@ class RabbitWorker:
                 if executable is None:
                     raise ValueError(f"ACP executable not found: {self.command[0]}")
                 if os.name == "nt" and Path(executable).suffix.lower() in (".bat", ".cmd"):
-                    raise ValueError("Use --command with a native ACP executable, such as copilot.exe, not a .cmd/.bat launcher.")
+                    raise ValueError("Use --command with a native ACP executable, such as copilot.exe or junie.exe, not a .cmd/.bat launcher.")
                 process_options = (
                     {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                     if os.name == "nt" else {"start_new_session": True}
@@ -781,11 +793,9 @@ async def run_worker(worker_id, project, command, session_limit=5, permission_ju
         raise ValueError("FLAMETHROWER_RABBITMQ_URL is required")
     import aio_pika
 
-    if permission_judge is None:
-        from .permission_judge import enabled
-
-        permission_judge = enabled()
     worker = RabbitWorker(worker_id, project, command, session_limit)
+    if permission_judge is None:
+        permission_judge = worker_permission_judge_enabled(worker.command)
     try:
         metadata = collect_presence_metadata(worker)
         encode_heartbeat(worker.worker_id, worker.instance_id, metadata, session_limit=worker.session_limit)
@@ -867,15 +877,20 @@ async def run_worker(worker_id, project, command, session_limit=5, permission_ju
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Run a local Copilot worker over RabbitMQ.")
+    parser = argparse.ArgumentParser(description="Run a local ACP agent worker over RabbitMQ.")
     parser.add_argument("--worker-id", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--session-limit", type=int, default=5)
-    parser.add_argument("--command", nargs=argparse.REMAINDER)
+    agent = parser.add_mutually_exclusive_group()
+    agent.add_argument("--agent", choices=AGENT_COMMANDS, default="copilot", help="ACP agent to run (default: copilot).")
+    agent.add_argument("--command", nargs=argparse.REMAINDER, help="Custom ACP executable and arguments; must be last.")
     args = parser.parse_args(argv)
     if not 1 <= args.session_limit <= 2147483647:
         parser.error("--session-limit must be a positive integer no greater than 2147483647")
-    args.command = args.command or ["copilot", "--acp"]
+    if args.command is not None and not args.command:
+        parser.error("--command requires an ACP executable")
+    if args.command is None:
+        args.command = list(AGENT_COMMANDS[args.agent])
     return args
 
 

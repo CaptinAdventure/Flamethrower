@@ -1,6 +1,6 @@
 # RabbitMQ workers
 
-RabbitMQ endpoints let the launcher use Copilot on another Windows or macOS
+RabbitMQ endpoints let the launcher use Copilot or Junie on another Windows or macOS
 machine without exposing an ACP listener or the HTTP API on that machine.
 Workers are the only supported ACP connection type. Workers are trusted and
 can execute commands and modify their own checkout; this is not isolation.
@@ -9,7 +9,7 @@ Install this updated package in a Python 3.11+ environment on the launcher.
 On each worker, either install the package or keep a checkout of this updated
 Flamethrower source and install only `aio-pika>=9.5,<10` in its Python environment.
 The standalone script and API helper do not require Django or the local model
-dependencies. Copilot CLI must be installed and signed in on each worker.
+dependencies. The chosen agent's CLI must be installed and authenticated on each worker.
 The default worker command starts a separate
 `copilot --acp` stdio process for each connection. Activate the Python
 environment before starting the worker so the agent can run
@@ -45,7 +45,7 @@ return a decision. Failed or expired requests are dead-lettered to
 dead-letter delivery is not guaranteed. Disabling the setting does not remove
 existing dead letters.
 
-Start a worker from its activated environment:
+Start a worker from its activated environment (Copilot remains the default):
 
 ```text
 python -m flamethrower.rabbit_worker --worker-id windows-demo --project "<absolute local checkout>"
@@ -82,11 +82,37 @@ ACP process, except that it removes `FLAMETHROWER_RABBITMQ_URL`.
 Install Junie CLI on the worker using the [Junie installation guide](https://junie.jetbrains.com/docs/junie-cli.html).
 Start `junie` interactively once and complete authentication with a JetBrains
 account, a Junie API key, or a supported BYOK provider. Then start the worker
-with Junie's documented ACP mode:
+with the Junie preset, which runs `junie --acp true`:
 
 ```text
-python -m flamethrower.rabbit_worker --worker-id junie-mac --project "<absolute local checkout>" --command junie --acp true
+python -m flamethrower.rabbit_worker --worker-id junie-mac --project "<absolute local checkout>" --agent junie
 ```
+
+The startup scripts also accept an agent choice:
+
+```sh
+./run-worker.sh "/absolute/local/checkout" junie-mac junie
+```
+
+```powershell
+.\Run-Worker.ps1 "C:\local\checkout" junie-windows -Agent junie
+```
+
+Use distinct worker IDs for Copilot and Junie when running both. The existing
+`--command junie --acp true` override remains supported; `--agent` and
+`--command` are alternatives. For a custom executable path or additional Junie
+arguments, use `--command` last.
+
+Junie workers do not start the Copilot-specific experimental permission judge,
+so Copilot is not a dependency for them. Saved permission rules, manual
+approvals, and task Brave Mode still apply. An independently running Copilot
+judge can still handle shared judgment requests if enabled on the launcher.
+No Junie Brave Mode flag is enabled automatically.
+
+Junie receives the worker's checkout path and per-session Flamethrower MCP
+server through standard ACP session initialization. Its advertised model
+options are discovered through the existing **AI Settings** flow; model
+selection remains best effort and does not restart queued or running work.
 
 Junie CLI documents Windows, macOS, and Linux. Flamethrower's documented
 RabbitMQ worker platforms are Windows and macOS. On Windows, the worker cannot
@@ -134,7 +160,7 @@ workers must be upgraded before dispatch. Stop or resolve active runs safely
 before restarting either component. On the launcher machine, set the same broker
 virtual host and start Flamethrower normally. In **ACPs**, explicitly approve and
 enable each discovered worker. Manual endpoint entry remains available.
-Presence shows recent broker connectivity and advertised capacity, not Copilot
+Presence shows recent broker connectivity and advertised capacity, not agent
 readiness. A worker is stale after 20 seconds without a heartbeat; listener
 failures are shown as discovery unavailable. Stale records do not delete
 endpoints or run history.
@@ -184,7 +210,7 @@ worker is not authentication; restrict access to the UI and broker to trusted
 networks. Each remote worker still needs its broker address and credentials.
 
 Use **Check connection** after the worker starts. It starts and closes a
-temporary ACP process, so Copilot must be ready even for this check.
+temporary ACP process, so the chosen agent must be ready even for this check.
 Choose a worker explicitly under the task's ACP selection. Existing automatic
 priority/capacity selection also considers configured worker endpoints; there
 is no capability-tag router or dispatcher model.

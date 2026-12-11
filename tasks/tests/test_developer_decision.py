@@ -11,7 +11,7 @@ class DeveloperDecisionTests(TestCase):
         self.endpoint = AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Change", request="A request", plan="A plan", stage=Task.Stage.DEVELOPER,
-            state=Task.State.PLAN_APPROVED, version=2,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, version=2,
             automatic_pause_reason="Paused for an ACP permission request.",
         )
         self.run = AgentRun.objects.create(

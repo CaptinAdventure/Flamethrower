@@ -69,14 +69,14 @@ class AutomationTests(TestCase):
         }).status_code, 302)
         self.task.refresh_from_db()
         run = self.task.runs.get()
-        self.assertEqual((self.task.state, self.task.stage, run.stage), (
-            Task.State.SCOPE_APPROVED, Task.Stage.ARCHITECT, Task.Stage.ARCHITECT,
+        self.assertEqual((self.task.approval_state, self.task.stage, run.stage), (
+            Task.ApprovalState.SCOPE_APPROVED, Task.Stage.ARCHITECT, Task.Stage.ARCHITECT,
         ))
         worker.assert_called_once_with()
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_passing_testing_recommendation_finishes_task(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         run = self.completed_run(Task.Stage.TESTING, self.report())
@@ -97,7 +97,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_failed_testing_rework_returns_to_developer_automatically(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         run = self.completed_run(Task.Stage.TESTING, self.report("failed", "rework"))
@@ -121,7 +121,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_hold_testing_recommendation_still_pauses(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         run = self.completed_run(Task.Stage.TESTING, self.report("failed", "hold"))
@@ -137,7 +137,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_repeated_automatic_rework_pauses_on_third_return_to_testing(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.automatic_gate_returns = {Task.Stage.TESTING: 2}
         self.task.save()
@@ -158,7 +158,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_unverified_gate_rework_pauses_for_human_decision(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.REVIEW
         self.task.save()
         run = self.completed_run(Task.Stage.REVIEW, self.report("unverified", "rework"))
@@ -179,7 +179,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_duplicate_completion_callback_does_not_pause_advanced_workflow(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.save()
         run = self.completed_run(
@@ -202,7 +202,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_invalid_gate_report_pauses_without_inventing_a_result(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         run = self.completed_run(Task.Stage.TESTING, "The report did not include a recommendation.")
@@ -218,7 +218,7 @@ class AutomationTests(TestCase):
         worker.assert_not_called()
 
     def test_review_pass_automatically_finishes_task(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.REVIEW
         self.task.save()
         run = self.completed_run(Task.Stage.REVIEW, self.report())
@@ -237,7 +237,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_pauses_on_third_return_to_testing(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.work_cycle = 3
         self.task.automatic_gate_returns = {Task.Stage.TESTING: 2}
@@ -262,7 +262,7 @@ class AutomationTests(TestCase):
         from asgiref.sync import async_to_sync
         from ..agent import create_permission
 
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.save()
         run = self.completed_run(Task.Stage.DEVELOPER)
@@ -290,7 +290,7 @@ class AutomationTests(TestCase):
         self.assertIn("Review it before continuing", self.task.automatic_pause_reason)
 
     def test_scope_edit_pauses_automation(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
 
@@ -309,7 +309,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_pending_gate_decision_blocks_continuation_until_gate_action(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.automatic_pause_reason = "Review the gate report manually."
         for stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
             self.task.stage = stage
@@ -327,7 +327,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_recorded_failure_requires_gate_action_even_without_pause_reason(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         GateDecision.objects.create(
@@ -339,7 +339,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_repeat_gate_checkpoint_requires_explicit_action(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.automatic_pause_reason = "Paused on the third return to Testing."
         self.task.automatic_gate_returns = {Task.Stage.TESTING: 3}
@@ -350,15 +350,15 @@ class AutomationTests(TestCase):
 
     def test_required_request_and_plan_approval_block_resume(self):
         self.task.automatic_pause_reason = "The task was edited. Review and reapprove."
-        for state in (Task.State.DRAFT, Task.State.SCOPE_APPROVED):
-            with self.subTest(state=state):
-                self.task.state = state
+        for approval_state in (Task.ApprovalState.DRAFT, Task.ApprovalState.SCOPE_APPROVED):
+            with self.subTest(approval_state=approval_state):
+                self.task.approval_state = approval_state
                 self.task.save()
                 self.assertEqual(self.continue_workflow().status_code, 409)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_resumes_after_a_simple_pause(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.automatic_pause_reason = "Task is Ready again. Continue the workflow when ready."
         self.task.save()
@@ -369,7 +369,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_processes_valid_report_left_idle(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.save()
         self.completed_run(Task.Stage.TESTING, self.report())
@@ -380,7 +380,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_continue_advances_a_completed_developer_run(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.save()
         self.completed_run(Task.Stage.DEVELOPER, "FLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE")
@@ -391,7 +391,7 @@ class AutomationTests(TestCase):
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_accepting_recommendation_clears_old_pause_and_finishes(self, worker):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.TESTING
         self.task.automatic_pause_reason = "Review the completed report."
         self.task.save()

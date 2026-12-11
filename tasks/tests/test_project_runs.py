@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync, sync_to_async
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
@@ -39,9 +40,24 @@ class ProjectRunTests(TestCase):
         }])
         return json.loads(handle_task_block(run.pk, text).split("\n", 1)[1].split("\n\n", 1)[0])
 
+    def test_project_run_history_is_accessible_from_task_list(self):
+        inquiry = create_project_run("Inspect the project")
+        planning = create_project_run("Organize the project", mode=AgentRun.ProjectMode.PLANNING)
+        AgentRun.objects.filter(pk=planning.pk).update(status=AgentRun.Status.RUNNING)
+
+        home = self.client.get(reverse("task_list"))
+        self.assertContains(home, f'<a class="button secondary" href="{reverse("project_runs")}">Project runs</a>', html=True)
+        history = self.client.get(reverse("project_runs"))
+        for run in (inquiry, planning):
+            self.assertContains(history, reverse("project_run_detail", args=[run.pk]))
+            self.assertContains(history, run.request_snapshot)
+        self.assertContains(history, "Running")
+        self.assertContains(history, "Create and organize work")
+        self.assertContains(history, 'id="new-project-run"')
+
     @patch("tasks.views.project_runs.wake_scheduler")
     def test_submit_persists_independent_prompt_and_filters_completed_and_abandoned(self, wake):
-        finished = Task.objects.create(title="Finished", request="r", finished=True)
+        finished = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE)
         abandoned = Task.objects.create(title="Abandoned", request="r", status=Task.Status.ABANDONED)
         done = Task.objects.create(title="Done", request="r", status=Task.Status.DONE)
         before = Task.objects.count()
@@ -63,7 +79,7 @@ class ProjectRunTests(TestCase):
         run = create_project_run("Question")
         claimed = claim_next_run()
         self.assertEqual(claimed.pk, run.pk)
-        task = Task.objects.create(title="Workflow", request="r", stage="developer", state="plan_approved")
+        task = Task.objects.create(title="Workflow", request="r", stage="developer", approval_state="plan_approved")
         pending = create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         self.assertIsNone(claim_next_run())
         AgentRun.objects.filter(pk=run.pk).update(session_id="project-session")
@@ -205,7 +221,7 @@ class ProjectRunProtocolTests(TransactionTestCase):
         connection.initialize = AsyncMock(return_value=SimpleNamespace(
             protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
         ))
-        connection.new_session = AsyncMock(return_value=SimpleNamespace(session_id="project-session"))
+        connection.new_session = AsyncMock(return_value=NewSessionResponse(session_id="project-session"))
         connection.close = AsyncMock()
         connection.cancel = AsyncMock()
         responses = [

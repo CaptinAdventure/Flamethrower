@@ -75,13 +75,13 @@ def _cleanup_querysets(cutoff):
         | Q(permissions__resolved=False)
         | Q(questions__outcome=AgentQuestion.Outcome.PENDING)
     ).exclude(
-        Q(task__isnull=False, task__finished=False)
+        Q(task__isnull=False) & ~Q(task__status=Task.Status.DONE)
         & ~Q(task__status=Task.Status.ABANDONED)
         & (Q(pk=Subquery(latest_run)) | Q(task_version=F("task__version"), work_cycle=F("task__work_cycle")))
     ).distinct()
     approvals = Approval.objects.filter(created_at__lt=cutoff).exclude(task_id__in=protected_tasks)
     gates = GateDecision.objects.filter(created_at__lt=cutoff).exclude(task_id__in=protected_tasks).exclude(
-        Q(task__finished=False) & ~Q(task__status=Task.Status.ABANDONED)
+        ~Q(task__status=Task.Status.DONE) & ~Q(task__status=Task.Status.ABANDONED)
         & Q(task_version=F("task__version"), work_cycle=F("task__work_cycle"))
     )
     links = TaskLinkEvent.objects.filter(created_at__lt=cutoff)

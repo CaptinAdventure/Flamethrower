@@ -23,7 +23,7 @@ class EpicWorkflowTests(TestCase):
         self.addCleanup(discovery.stop)
         self.epic = Task.objects.create(
             kind=Task.Kind.EPIC, title="Epic", request="Change", plan="Design",
-            stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED,
+            stage=Task.Stage.ARCHITECT, approval_state=Task.ApprovalState.SCOPE_APPROVED,
         )
         self.data = {
             "tasks": [
@@ -64,11 +64,10 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
         first = self.epic.children.get(title="First")
         second = self.epic.children.get(title="Second")
-        self.assertEqual(second.state, Task.State.PLAN_APPROVED)
+        self.assertEqual(second.approval_state, Task.ApprovalState.PLAN_APPROVED)
         self.assertIn(str(first.pk), execution_block_reason(second))
         first.status = Task.Status.DONE
-        first.finished = True
-        first.save(update_fields=["status", "finished"])
+        first.save(update_fields=["status"])
         self.assertEqual(execution_block_reason(second), "")
         index = self.client.get(reverse("task_list"))
         epic_row = next(item["task"] for item in index.context["items"] if item["task"].pk == self.epic.pk)
@@ -77,7 +76,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_collapsible_task_edits_are_approved_with_original_links(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         run = AgentRun.objects.create(
             task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
@@ -105,7 +104,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_breakdown_preview_escapes_task_content(self):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         self.data["tasks"][0].update(title="<script>title</script>", request="</textarea><script>bad</script>")
         run = AgentRun.objects.create(
@@ -125,7 +124,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_epic_tasks_use_linked_task_rows_and_show_blockers(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         first = Task.objects.create(title="First child", request="First scope", parent=self.epic)
         second = Task.objects.create(title="Second child", request="Second scope", parent=self.epic)
@@ -141,14 +140,14 @@ class EpicWorkflowTests(TestCase):
 
     def test_implementation_groups_children_into_status_swimlanes(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         prerequisite = Task.objects.create(title="Prerequisite", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
         waiting = Task.objects.create(title="Waiting child", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
         TaskLink.objects.create(source=prerequisite, target=waiting, link_type=LinkType.objects.get(is_dependency=True))
         Task.objects.create(title="Planning child", request="r", parent=self.epic, stage=Task.Stage.ARCHITECT)
         Task.objects.create(title="Testing child", request="r", parent=self.epic, stage=Task.Stage.TESTING)
-        Task.objects.create(title="Done child", request="r", parent=self.epic, stage=Task.Stage.FINISHED, status=Task.Status.DONE, finished=True)
+        Task.objects.create(title="Done child", request="r", parent=self.epic, stage=Task.Stage.FINISHED, status=Task.Status.DONE)
         AgentRun.objects.create(
             task=prerequisite, stage=Task.Stage.DEVELOPER, task_version=prerequisite.version,
             request_snapshot="r", plan_snapshot="", status=AgentRun.Status.WAITING_ANSWER,
@@ -194,23 +193,47 @@ class EpicWorkflowTests(TestCase):
                       Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW, Task.Stage.FINISHED):
             with self.subTest(stage=stage):
                 self.epic.stage = stage
-                self.epic.save(update_fields=["stage"])
+                self.epic.status = Task.Status.DONE if stage == Task.Stage.FINISHED else Task.Status.READY
+                self.epic.save(update_fields=["stage", "status"])
                 response = self.client.get(reverse("task_detail", args=[self.epic.pk]))
-                self.assertContains(response, 'id="epic-board"')
                 if stage == Task.Stage.IMPLEMENTATION:
+                    self.assertContains(response, 'id="epic-board"')
                     self.assertContains(response, "<h2>Epic progress</h2>", html=True)
                     self.assertContains(response, 'aria-label="Epic tasks by status"')
                 else:
+                    self.assertNotContains(response, 'id="epic-board"')
                     self.assertNotContains(response, "<h2>Epic progress</h2>", html=True)
                     self.assertNotContains(response, 'aria-label="Epic tasks by status"')
+
+    def test_epic_revision_controls_require_an_approved_ready_execution_stage(self):
+        cases = [
+            (Task.ApprovalState.DRAFT, Task.Stage.DRAFT, Task.Status.READY, False),
+            (Task.ApprovalState.SCOPE_APPROVED, Task.Stage.ARCHITECT, Task.Status.READY, False),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.BREAKDOWN, Task.Status.READY, False),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.IMPLEMENTATION, Task.Status.READY, True),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.TESTING, Task.Status.READY, True),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.REVIEW, Task.Status.READY, True),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.IMPLEMENTATION, Task.Status.BLOCKED, False),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.IMPLEMENTATION, Task.Status.ABANDONED, False),
+            (Task.ApprovalState.PLAN_APPROVED, Task.Stage.FINISHED, Task.Status.DONE, False),
+        ]
+        for approval_state, stage, status, visible in cases:
+            with self.subTest(approval_state=approval_state, stage=stage, status=status):
+                Task.objects.filter(pk=self.epic.pk).update(
+                    approval_state=approval_state, stage=stage, status=status,
+                )
+                page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+                assertion = self.assertContains if visible else self.assertNotContains
+                assertion(page, "data-epic-reconcile")
+                assertion(page, "data-epic-revise-plan")
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_revise_plan_returns_epic_to_architect_and_pauses_children(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         open_child = Task.objects.create(title="Open", request="r", parent=self.epic, stage=Task.Stage.DEVELOPER)
-        done_child = Task.objects.create(title="Done", request="r", parent=self.epic, status=Task.Status.DONE, finished=True)
+        done_child = Task.objects.create(title="Done", request="r", parent=self.epic, status=Task.Status.DONE)
         detail = self.client.get(reverse("task_detail", args=[self.epic.pk]))
         self.assertContains(detail, "data-epic-revise-plan")
         tokens = {"version": self.epic.version, "stage_version": self.epic.stage_version}
@@ -229,7 +252,7 @@ class EpicWorkflowTests(TestCase):
         self.epic.refresh_from_db()
         open_child.refresh_from_db()
         done_child.refresh_from_db()
-        self.assertEqual((self.epic.state, self.epic.stage), (Task.State.SCOPE_APPROVED, Task.Stage.ARCHITECT))
+        self.assertEqual((self.epic.approval_state, self.epic.stage), (Task.ApprovalState.SCOPE_APPROVED, Task.Stage.ARCHITECT))
         self.assertEqual(self.epic.plan, "Design")
         self.assertIn("Epic plan changed", open_child.automatic_pause_reason)
         self.assertEqual(done_child.automatic_pause_reason, "")
@@ -273,9 +296,7 @@ class EpicWorkflowTests(TestCase):
         other_link = TaskLink.objects.create(source=parent, target=other, link_type=relates)
         dependency = TaskLink.objects.create(source=parent, target=child, link_type=LinkType.objects.get(is_dependency=True))
         migration = import_module("tasks.migrations.0018_remove_redundant_parent_links")
-        historical_apps = MigrationExecutor(connection).loader.project_state(
-            [("tasks", "0017_alter_epicbreakdownlink_link_and_more")],
-        ).apps
+        historical_apps = MigrationExecutor(connection).loader.project_state().apps
         migration.remove_redundant_links(historical_apps, SimpleNamespace(connection=connection))
         self.assertFalse(TaskLink.objects.filter(link_type=relates, source=parent, target=child).exists())
         self.assertFalse(TaskLink.objects.filter(link_type=relates, source=child, target=parent).exists())
@@ -286,7 +307,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_breakdown_omits_redundant_parent_links(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         self.data["links"] = [
             {"source": "a", "target": f"#{self.epic.pk}", "type": "relates"},
@@ -309,7 +330,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_breakdown_agent_can_query_but_not_create_links(self):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         other = Task.objects.create(title="Other", request="Existing work")
         run = AgentRun.objects.create(
@@ -363,7 +384,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_breakdown_rejects_blocking_running_external_task_atomically(self):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         target = Task.objects.create(title="Running", request="Work")
         AgentRun.objects.create(
@@ -389,7 +410,7 @@ class EpicWorkflowTests(TestCase):
 
         other = Task.objects.create(kind=Task.Kind.EPIC, title="Other", request="Change", plan="Design")
         for epic in (self.epic, other):
-            epic.stage, epic.state = Task.Stage.BREAKDOWN, Task.State.PLAN_APPROVED
+            epic.stage, epic.approval_state = Task.Stage.BREAKDOWN, Task.ApprovalState.PLAN_APPROVED
             epic.save()
 
         def approve(epic, links):
@@ -420,7 +441,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_epic_prerequisite_applies_to_its_children(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         prerequisite = Task.objects.create(title="Prerequisite", request="Work")
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
@@ -435,7 +456,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_breakdown_can_link_epic_to_external_prerequisite(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         prerequisite = Task.objects.create(title="Other", request="Existing work")
         self.data["links"] = [{"source": f"#{prerequisite.pk}", "target": f"#{self.epic.pk}", "type": "blocks"}]
@@ -457,7 +478,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_invalid_breakdown_is_atomic(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         run = AgentRun.objects.create(
             task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
@@ -475,7 +496,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_missing_breakdown_link_type_is_reported(self):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         run = AgentRun.objects.create(
             task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
@@ -495,7 +516,7 @@ class EpicWorkflowTests(TestCase):
         first = Task.objects.create(title="First", request="First")
         second = Task.objects.create(
             title="Second", request="Second", plan="Plan",
-            stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         continue_automatic_task(second.pk)
         pending = second.runs.get()
@@ -509,7 +530,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_reconcile_requires_stopped_children(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
         AgentRun.objects.create(
@@ -524,22 +545,21 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_dependency_release_launches_waiting_child(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         first = Task.objects.create(
             title="First", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
         )
         second = Task.objects.create(
             title="Second", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
         )
         TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
         continue_automatic_task(second.pk)
         self.assertFalse(second.runs.exists())
         first.status = Task.Status.DONE
-        first.finished = True
-        first.save(update_fields=["status", "finished"])
+        first.save(update_fields=["status"])
         wake_dependents(first.pk)
         self.assertEqual(second.runs.get().stage, Task.Stage.DEVELOPER)
         self.epic.refresh_from_db()
@@ -548,11 +568,11 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_child_testing_pass_finishes_and_wakes_epic_testing(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(
             title="Child", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.TESTING,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.TESTING,
             automatic_pause_reason="Assess testing",
         )
         page = self.client.get(reverse("task_detail", args=[child.pk]), {"next_action": "pass"})
@@ -574,7 +594,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_epic_testing_pass_still_starts_epic_review(self, wake):
         self.epic.stage = Task.Stage.TESTING
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Assess testing"
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
@@ -592,7 +612,7 @@ class EpicWorkflowTests(TestCase):
         from ..automation import continue_automatic_run
 
         self.epic.stage = Task.Stage.TESTING
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
         run = AgentRun.objects.create(
@@ -638,7 +658,7 @@ class EpicWorkflowTests(TestCase):
         from ..automation import continue_automatic_run
 
         self.epic.stage = Task.Stage.REVIEW
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE)
         run = AgentRun.objects.create(
@@ -686,7 +706,7 @@ class EpicWorkflowTests(TestCase):
         from ..recommendations import final_agent_report
 
         self.epic.stage = Task.Stage.REVIEW
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         run = AgentRun.objects.create(
             task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
@@ -714,15 +734,15 @@ class EpicWorkflowTests(TestCase):
         from ..automation import continue_automatic_run
 
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         first = Task.objects.create(
             title="First", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.TESTING,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.TESTING,
         )
         second = Task.objects.create(
             title="Second", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
         )
         TaskLink.objects.create(source=first, target=second, link_type=LinkType.objects.get(is_dependency=True))
         run = AgentRun.objects.create(
@@ -746,12 +766,12 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_removing_epic_prerequisite_wakes_its_children(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         prerequisite = Task.objects.create(title="Prerequisite", request="Work")
         child = Task.objects.create(
             title="Child", request="Work", plan="Plan", parent=self.epic,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
         )
         link = TaskLink.objects.create(
             source=prerequisite, target=self.epic, link_type=LinkType.objects.get(is_dependency=True),
@@ -765,10 +785,10 @@ class EpicWorkflowTests(TestCase):
     def test_cannot_reopen_prerequisite_while_dependent_epic_child_runs(self):
         prerequisite = Task.objects.create(
             title="Prerequisite", request="Work", plan="Plan", status=Task.Status.DONE,
-            state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED, finished=True,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.FINISHED,
         )
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
         TaskLink.objects.create(
@@ -787,7 +807,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_epic_gate_cannot_be_waived(self):
         self.epic.stage = Task.Stage.TESTING
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review gate"
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.ABANDONED)
@@ -800,7 +820,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_epic_failure_requires_reconciliation_before_passing(self):
         self.epic.stage = Task.Stage.TESTING
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review gate"
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.ABANDONED)
@@ -818,10 +838,10 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.automation.continue_automatic_task")
     def test_human_can_pass_epic_after_unverified_agent_hold(self, continue_task, wake):
         self.epic.stage = Task.Stage.TESTING
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review the gate recommendation and record a manual decision before continuing."
         self.epic.save()
-        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, finished=True, stage=Task.Stage.FINISHED)
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE,  stage=Task.Stage.FINISHED)
         GateDecision.objects.create(
             task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version, work_cycle=self.epic.work_cycle,
             result=GateDecision.Result.UNVERIFIED, evidence="Broker untested", advanced=False, automatic=True,
@@ -836,7 +856,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_edited_epic_waits_for_child_runs(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
         AgentRun.objects.create(
@@ -852,7 +872,7 @@ class EpicWorkflowTests(TestCase):
 
     def test_editing_approved_epic_pauses_unfinished_children(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
         response = self.client.post(reverse("update_task_request", args=[self.epic.pk]), {
@@ -861,18 +881,18 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.epic.refresh_from_db()
         child.refresh_from_db()
-        self.assertEqual(self.epic.state, Task.State.DRAFT)
+        self.assertEqual(self.epic.approval_state, Task.ApprovalState.DRAFT)
         self.assertIn("Epic plan changed", child.automatic_pause_reason)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_reconciliation_preserves_history_and_reopens_changed_child(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(
             title="Old", request="Old scope", plan="Old plan\n\nEpic approved plan:\nDesign",
-            parent=self.epic, state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED,
-            status=Task.Status.DONE, finished=True,
+            parent=self.epic, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.FINISHED,
+            status=Task.Status.DONE,
         )
         data = {"tasks": [{"key": "a", "existing_id": child.pk, "title": "New",
                            "request": "New scope", "plan": "New plan"}], "links": []}
@@ -896,12 +916,12 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_reconciliation_of_terminal_children_starts_epic_testing(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(
             title="Child", request="Scope", plan="Work\n\nEpic approved plan:\nDesign",
-            parent=self.epic, state=Task.State.PLAN_APPROVED, stage=Task.Stage.FINISHED,
-            status=Task.Status.DONE, finished=True,
+            parent=self.epic, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.FINISHED,
+            status=Task.Status.DONE,
         )
         data = {"tasks": [{"key": "a", "existing_id": child.pk, "title": "Child",
                            "request": "Scope", "plan": "Work"}], "links": []}
@@ -923,7 +943,7 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_epic_gates_wait_for_all_terminal_children(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
-        self.epic.state = Task.State.PLAN_APPROVED
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
         child = Task.objects.create(title="Child", request="Work", parent=self.epic)
         continue_automatic_task(self.epic.pk)

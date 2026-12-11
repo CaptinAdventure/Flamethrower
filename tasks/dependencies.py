@@ -31,7 +31,7 @@ def execution_block_reason(task):
     if task.parent_id:
         parent = Task.objects.get(pk=task.parent_id)
         if parent.kind == Task.Kind.EPIC and (
-            parent.state != Task.State.PLAN_APPROVED or parent.stage != Task.Stage.IMPLEMENTATION
+            parent.approval_state != Task.ApprovalState.PLAN_APPROVED or parent.stage != Task.Stage.IMPLEMENTATION
             or parent.status != Task.Status.READY or parent.automatic_pause_reason
         ):
             return f"Epic #{parent.pk} is not ready for child work."
@@ -66,7 +66,7 @@ def wake_dependents(task_id):
 def wake_epic_children(epic_id):
     from .automation import continue_automatic_task
 
-    for pk in Task.objects.filter(parent_id=epic_id).exclude(Q(status__in=TERMINAL) | Q(finished=True)).values_list("pk", flat=True):
+    for pk in Task.objects.filter(parent_id=epic_id).exclude(status__in=TERMINAL).values_list("pk", flat=True):
         continue_automatic_task(pk)
     continue_automatic_task(epic_id)
 

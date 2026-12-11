@@ -43,7 +43,7 @@ class ArchitectTaskProtocolTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(title="Current", request="Current request", stage=Task.Stage.ARCHITECT)
         self.other = Task.objects.create(title="Other", request="Other request", plan="Other plan")
-        self.done = Task.objects.create(title="Done", request="Done request", finished=True)
+        self.done = Task.objects.create(title="Done", request="Done request", status=Task.Status.DONE)
         self.abandoned = Task.objects.create(title="Abandoned", request="Abandoned request", status=Task.Status.ABANDONED)
         self.run = AgentRun.objects.create(
             task=self.task, stage=Task.Stage.ARCHITECT, status=AgentRun.Status.RUNNING,

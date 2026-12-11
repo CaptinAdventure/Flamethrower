@@ -21,7 +21,7 @@ from .api_support import action_error
 def current_architect_proposal(task):
     run = task.runs.first()
     if (
-        task.state != Task.State.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
+        task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
         or task.status != Task.Status.READY or task.finished
         or not run or run.stage != Task.Stage.ARCHITECT or run.status != AgentRun.Status.COMPLETED
         or run.task_version != task.version or run.work_cycle != task.work_cycle
@@ -86,7 +86,7 @@ def refine_plan(request, task_id):
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if (
             not form.is_valid() or task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"])
-            or task.state != Task.State.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
+            or task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
             or task.status != Task.Status.READY or task.finished
         ):
             return render(request, "tasks/error.html", {"message": "Approve the current request and reload before generating a plan."}, status=409)
@@ -122,10 +122,10 @@ def use_architect_plan(request, task_id, *, actor="human"):
         approved_plan = proposal["plan"] + (f"\n\n{context}" if context else "")
         next_stage = Task.Stage.BREAKDOWN if task.kind == Task.Kind.EPIC else Task.Stage.DEVELOPER
         changed = Task.objects.filter(
-            pk=task.pk, state=Task.State.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
+            pk=task.pk, approval_state=Task.ApprovalState.SCOPE_APPROVED, stage=Task.Stage.ARCHITECT,
             version=task.version, stage_version=task.stage_version,
         ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-            plan=approved_plan, state=Task.State.PLAN_APPROVED, stage=next_stage,
+            plan=approved_plan, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=next_stage,
             version=F("version") + 1, stage_version=F("stage_version") + 1,
             automatic_pause_reason="", updated_at=timezone.now(),
         )

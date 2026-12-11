@@ -14,7 +14,7 @@ class TaskSearchTests(TestCase):
     def test_search_filters_title_request_and_plan_across_stages(self):
         title_match = Task.objects.create(title="EXPORT data", request="request")
         request_match = Task.objects.create(title="Request match", request="Add export support", stage=Task.Stage.REVIEW)
-        plan_match = Task.objects.create(title="Plan match", request="request", plan="Implement export", stage=Task.Stage.FINISHED, finished=True)
+        plan_match = Task.objects.create(title="Plan match", request="request", plan="Implement export", stage=Task.Stage.FINISHED, status=Task.Status.DONE)
         abandoned_match = Task.objects.create(title="Abandoned export", request="request", status=Task.Status.ABANDONED)
         Task.objects.create(title="Unrelated task", request="request", plan="plan")
 
@@ -174,7 +174,7 @@ class TaskLinkTests(TestCase):
         })
         self.assertRedirects(response, reverse("task_links", args=[self.first.pk]))
         other = Task.objects.get(title="New linked task")
-        self.assertEqual((other.stage, other.state, other.status), (Task.Stage.DRAFT, Task.State.DRAFT, Task.Status.READY))
+        self.assertEqual((other.stage, other.approval_state, other.status), (Task.Stage.DRAFT, Task.ApprovalState.DRAFT, Task.Status.READY))
         self.assertEqual(other.request, "Requested change")
         link = TaskLink.objects.get()
         self.assertEqual((link.source_id, link.target_id), (other.pk, self.first.pk))
@@ -290,7 +290,7 @@ class TaskIndexTests(TestCase):
     def test_all_statuses_share_global_order_and_keep_attention(self):
         ready = Task.objects.create(title="Ready", request="r", stage=Task.Stage.REVIEW)
         abandoned = Task.objects.create(title="Abandoned", request="r", status=Task.Status.ABANDONED)
-        finished = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE, stage=Task.Stage.FINISHED, finished=True)
+        finished = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE, stage=Task.Stage.FINISHED)
         AgentRun.objects.create(task=ready, task_version=ready.version, request_snapshot="r", plan_snapshot="p", status=AgentRun.Status.WAITING)
         response = self.client.get(reverse("task_list"))
         self.assertEqual([item["task"].pk for item in response.context["items"]], [ready.pk, abandoned.pk, finished.pk])
@@ -304,7 +304,7 @@ class TaskIndexTests(TestCase):
     def test_epic_row_highlights_interrupted_child_and_clears_after_acknowledgement(self):
         epic = Task.objects.create(
             title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
-            state=Task.State.PLAN_APPROVED,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
         run = AgentRun.objects.create(
@@ -328,7 +328,7 @@ class TaskIndexTests(TestCase):
     def test_epic_child_attention_reflects_current_waits_and_pauses(self):
         epic = Task.objects.create(
             title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
-            state=Task.State.PLAN_APPROVED,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
         run = AgentRun.objects.create(
@@ -354,7 +354,7 @@ class TaskIndexTests(TestCase):
     def test_running_and_pending_children_do_not_trigger_attention(self):
         epic = Task.objects.create(
             title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
-            state=Task.State.PLAN_APPROVED,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         child = Task.objects.create(title="Child", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
         previous = AgentRun.objects.create(
@@ -373,7 +373,7 @@ class TaskIndexTests(TestCase):
     def test_multiple_attention_reasons_include_count(self):
         epic = Task.objects.create(
             title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.IMPLEMENTATION,
-            state=Task.State.PLAN_APPROVED,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         child = Task.objects.create(title="First", request="r", parent=epic, status=Task.Status.BLOCKED)
         Task.objects.create(title="Second", request="r", parent=epic, automatic_pause_reason="Review")
@@ -383,7 +383,7 @@ class TaskIndexTests(TestCase):
 class GateRecommendationTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(
-            title="Change", request="request", plan="plan", state=Task.State.PLAN_APPROVED,
+            title="Change", request="request", plan="plan", approval_state=Task.ApprovalState.PLAN_APPROVED,
             stage=Task.Stage.TESTING, version=2,
         )
 

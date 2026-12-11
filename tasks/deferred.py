@@ -159,6 +159,11 @@ def complete_run(run_id, stop_reason):
                 ])
             return
         if run.stage == AgentRun.PROJECT:
+            from .rabbit_gateway import pending_project_approvals
+
+            pending = pending_project_approvals(run_id)
+            if pending:
+                raise RuntimeError(f"Project planning has unapproved or unavailable work: {pending}. Inspect it before continuing.")
             return
         report = final_agent_report(list(run.events.all()))
         tasks, warning = parse_deferred_tasks(report["text"])

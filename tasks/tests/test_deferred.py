@@ -30,7 +30,7 @@ class DeferredTaskTests(TestCase):
         generated = DeferredTask.objects.select_related("task").get()
         child = generated.task
         self.assertEqual((child.title, child.request), ("Later task", "Fix this separately."))
-        self.assertEqual((child.state, child.stage), (Task.State.DRAFT, Task.Stage.DRAFT))
+        self.assertEqual((child.approval_state, child.stage), (Task.ApprovalState.DRAFT, Task.Stage.DRAFT))
         self.assertEqual(child.status, Task.Status.NON_ACCEPTED)
         self.assertEqual(child.relates_indexing, Task.IndexingStatus.PENDING)
         self.assertEqual((generated.source_run_id, generated.position), (self.run.pk, 0))

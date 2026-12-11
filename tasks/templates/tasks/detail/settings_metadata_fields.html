@@ -1,0 +1,10 @@
+{% csrf_token %}
+<input type="hidden" name="version" value="{{ task.version }}">
+<input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+<input type="hidden" name="return_to" value="settings">
+<input type="hidden" name="status" value="{{ status|default:task.status }}">
+{% if classification_hidden %}
+    <input type="hidden" name="severity" value="{{ task.severity }}">
+    <input type="hidden" name="work_type" value="{{ task.work_type_id }}">
+{% endif %}
+{% if reason_hidden %}<input type="hidden" name="blocked_reason" value="{{ task.blocked_reason }}">{% endif %}

@@ -22,7 +22,7 @@ Endpoint CRUD is available to any web user who can reach the application
 because it has no end-user login.
 Tasks default to **Automatic — highest-priority available ACP**; the lowest numeric
 priority is preferred, with endpoint ID as a deterministic tie-breaker. Edit a
-task to select a specific enabled ACP instead. Each worker endpoint has a
+task's **Settings → ACP selection and endpoint** to select a specific enabled ACP instead. Each worker endpoint has a
 configurable session limit, capped by the worker's advertised limit. Active
 and unacknowledged interrupted runs count toward the limit.
 Automatic endpoint selection
@@ -35,6 +35,82 @@ Approve the request, then generate or enter and approve a plan. The workflow
 starts eligible agent runs automatically and displays their activity and
 one-time permission requests. The agent can send project content to its
 configured provider.
+
+## Task settings and revisions
+
+The task's **Settings** tab separates blocking, abandoning, work type/severity,
+and ACP selection. Blocking requires a reason and pauses progress without losing
+the current stage or approvals. Abandoning retains history but treats the task
+as no longer required by dependents. After unblocking or restoring a task, use
+**Continue workflow** to resume. Classification changes preserve workflow state
+and approvals; ACP changes apply to future runs without revising the request or plan.
+
+The **Plan** tab has separate **Edit request** and **Edit plan** pages:
+
+- **Send back to architect** approves the revised request, supersedes the old plan
+  (retained in approval history), and queues a new Architect run. The new plan
+  still requires approval.
+- **Approve plan and resume** approves the edited plan immediately and queues
+  development, or Epic breakdown for an Epic.
+
+These explicit revision actions require a Ready, unfinished task and no active
+or unacknowledged interrupted runs on the task or its Epic children. Revisions
+invalidate previous workflow results even if the submitted text is unchanged.
+Unfinished Epic children are paused until the revised breakdown is approved.
+If no ACP can run the work, the usual visible pending/pause reason applies.
+The legacy combined editor and inline request editor retain their existing
+request/plan reapproval behavior.
+
+### Task data consistency
+
+Task lifecycle status, approval state (`approval_state`), and workflow stage are
+separate concepts. A task may be blocked at any stage without losing approvals.
+`status = done` is the authoritative completion value; `finished` is a read-only
+property. Completion writes normalize the stage to Finished, and a database
+constraint prevents Done/Finished disagreement. Reopening must change both
+status and stage. ACP selection is likewise derived: a null
+`selected_acp_endpoint` means Automatic; otherwise the selected endpoint is used.
+The existing form fields and MCP response keys, including `state`, `finished`,
+`version`, and `stage_version`, retain their public meaning.
+
+Revision counters are deliberately separate. `version` is the content/evidence
+revision used to invalidate workflow results, not a hash of the current text.
+`stage_version` guards workflow/settings edits. `work_cycle` identifies rework
+against the same approved content; `indexing_revision` rejects stale background
+indexing results, including retries. Their roles are described in model metadata
+without changing existing revision tokens.
+
+Migration `0031_task_consistency` preserves approval state, routing, and revision
+values while removing the duplicate flags. Ready tasks with legacy completion
+evidence become Done. Explicit Blocked, Abandoned, and Non-Accepted statuses are
+preserved; contradictory Finished stages are repaired to an approval-appropriate
+stage and paused for review. Reversing the migration reconstructs consistent
+flags from status and endpoint selection rather than restoring contradictions.
+
+### AI Settings
+
+Each task and Epic has an **AI Settings** tab with a saved model preference.
+**Automatic** preserves its existing ACP routing and lets the session use its
+default model. Other choices are grouped by worker; selecting one routes future
+runs to that worker, overriding the separate ACP selection without erasing it.
+Switching back to Automatic restores the existing ACP routing.
+
+Saving does not restart work, change the workflow or approvals, or modify
+already queued/running runs. Each new run snapshots the preference. The model
+is applied best effort before the first prompt: unavailable or rejected model
+choices produce a warning in run activity and the same session continues with
+its current/default model. The selected worker must still be enabled and have
+capacity. Saving a parent's preference asks whether to propagate it to all child
+tasks, only children currently on Automatic, or none, including nested children.
+Nothing is saved until this choice is submitted. The same choices apply when
+switching back to Automatic; each child retains its own separate ACP routing.
+
+Model choices come from ACP session model configuration options, including
+grouped options; no provider/model list is hardcoded. They are refreshed when
+runs start or an ACP connection is checked. **Refresh available models** opens
+short sessions on enabled, available workers without task prompts, skipping
+workers with reserved sessions and reporting offline/unsupported workers.
+Cached choices may change; each run checks its own session's advertised models.
 
 ## Questions and permissions
 
@@ -60,20 +136,43 @@ URLs are agent-reported; rules do not enforce redirect destinations.
 For eligible shell commands, **Always allow** can save an executable or a more
 specific command prefix across tasks. Rules saved from worker runs apply to all
 workers; rules saved from local runs remain local. Quoted arguments are
-supported; shell expansions and unsupported operators still require manual
-approval. Every component of a command joined by `&&` or `||` must match a saved
+supported; shell expansions (except quoted `$PWD`) and unsupported operators still require manual
+approval. Every component of a command joined by `&&`, `||`, or `|` must match a saved
 prefix. Executable paths and commands are agent-reported, not independently
 verified; allowing an interpreter permits arbitrary code. Remove saved rules
-under **Permissions**.
+under **Permissions**. When a path-access prompt originates from an eligible
+command, saving a prefix also explicitly permits future path-access prompts
+from matching commands, including paths outside trusted directories. These
+separate path-access rules can be removed independently.
 
-Saved repository paths and other MCP-server rules are not applied to worker
-runs: the launcher cannot validate another machine's filesystem paths. The
-`flamethrower` MCP server is allowed by default, including
-on workers; its rule can be removed under **Permissions**. Server names are reported
-by the agent, not independently verified, and mismatched reported tool kinds
-still require separate approval. Copilot's own saved permissions remain
-in effect and may allow tools without a prompt. Neither permission handling nor
-the worker is a sandbox.
+Saved repository paths are not applied to worker runs: the launcher cannot
+validate another machine's filesystem paths. Saved MCP-server rules apply across
+tasks and workers; the same server name may refer to different tools on different
+workers. The `flamethrower` MCP server is allowed by default, including on
+workers; its rule can be removed under **Permissions**. Server and tool names are
+reported by the agent, not independently verified, and mismatched reported tool
+kinds still require separate approval. Copilot's own saved permissions remain in
+effect and may allow tools without a prompt. Neither permission handling nor the
+worker is a sandbox.
+
+### Brave Mode
+
+The task's **Settings** tab contains **Brave Mode**, off by default. Its value is
+stored per task in the project's SQLite database, not in the browser or agent
+session, and survives page reloads and application restarts. Enabling it
+requires confirmation and automatically selects the agent's one-time allow
+option for every permission request, regardless of tool, command, path or kind.
+This includes pending permission requests, without saving repository-wide rules.
+Decisions are recorded in run history. Agents that offer no one-time allow option
+still cannot be approved automatically.
+
+Changing the setting on a parent copies it to all descendants, and newly created
+children inherit their parent's value. A child can subsequently be changed
+independently. Turning it off restores normal permission policies for future
+decisions; actions already allowed cannot be undone. Questions, request and plan
+approvals, workflow gates, cancellation, and gateway authorization are unchanged.
+Brave Mode is not a sandbox and can allow destructive commands, sensitive data
+access, and network operations without further confirmation.
 
 ## Epics and Tasks
 
@@ -310,6 +409,20 @@ share ACP capacity, permission handling, history, and interruption handling
 with task runs, but do not advance a task workflow. The agent is instructed not
 to modify files or directly change tasks; this is not enforced isolation, and
 configured ACP/MCP permissions may allow modifications.
+
+For a larger plan, choose **Create and organize work** on the same page. The
+agent can inspect existing work and immediately create Epics, child Tasks, and
+links or edit existing task content. New work starts Ready, and the agent
+approves its request and plan; these agent-recorded approvals may start runs
+immediately. It cannot approve existing work, change status, or remove links
+through the managed gateway. Editing existing approved content invalidates the
+relevant approvals. Existing task revision, active-run, and dependency checks
+still apply. Adding children to an Epic in Implementation requires breakdown
+reconciliation before they can run; Epic breakdowns reconcile children already
+created, potentially editing or abandoning them. Review the run's **Changes
+applied** and answer, including existing work it reused. Applied changes remain
+if the run is interrupted; inspect them before retrying. Update remote workers
+as well as the launcher to use planning-mode task creation and editing.
 
 Architects receive unfinished task summaries, existing links and relationship
 descriptions. They can query other task details with a `FLAMETHROWER_TASKQUERY`

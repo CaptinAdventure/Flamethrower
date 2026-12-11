@@ -17,7 +17,7 @@ class InlineTaskRequestTests(TestCase):
         })
 
     def test_edit_invalidates_approval_and_reindexes_without_changing_history(self):
-        self.task.state = Task.State.PLAN_APPROVED
+        self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER
         self.task.embedding = [0.1, 0.2]
         self.task.indexing_error = "Old error"
@@ -36,7 +36,7 @@ class InlineTaskRequestTests(TestCase):
             "request": "Revised request\nSecond line", "version": 1, "stage_version": 1,
         })
         self.task.refresh_from_db()
-        self.assertEqual((self.task.state, self.task.stage), (Task.State.DRAFT, Task.Stage.DRAFT))
+        self.assertEqual((self.task.approval_state, self.task.stage), (Task.ApprovalState.DRAFT, Task.Stage.DRAFT))
         self.assertEqual((self.task.title, self.task.plan), ("Title", "Approved plan"))
         self.assertIn("reapprove", self.task.automatic_pause_reason)
         self.assertEqual(self.task.automatic_gate_returns, {})

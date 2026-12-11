@@ -98,7 +98,7 @@ def investigation_is_current(run):
     proposal = investigation.proposal_check.run
     task = proposal.task
     return bool(
-        task and task.stage == Task.Stage.ARCHITECT and task.state == Task.State.SCOPE_APPROVED
+        task and task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.SCOPE_APPROVED
         and task.status == Task.Status.READY and not task.finished
         and task.version == proposal.task_version and task.work_cycle == proposal.work_cycle
         and proposal.status == AgentRun.Status.COMPLETED

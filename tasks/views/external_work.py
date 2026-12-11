@@ -59,7 +59,7 @@ def external_work_detail(request, task_id, record_id):
     stale = (
         task.is_stale(record.task_version, record.stage_version)
         or task.work_cycle != record.work_cycle or task.stage != record.source_stage
-        or task.state != record.source_state or task.status != record.source_status or task.finished
+        or task.approval_state != record.source_state or task.status != record.source_status or task.finished
     )
     run_needs_attention = task_has_work_needing_attention(task)
     return render(request, "tasks/external_work_detail.html", {

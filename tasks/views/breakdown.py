@@ -115,7 +115,7 @@ def reconcile_breakdown(request, task_id):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
         if (
-            task.kind != Task.Kind.EPIC or task.state != Task.State.PLAN_APPROVED
+            task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
             or task.stage not in (Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
             or task.status != Task.Status.READY or task.finished
             or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
@@ -153,7 +153,7 @@ def revise_plan(request, task_id):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
         if (
-            task.kind != Task.Kind.EPIC or task.state != Task.State.PLAN_APPROVED
+            task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
             or task.stage not in (Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
             or task.status != Task.Status.READY or task.finished
             or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
@@ -161,7 +161,7 @@ def revise_plan(request, task_id):
             or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
         ):
             return render(request, "tasks/error.html", {"message": "Stop and resolve epic and child runs, then reload before revising the plan."}, status=409)
-        task.state = Task.State.SCOPE_APPROVED
+        task.approval_state = Task.ApprovalState.SCOPE_APPROVED
         task.stage = Task.Stage.ARCHITECT
         task.version += 1
         task.stage_version += 1
@@ -169,7 +169,7 @@ def revise_plan(request, task_id):
         task.automatic_pause_reason = ""
         task.automatic_gate_returns = {}
         task.save(update_fields=[
-            "state", "stage", "version", "stage_version", "work_cycle",
+            "approval_state", "stage", "version", "stage_version", "work_cycle",
             "automatic_pause_reason", "automatic_gate_returns", "updated_at",
         ])
         task.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).update(

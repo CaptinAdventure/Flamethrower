@@ -19,7 +19,13 @@ from .usage import format_cost_amount
 
 
 class ProjectQuestionForm(forms.Form):
-    question = forms.CharField(max_length=20000, widget=forms.Textarea(attrs={"rows": 4}))
+    question = forms.CharField(max_length=200000, widget=forms.Textarea(attrs={"rows": 8}))
+    mode = forms.ChoiceField(
+        choices=AgentRun.ProjectMode.choices, initial=AgentRun.ProjectMode.INQUIRY, required=False,
+        label="Project action",
+        help_text="Create and organize work immediately creates, approves, and links new work and may start runs. "
+                  "Edits to existing work can invalidate approvals; changes remain if interrupted.",
+    )
     endpoint = forms.ModelChoiceField(
         queryset=AcpEndpoint.objects.none(), required=False, empty_label="Automatic",
         label="ACP endpoint",
@@ -35,7 +41,10 @@ def project_runs(request):
     form = ProjectQuestionForm(request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         try:
-            run = create_project_run(form.cleaned_data["question"], form.cleaned_data["endpoint"])
+            run = create_project_run(
+                form.cleaned_data["question"], form.cleaned_data["endpoint"],
+                mode=form.cleaned_data["mode"] or AgentRun.ProjectMode.INQUIRY,
+            )
         except AcpUnavailable as error:
             form.add_error(None, str(error))
         else:
@@ -54,6 +63,27 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
     )
     usage = getattr(run, "usage_snapshot", None)
     events = list(run.events.all())
+    changes = []
+    for event in events:
+        if event.kind == "project task change":
+            change = json.loads(event.content)
+            result = change["result"]
+            if change["operation"] in ("create_task", "update_task", "approve_request", "approve_plan"):
+                actions = {
+                    "create_task": "Created", "update_task": "Edited",
+                    "approve_request": "Request approved", "approve_plan": "Plan approved",
+                }
+                changes.append({
+                    "action": actions[change["operation"]],
+                    "task_id": result["id"], "title": result["title"],
+                    "fields": ", ".join(key for key in ("title", "request", "plan") if key in change["input"])
+                    if change["operation"] == "update_task" else "",
+                })
+            elif change["operation"] == "link_task":
+                changes.append({
+                    "action": "Linked", "task_id": result["source_id"], "target_id": result["target_id"],
+                    "relationship": change.get("relationship", "related to"),
+                })
     answer = ""
     if run.status == AgentRun.Status.COMPLETED:
         last_message = next((index for index in range(len(events) - 1, -1, -1) if events[index].kind == "message"), None)
@@ -70,6 +100,7 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
         "run": run, "current_run": run,
         "usage": usage, "usage_cost": format_cost_amount(usage.cost_amount) if usage else None,
         "events": format_activity(events),
+        "changes": changes,
         "answer": answer,
         "pending_acp_reason": pending_reason,
         "pending_acp_holders": pending_holders,

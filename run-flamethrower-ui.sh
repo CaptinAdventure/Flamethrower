@@ -44,6 +44,9 @@ done
 export FLAMETHROWER_RABBITMQ_URL="$url"
 cd "$project"
 
+echo "Applying database migrations for $project"
+"$root/.venv/bin/flamethrower" "$project" --migrate-only
+
 worker_id="worker-$(hostname | tr '[:upper:]' '[:lower:]')"
 echo "Starting worker '$worker_id' for $project"
 "$venv_python" -m flamethrower.rabbit_worker --worker-id "$worker_id" --project "$project" &

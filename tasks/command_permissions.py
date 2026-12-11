@@ -27,7 +27,11 @@ def _shell_commands(command):
             if char == "'":
                 quote = None
         elif quote == '"':
-            if char in "$`":
+            if command[index:index + 4] == "$PWD" and (
+                index + 4 == len(command) or not re.match(r"[A-Za-z0-9_]", command[index + 4], re.ASCII)
+            ):
+                index += 3
+            elif char in "$`":
                 return None
             if char == "\\":
                 index += 1
@@ -40,6 +44,9 @@ def _shell_commands(command):
         elif command[index:index + 2] in ("&&", "||"):
             parts.append(command[start:index])
             index += 1
+            start = index + 1
+        elif char == "|":
+            parts.append(command[start:index])
             start = index + 1
         elif not re.fullmatch(r"[A-Za-z0-9_./,:=@+\- \t]", char, re.ASCII):
             return None
@@ -77,8 +84,23 @@ def reported_commands(tool_call):
     return commands
 
 
-def matching_command_prefixes(tool_call, prefixes):
-    commands = reported_commands(tool_call)
+def reported_command_path_commands(tool_call):
+    origin = tool_call.get("originToolCall")
+    raw = tool_call.get("rawInput")
+    locations = tool_call.get("locations")
+    if (
+        tool_call.get("kind") != "read" or not isinstance(origin, dict)
+        or origin.get("kind") != "execute" or "nonReadKind" in origin
+        or not isinstance(origin.get("rawInput"), dict)
+        or not isinstance(raw, dict) or not isinstance(raw.get("path"), str) or not raw["path"]
+        or locations != [{"path": raw["path"]}]
+        or origin.get("title") != origin["rawInput"].get("command")
+    ):
+        return None
+    return reported_commands(origin)
+
+
+def _matching_prefixes(commands, prefixes):
     if not commands or not isinstance(prefixes, list):
         return None
     matches = []
@@ -91,3 +113,11 @@ def matching_command_prefixes(tool_call, prefixes):
         else:
             return None
     return matches
+
+
+def matching_command_prefixes(tool_call, prefixes):
+    return _matching_prefixes(reported_commands(tool_call), prefixes)
+
+
+def matching_command_path_prefixes(tool_call, prefixes):
+    return _matching_prefixes(reported_command_path_commands(tool_call), prefixes)

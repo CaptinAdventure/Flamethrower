@@ -12,7 +12,7 @@ class GuidedActionTests(TestCase):
         AcpEndpoint.objects.create(name="Test ACP", worker_id="test-12345")
         self.task = Task.objects.create(
             title="Guided task", request="Requested change", plan="Approved plan",
-            stage=Task.Stage.TESTING, state=Task.State.PLAN_APPROVED, version=2,
+            stage=Task.Stage.TESTING, approval_state=Task.ApprovalState.PLAN_APPROVED, version=2,
             automatic_pause_reason="Review the completed Testing run.",
         )
         self.run = AgentRun.objects.create(
@@ -205,7 +205,7 @@ class WorkflowActionAvailabilityTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(
             title="Gate awaiting assessment", request="Request", plan="Plan",
-            stage=Task.Stage.TESTING, state=Task.State.PLAN_APPROVED,
+            stage=Task.Stage.TESTING, approval_state=Task.ApprovalState.PLAN_APPROVED,
             relates_indexing=Task.IndexingStatus.DONE,
         )
         self.run = AgentRun.objects.create(

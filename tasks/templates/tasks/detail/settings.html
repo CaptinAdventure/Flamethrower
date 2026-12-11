@@ -1,0 +1,107 @@
+<section class="card" id="brave-mode-settings">
+    <h2>Brave Mode</h2>
+    <p>Brave mode controls how much Flamethrower relies on user approval before running potentially sensitive actions. On means Flamethrower executes all potentially sensitive actions without user approval.</p>
+    <p>This setting is saved with the task and persists across application restarts. Changing it applies to this task and all its children. New children inherit their parent's setting. Enabling it also allows pending permission requests. Questions and workflow approvals still require your input. Turning it off cannot undo actions already allowed.</p>
+    <form method="post" action="{% url 'set_brave_mode' task.id %}" data-brave-mode-form>
+        {% csrf_token %}
+        <input type="hidden" name="previous" value="{{ task.brave_mode|yesno:'true,false' }}">
+        <input type="hidden" name="enabled" value="{{ task.brave_mode|yesno:'false,true' }}">
+        <input type="hidden" name="confirmed" value="false">
+        <button type="submit" role="switch" aria-checked="{{ task.brave_mode|yesno:'true,false' }}" aria-label="Brave Mode" class="brave-mode-toggle" data-brave-mode-toggle>
+            <span class="brave-mode-track" aria-hidden="true"></span>
+            {{ task.brave_mode|yesno:'On,Off' }}
+        </button>
+    </form>
+    <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
+        <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
+        <p>All permission prompts for this task and its children will be automatically allowed, including pending prompts. Agents may run commands, change or delete files, access sensitive data, and use network or MCP tools without asking you.</p>
+        <p>Permissions do not sandbox agents. Only enable this for work and workers you trust.</p>
+        <div class="actions">
+            <button type="button" class="secondary" data-brave-mode-cancel autofocus>Cancel</button>
+            <button type="button" class="danger" data-brave-mode-confirm>Enable Brave Mode</button>
+        </div>
+    </dialog>
+</section>
+
+{% if task.status == "non_accepted" %}
+    <section class="card">
+        <h2>Accept task</h2>
+        <p>Accept this draft into the work queue. Its request and plan still need approval.</p>
+        <form method="post" action="{% url 'set_task_metadata' task.id %}">
+            {% include "tasks/detail/settings_metadata_fields.html" with status="ready" classification_hidden=True reason_hidden=True %}
+            <button type="submit">Accept task</button>
+        </form>
+    </section>
+{% endif %}
+
+<section class="card" id="block-task-settings">
+    <h2>Block task</h2>
+    <p>Blocking pauses this task because an external constraint prevents progress. Its request, plan, approvals, and workflow stage are kept. Dependent tasks cannot proceed until it is resolved.</p>
+    {% if task.status == "done" %}
+        <p>Reopen the completed task before blocking it.</p>
+    {% else %}
+        {% if current_run_active %}<p>Finish or cancel the active run before blocking this task.</p>{% endif %}
+        <form method="post" action="{% url 'set_task_metadata' task.id %}#settings">
+            {% include "tasks/detail/settings_metadata_fields.html" with status="blocked" classification_hidden=True %}
+            <div class="field">
+                {{ settings_metadata_form.blocked_reason.label_tag }}
+                {{ settings_metadata_form.blocked_reason }}
+                {{ settings_metadata_form.blocked_reason.errors }}
+            </div>
+            <button type="submit"{% if current_run_active %} disabled{% endif %}>Block task</button>
+        </form>
+        {% if task.status == "blocked" %}
+            <form method="post" action="{% url 'set_task_metadata' task.id %}">
+                {% include "tasks/detail/settings_metadata_fields.html" with status="ready" classification_hidden=True reason_hidden=True %}
+                <p>After unblocking, use Continue workflow when ready to resume.</p>
+                <button type="submit" class="secondary">Unblock task</button>
+            </form>
+        {% endif %}
+    {% endif %}
+</section>
+<section class="card" id="abandon-task-settings">
+    <h2>Abandon task</h2>
+    <p>Abandoning removes this task from active work without marking it complete or deleting its history. Dependencies treat it as no longer required, so dependent work may proceed. Abandoning an Epic does not complete or abandon its children.</p>
+    {% if task.status == "done" %}
+        <p>This task is already complete.</p>
+    {% elif task.status == "abandoned" %}
+        <p>This task is abandoned. Restoring it makes it Ready; use Continue workflow to resume.</p>
+        <form method="post" action="{% url 'set_task_metadata' task.id %}">
+            {% include "tasks/detail/settings_metadata_fields.html" with status="ready" classification_hidden=True reason_hidden=True %}
+            <button type="submit" class="secondary">Restore task</button>
+        </form>
+    {% else %}
+        {% if current_run_active %}<p>Finish or cancel the active run before abandoning this task.</p>{% endif %}
+        <form method="post" action="{% url 'set_task_metadata' task.id %}">
+            {% include "tasks/detail/settings_metadata_fields.html" with status="abandoned" classification_hidden=True reason_hidden=True %}
+            <button type="submit" class="danger"{% if current_run_active %} disabled{% endif %}>Abandon task</button>
+        </form>
+    {% endif %}
+</section>
+<section class="card" id="classification-settings">
+    <h2>Work type and severity</h2>
+    <p>Changing classification keeps the current workflow stage, status, and request and plan approvals.</p>
+    {{ settings_metadata_form.non_field_errors }}
+    {{ settings_metadata_form.status.errors }}
+    <form method="post" action="{% url 'set_task_metadata' task.id %}#settings">
+        {% include "tasks/detail/settings_metadata_fields.html" with reason_hidden=True %}
+        <div class="field">{{ settings_metadata_form.work_type.label_tag }} {{ settings_metadata_form.work_type }} {{ settings_metadata_form.work_type.errors }}</div>
+        <div class="field">{{ settings_metadata_form.severity.label_tag }} {{ settings_metadata_form.severity }} {{ settings_metadata_form.severity.errors }}</div>
+        <button type="submit">Save work type and severity</button>
+    </form>
+</section>
+<section class="card" id="acp-selection-settings">
+    <h2>ACP selection and endpoint</h2>
+    <p>Choose automatic ACP selection or a specific endpoint for future runs. This does not change the request, plan, or workflow stage. A specific model in <a href="#ai-settings">AI Settings</a> overrides this worker selection; choose Automatic there to use these settings.</p>
+    {% if current_run_active %}<p>Finish or cancel the active run before changing ACP selection.</p>{% endif %}
+    <form method="post" action="{% url 'set_task_acp' task.id %}#settings">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ task.version }}">
+        <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+        {{ settings_acp_form.non_field_errors }}
+        {% for field in settings_acp_form %}
+            <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>
+        {% endfor %}
+        <button type="submit"{% if current_run_active %} disabled{% endif %}>Save ACP selection</button>
+    </form>
+</section>

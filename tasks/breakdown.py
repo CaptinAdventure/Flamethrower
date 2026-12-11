@@ -117,7 +117,7 @@ def accept_breakdown(epic, data, run):
             Task.objects.filter(pk=epic.pk).update(stage_version=F("stage_version"))
         if (
             epic.kind != Task.Kind.EPIC or epic.stage != Task.Stage.BREAKDOWN
-            or epic.state != Task.State.PLAN_APPROVED or epic.status != Task.Status.READY
+            or epic.approval_state != Task.ApprovalState.PLAN_APPROVED or epic.status != Task.Status.READY
             or epic.version != run.task_version or epic.work_cycle != run.work_cycle
             or run.stage != Task.Stage.BREAKDOWN or run.task_id != epic.pk
             or epic.runs.first().pk != run.pk or run.status != run.Status.COMPLETED
@@ -145,8 +145,8 @@ def accept_breakdown(epic, data, run):
             if existing_id is None:
                 child = Task.objects.create(
                     kind=Task.Kind.TASK, parent=epic, title=item["title"].strip(), request=item["request"].strip(),
-                    plan=plan, state=Task.State.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
-                    acp_selection=epic.acp_selection, selected_acp_endpoint=epic.selected_acp_endpoint,
+                    plan=plan, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+                    selected_acp_endpoint=epic.selected_acp_endpoint,
                 )
             else:
                 child = previous.get(existing_id)
@@ -168,11 +168,10 @@ def accept_breakdown(epic, data, run):
                     child.indexing_revision += 1
                     child.indexing_error = ""
                     child.embedding = None
-                if changed_scope:
-                    child.state = Task.State.PLAN_APPROVED
+                if changed_scope or (child.approval_state == Task.ApprovalState.DRAFT and child.stage == Task.Stage.DRAFT):
+                    child.approval_state = Task.ApprovalState.PLAN_APPROVED
                     child.stage = Task.Stage.DEVELOPER
                     child.status = Task.Status.READY
-                    child.finished = False
                     child.work_cycle += 1
                 if child.automatic_pause_reason == EPIC_CHILD_REVISION_PAUSE:
                     child.automatic_pause_reason = ""

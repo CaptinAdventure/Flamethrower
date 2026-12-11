@@ -49,6 +49,11 @@ while ($url -notmatch '^amqps?://') {
 }
 $env:FLAMETHROWER_RABBITMQ_URL = $url
 
+$launcher = Join-Path $root '.venv\Scripts\flamethrower.exe'
+Write-Host "Applying database migrations for $Project"
+& $launcher $Project --migrate-only
+if ($LASTEXITCODE -ne 0) { throw 'Database migrations failed; Flamethrower was not started.' }
+
 $workerId = "worker-$($env:COMPUTERNAME.ToLower())"
 Write-Host "Starting worker '$workerId' for $Project"
 $worker = Start-Process -FilePath $venvPython -NoNewWindow -PassThru -WorkingDirectory $Project -ArgumentList @(
@@ -56,7 +61,7 @@ $worker = Start-Process -FilePath $venvPython -NoNewWindow -PassThru -WorkingDir
 Push-Location -LiteralPath $Project
 try {
     Write-Host "Starting launcher for $Project"
-    & (Join-Path $root '.venv\Scripts\flamethrower.exe') $Project
+    & $launcher $Project
 } finally {
     Pop-Location
     if ($worker -and -not $worker.HasExited) { Stop-Process -Id $worker.Id }

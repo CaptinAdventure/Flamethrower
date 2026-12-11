@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError
-from django.db import transaction
-from django.db.models import Q
+from django.db import connection, transaction
+from django.db.models import F, Q
 from django.http import JsonResponse, QueryDict
 
 from .forms import TaskForm, TaskLinkForm
@@ -61,7 +61,7 @@ def task_data(task):
     result = {
         "id": task.pk, "title": task.title,
         "kind": task.kind, "parent_id": task.parent_id,
-        "status": task.status, "stage": task.stage, "state": task.state,
+        "status": task.status, "stage": task.stage, "state": task.approval_state,
         "version": task.version, "stage_version": task.stage_version, "work_cycle": task.work_cycle,
         "severity": task.severity, "work_type_id": task.work_type_id, "work_type": task.work_type.title,
         "priority": task.priority, "finished": task.finished,
@@ -474,7 +474,9 @@ def similar_tasks(request, data):
 
 
 def create_task(request, data):
-    fields(data, {"title", "request"}, ("plan", "work_type_id", "kind"))
+    fields(data, {"title", "request"}, (
+        "plan", "work_type_id", "kind", "parent_id", "parent_version", "parent_stage_version",
+    ))
     for name in ("title", "request", "plan"):
         if name in data and (not isinstance(data[name], str) or len(data[name]) > 20000):
             raise McpInputError(f"{name} must be a string of at most 20000 characters.")
@@ -488,8 +490,43 @@ def create_task(request, data):
     form = TaskForm(values)
     if not form.is_valid():
         return JsonResponse({"error": "Invalid task.", "fields": form.errors.get_json_data()}, status=400)
-    task = form.save()
-    return JsonResponse(task_data(task), status=201)
+    if getattr(request, "_project_planning", False) and not form.cleaned_data["plan"].strip():
+        return JsonResponse({"error": "Project planning requires a plan before creating work."}, status=400)
+    parent_fields = {"parent_id", "parent_version", "parent_stage_version"} & data.keys()
+    if parent_fields and parent_fields != {"parent_id", "parent_version", "parent_stage_version"}:
+        raise McpInputError("A parent requires parent_id, parent_version, and parent_stage_version.")
+    with transaction.atomic():
+        parent = None
+        if parent_fields:
+            parent_id = integer(data["parent_id"], "parent_id")
+            version = integer(data["parent_version"], "parent_version", 0)
+            stage_version = integer(data["parent_stage_version"], "parent_stage_version", 0)
+            if connection.vendor == "sqlite":
+                Task.objects.filter(pk=parent_id).update(stage_version=F("stage_version"))
+            parent = Task.objects.select_for_update().filter(pk=parent_id).first()
+            if (
+                parent is None or parent.kind != Task.Kind.EPIC or parent.is_stale(version, stage_version)
+                or parent.finished or parent.status in (Task.Status.DONE, Task.Status.ABANDONED)
+                or parent.stage not in (Task.Stage.DRAFT, Task.Stage.IMPLEMENTATION)
+                or parent.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+            ):
+                return JsonResponse({"error": "The parent Epic is unavailable, active, or changed. Inspect it again."}, status=409)
+            if form.cleaned_data["kind"] != Task.Kind.TASK:
+                raise McpInputError("Only Tasks can be children of an Epic.")
+        task = form.save(commit=False)
+        task.parent = parent
+        if parent and parent.stage == Task.Stage.IMPLEMENTATION:
+            from .breakdown import EPIC_CHILD_REVISION_PAUSE
+
+            task.automatic_pause_reason = EPIC_CHILD_REVISION_PAUSE
+        task.save()
+        if parent:
+            parent.stage_version += 1
+            parent.save(update_fields=["stage_version", "updated_at"])
+    result = task_data(task)
+    if parent:
+        result["parent_stage_version"] = parent.stage_version
+    return JsonResponse(result, status=201)
 
 
 def call_view(request, task_id, view, values, *, actor=False):

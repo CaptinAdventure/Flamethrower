@@ -140,7 +140,7 @@ class RabbitEndpointTests(TestCase):
         self.assertIsNone(result)
         self.assertFalse(run.permissions.exists())
 
-    def test_worker_uses_removable_flamethrower_rule_but_not_other_mcp_rules(self):
+    def test_worker_uses_removable_mcp_rules_with_kind_mismatch_scope(self):
         from asgiref.sync import async_to_sync
         from ..agent import auto_approve_safe_operation
         endpoint = AcpEndpoint.objects.create(name="Mac", worker_id="mac", session_limit=1)
@@ -150,7 +150,11 @@ class RabbitEndpointTests(TestCase):
             request_snapshot="Demo", plan_snapshot="Plan",
         )
         rule = {"server": "flamethrower", "tool": None}
-        RepositorySettings.objects.filter(pk=1).update(allowed_mcp_tools=[rule, {"server": "Other", "tool": None}])
+        clion_rule = {
+            "server": "CLion", "tool": None,
+            "kindMismatch": {"origin": "read", "permission": "other"},
+        }
+        RepositorySettings.objects.filter(pk=1).update(allowed_mcp_tools=[rule, clion_rule])
         approve = async_to_sync(auto_approve_safe_operation)
         option = {"optionId": "allow", "kind": "allow_once"}
 
@@ -165,7 +169,12 @@ class RabbitEndpointTests(TestCase):
         decision = json.loads(run.events.filter(kind="permission decision").first().content)
         self.assertEqual(decision["origin"], "repository_mcp_policy")
         self.assertEqual(decision["allowedMcpRule"], rule)
-        self.assertIsNone(approve(run.pk, call("Other", "get_task"), [option], option))
+        for tool in ("read_file", "list_directory_tree"):
+            self.assertEqual(approve(run.pk, call("CLion", tool, "read"), [option], option), "allow")
+        decision = json.loads(run.events.filter(kind="permission decision").last().content)
+        self.assertEqual(decision["allowedMcpRule"], clion_rule)
+        self.assertIsNone(approve(run.pk, call("CLion", "read_file"), [option], option))
+        self.assertIsNone(approve(run.pk, call("Other", "get_task", "read"), [option], option))
         self.assertIsNone(approve(run.pk, call("flamethrower-other", "get_task"), [option], option))
         self.assertIsNone(approve(run.pk, call("flamethrower", "get_task", "read"), [option], option))
         invalid = call("flamethrower", "get_task")
@@ -175,6 +184,10 @@ class RabbitEndpointTests(TestCase):
             "scope": "server", "server": "flamethrower",
         }).status_code, 302)
         self.assertIsNone(approve(run.pk, call("flamethrower", "get_task"), [option], option))
+        self.assertEqual(self.client.post(reverse("remove_mcp_rule"), {
+            "scope": "server", "server": "CLion", "kind_mismatch": "read:other",
+        }).status_code, 302)
+        self.assertIsNone(approve(run.pk, call("CLion", "read_file", "read"), [option], option))
 
     def test_worker_identity_cannot_change_while_a_run_is_reserved(self):
         endpoint = AcpEndpoint.objects.create(
@@ -214,7 +227,7 @@ class RabbitConversationTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(
             title="Demo", request="Demo", stage=Task.Stage.DEVELOPER,
-            state=Task.State.PLAN_APPROVED,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
         self.run = AgentRun.objects.create(
             task=self.task, task_version=0, stage=self.task.stage,
@@ -238,7 +251,7 @@ class RabbitConversationTests(TestCase):
     def test_search_and_read_another_tasks_unapproved_plan_and_proposal(self):
         other = Task.objects.create(
             title="Related export", request="Existing export request", plan="Unapproved draft plan",
-            stage=Task.Stage.ARCHITECT, state=Task.State.SCOPE_APPROVED, status=Task.Status.READY,
+            stage=Task.Stage.ARCHITECT, approval_state=Task.ApprovalState.SCOPE_APPROVED, status=Task.Status.READY,
         )
         architect = AgentRun.objects.create(
             task=other, task_version=other.version, work_cycle=other.work_cycle,
@@ -705,13 +718,12 @@ class RabbitRunIntegrationTests(TestCase):
         ]
         task = Task.objects.create(
             title="Demo", request="Coordinate through comments.", plan="Use project-relative paths.",
-            stage=Task.Stage.DEVELOPER, state=Task.State.PLAN_APPROVED,
+            stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
         )
 
         def prepare(endpoint):
-            task.acp_selection = Task.AcpSelection.EXPLICIT
             task.selected_acp_endpoint = endpoint
-            task.save(update_fields=["acp_selection", "selected_acp_endpoint"])
+            task.save(update_fields=["selected_acp_endpoint"])
             create_run(
                 task, stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
                 request_snapshot=task.request, plan_snapshot=task.plan,

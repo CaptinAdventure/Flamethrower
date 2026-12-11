@@ -1,0 +1,24 @@
+<section class="card" id="task-ai-settings"{% if ai_model_form.errors %} data-settings-errors{% endif %}>
+    <h2>Model</h2>
+    <p>Automatic uses this task's existing ACP settings and the worker's default model. Selecting a specific model uses its worker for future runs, overriding the ACP selection in Settings.</p>
+    <p>The preference is saved with this task. Saving does not restart work or change queued or running runs. Future runs try the selected model on a best-effort basis: if it cannot be applied, the run continues with the session's current/default model and records a warning.</p>
+    <p>For a parent task, saving asks whether to propagate the preference to all child tasks, only children on Automatic, or none. This includes nested children.</p>
+    <form method="post" action="{% url 'set_task_model' task.id %}#ai-settings">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ task.version }}">
+        <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+        {{ ai_model_form.non_field_errors }}
+        <div class="field">
+            {{ ai_model_form.model.label_tag }}
+            {{ ai_model_form.model }}
+            {{ ai_model_form.model.errors }}
+        </div>
+        {{ ai_model_form.propagation.errors }}
+        <button type="submit">Save model preference</button>
+    </form>
+    <p class="muted">Choices are the models last advertised by enabled workers, grouped by worker. Refresh opens a short ACP session without sending a task prompt; workers with active or unacknowledged interrupted runs are skipped. Models are also refreshed when runs start and connections are checked.</p>
+    <form method="post" action="{% url 'refresh_task_models' task.id %}">
+        {% csrf_token %}
+        <button type="submit" class="secondary">Refresh available models</button>
+    </form>
+</section>

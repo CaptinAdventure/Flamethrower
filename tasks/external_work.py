@@ -82,7 +82,7 @@ def propose_external_work(task_id, version, stage_version, payload, *, submitted
             raise ExternalWorkConflict("This task is already finished.")
         return ExternalWorkRecord.objects.create(
             task=task, task_version=task.version, stage_version=task.stage_version, work_cycle=task.work_cycle,
-            source_stage=task.stage, source_state=task.state, source_status=task.status,
+            source_stage=task.stage, source_state=task.approval_state, source_status=task.status,
             submitted_by=submitted_by, payload=payload,
         )
 
@@ -102,7 +102,7 @@ def decide_external_work(record_id, action):
             if (
                 task.is_stale(record.task_version, record.stage_version)
                 or task.work_cycle != record.work_cycle or task.stage != record.source_stage
-                or task.state != record.source_state or task.status != record.source_status or task.finished
+                or task.approval_state != record.source_state or task.status != record.source_status or task.finished
             ):
                 raise ExternalWorkConflict("The task changed since this proposal. Create a new proposal.")
             if task.status not in (Task.Status.READY, Task.Status.NON_ACCEPTED):
@@ -116,10 +116,10 @@ def decide_external_work(record_id, action):
                 raise ExternalWorkConflict("Finish or cancel active runs and acknowledge interruptions before importing external work.")
             changed = Task.objects.filter(
                 pk=task.pk, version=record.task_version, stage_version=record.stage_version,
-                work_cycle=record.work_cycle, stage=record.source_stage, state=record.source_state,
-                status=record.source_status, finished=False,
+                work_cycle=record.work_cycle, stage=record.source_stage, approval_state=record.source_state,
+                status=record.source_status,
             ).exclude(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).update(
-                stage=Task.Stage.FINISHED, status=Task.Status.DONE, finished=True, blocked_reason="",
+                stage=Task.Stage.FINISHED, status=Task.Status.DONE, blocked_reason="",
                 stage_version=F("stage_version") + 1, automatic_pause_reason="", updated_at=timezone.now(),
             )
             if not changed:

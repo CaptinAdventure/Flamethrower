@@ -229,7 +229,7 @@ class McpApiTests(TestCase):
 
         def validate_and_select(form):
             valid = original_is_valid(form)
-            Task.objects.filter(pk=self.source.pk).update(acp_selection="explicit", selected_acp_endpoint=endpoint)
+            Task.objects.filter(pk=self.source.pk).update( selected_acp_endpoint=endpoint)
             return valid
 
         with patch.object(TaskForm, "is_valid", validate_and_select):
@@ -239,11 +239,11 @@ class McpApiTests(TestCase):
         self.assertEqual((self.source.title, self.source.acp_selection, self.source.selected_acp_endpoint_id), ("Changed", "explicit", endpoint.pk))
 
     def test_editing_approved_request_invalidates_approval_and_reindexes(self):
-        Task.objects.filter(pk=self.source.pk).update(stage="developer", state="plan_approved")
+        Task.objects.filter(pk=self.source.pk).update(stage="developer", approval_state="plan_approved")
         response = self.operation("update_task", task_id=self.source.pk, version=0, stage_version=0, request="Changed")
         self.assertEqual(response.status_code, 200)
         self.source.refresh_from_db()
-        self.assertEqual((self.source.stage, self.source.state), ("draft", "draft"))
+        self.assertEqual((self.source.stage, self.source.approval_state), ("draft", "draft"))
         self.assertIn("reapprove", self.source.automatic_pause_reason)
         self.assertEqual((self.source.relates_indexing, self.source.indexing_revision), ("PENDING", 1))
 
@@ -427,19 +427,19 @@ class McpApiTests(TestCase):
         response = self.operation("approve_request", task_id=self.source.pk, version=0, stage_version=0)
         self.assertEqual(response.status_code, 200)
         self.source.refresh_from_db()
-        self.assertEqual((self.source.stage, self.source.state), ("architect", "scope_approved"))
+        self.assertEqual((self.source.stage, self.source.approval_state), ("architect", "scope_approved"))
         self.assertIn("MCP agent", self.source.approvals.get(kind=Approval.Kind.SCOPE).content)
         self.assertEqual(self.operation("approve_plan", task_id=self.source.pk, version=0, stage_version=0).status_code, 409)
         response = self.operation("approve_plan", task_id=self.source.pk, version=self.source.version, stage_version=self.source.stage_version)
         self.assertEqual(response.status_code, 200)
         self.source.refresh_from_db()
-        self.assertEqual((self.source.stage, self.source.state), ("developer", "plan_approved"))
+        self.assertEqual((self.source.stage, self.source.approval_state), ("developer", "plan_approved"))
         self.assertIn("MCP agent", self.source.approvals.get(kind=Approval.Kind.PLAN).content)
         self.assertEqual(continuation.call_count, 2)
 
     @patch("tasks.automation.continue_automatic_task")
     def test_mcp_accepts_only_current_architect_proposal_and_records_actor(self, continuation):
-        Task.objects.filter(pk=self.source.pk).update(stage="architect", state="scope_approved")
+        Task.objects.filter(pk=self.source.pk).update(stage="architect", approval_state="scope_approved")
         run = AgentRun.objects.create(
             task=self.source, stage="architect", task_version=0, work_cycle=0,
             request_snapshot="r", plan_snapshot="", status="completed",
@@ -453,14 +453,14 @@ class McpApiTests(TestCase):
         self.assertEqual(self.operation("accept_plan", **{**values, "report_hash": "0" * 64}).status_code, 409)
         self.assertEqual(self.operation("accept_plan", **values).status_code, 200)
         self.source.refresh_from_db()
-        self.assertEqual((self.source.plan, self.source.state), ("Proposed design", "plan_approved"))
+        self.assertEqual((self.source.plan, self.source.approval_state), ("Proposed design", "plan_approved"))
         self.assertIn("MCP agent", self.source.approvals.get(kind=Approval.Kind.PLAN).content)
         continuation.assert_called_once_with(self.source.pk)
 
     @patch("tasks.automation.continue_automatic_task")
     def test_mcp_gate_decisions_require_evidence_and_waiver_and_are_attributed(self, continuation):
         Task.objects.filter(pk=self.source.pk).update(
-            stage="testing", state="plan_approved", automatic_pause_reason="Review the gate.",
+            stage="testing", approval_state="plan_approved", automatic_pause_reason="Review the gate.",
         )
         values = {"task_id": self.source.pk, "version": 0, "stage_version": 0, "result": "failed", "evidence": "Actual failure", "action": "advance"}
         self.assertEqual(self.operation("record_gate", **values).status_code, 400)

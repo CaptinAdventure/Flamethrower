@@ -1,6 +1,11 @@
-# Starts a Flamethrower RabbitMQ worker. Usage: .\Run-Worker.ps1 [ProjectPath] [WorkerId]
-param([string]$Project, [string]$WorkerId = "worker-$($env:COMPUTERNAME.ToLower())")
+# Starts a Flamethrower RabbitMQ worker. Usage: .\Run-Worker.ps1 [ProjectPath] [WorkerId] [-Agent copilot|junie]
+param(
+    [string]$Project,
+    [string]$WorkerId = "worker-$($env:COMPUTERNAME.ToLower())",
+    [ValidateSet('copilot', 'junie')][string]$Agent = 'copilot'
+)
 $ErrorActionPreference = 'Stop'
+$Agent = $Agent.ToLowerInvariant()
 
 $root = $PSScriptRoot
 if (-not $Project) { $Project = (Get-Location).Path }
@@ -49,10 +54,10 @@ while ($url -notmatch '^amqps?://') {
 }
 $env:FLAMETHROWER_RABBITMQ_URL = $url
 
-Write-Host "Starting worker '$WorkerId' for $Project"
+Write-Host "Starting $Agent worker '$WorkerId' for $Project"
 Push-Location -LiteralPath $Project
 try {
-    & $venvPython -m flamethrower.rabbit_worker --worker-id $WorkerId --project $Project
+    & $venvPython -m flamethrower.rabbit_worker --worker-id $WorkerId --project $Project --agent $Agent
 } finally {
     Pop-Location
 }
