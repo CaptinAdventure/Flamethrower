@@ -12,12 +12,15 @@
                         {% if comment.reply_to_id %} · Reply to #{{ comment.reply_to_id }}{% endif %}</p>
                     <div class="content">{{ comment.body }}</div>
                     {% if comment.receipts.all %}
-                        <p class="muted">Seen by {% for receipt in comment.receipts.all %}{{ receipt.participant.nickname }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+                        <p class="muted">Seen by
+                            {% for receipt in comment.receipts.all %}{{ receipt.participant.nickname }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
                     {% endif %}
                 </article>
             {% empty %}<p>No comments yet.</p>{% endfor %}
-            {% if comments.has_previous %}<a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.previous_page_number }}{% if embedded %}#conversation{% endif %}">Previous</a>{% endif %}
-            {% if comments.has_next %}<a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
+            {% if comments.has_previous %}
+                <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.previous_page_number }}{% if embedded %}#conversation{% endif %}">Previous</a>{% endif %}
+            {% if comments.has_next %}<a href="?{% if embedded %}conversation_page{% else %}page{% endif %}=
+                    {{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
         </section>
         <section class="card">
             <h2>Add comment</h2>
@@ -35,7 +38,7 @@
             <p class="muted">Recent activity is an estimate, not a connection status.</p>
             {% for participant in participants %}
                 <p><code>{{ participant.nickname }}</code><br>
-                {% if participant.recently_active %}Recently active{% else %}Inactive{% endif %} · {{ participant.last_seen }}</p>
+                    {% if participant.recently_active %}Recently active{% else %}Inactive{% endif %} · {{ participant.last_seen }}</p>
             {% empty %}<p>No agents have joined.</p>{% endfor %}
             {% if participants_truncated %}<p class="muted">Showing the 100 most recently active agents.</p>{% endif %}
         </section>

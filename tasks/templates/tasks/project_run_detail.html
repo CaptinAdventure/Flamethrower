@@ -18,13 +18,17 @@
     <div id="session-activity-page" data-active="{% if should_poll %}true{% else %}false{% endif %}">
         {% if run.status == "interrupted" %}
             <section class="card"><p>The run was interrupted; inspect the agent and project before acknowledging it.</p>
-                <form method="post" action="{% url 'acknowledge_run' run.id %}">{% csrf_token %}<button type="submit">Acknowledge interruption</button></form>
+                <form method="post" action="{% url 'acknowledge_run' run.id %}">{% csrf_token %}
+                    <button type="submit">Acknowledge interruption</button>
+                </form>
             </section>
         {% elif should_poll %}
             <section class="card">
                 {% include "tasks/detail/next_action/run.html" %}
                 {% if not run.cancel_requested %}
-                    <form method="post" action="{% url 'cancel_run' run.id %}">{% csrf_token %}<button type="submit" class="secondary">Cancel run</button></form>
+                    <form method="post" action="{% url 'cancel_run' run.id %}">{% csrf_token %}
+                        <button type="submit" class="secondary">Cancel run</button>
+                    </form>
                 {% endif %}
             </section>
         {% endif %}
@@ -33,12 +37,24 @@
                 <h2>Changes applied</h2>
                 <p>Changes and agent approvals are saved immediately, even if this run is interrupted. Approvals can start runs.</p>
                 {% if changes %}
-                    <div class="summary-task-list-scroll"><table class="summary-task-list index-task-list" aria-label="Project planning changes">
-                        <thead><tr><th scope="col">Action</th><th scope="col">Work</th></tr></thead>
-                        <tbody>{% for change in changes %}
-                            <tr class="summary-task-row"><td>{{ change.action }}</td><td><a href="{% url 'task_detail' change.task_id %}">#{{ change.task_id }} {{ change.title }}</a>{% if change.target_id %} {{ change.relationship }} <a href="{% url 'task_detail' change.target_id %}">#{{ change.target_id }}</a>{% endif %}{% if change.fields %} (fields: {{ change.fields }}){% endif %}</td></tr>
-                        {% endfor %}</tbody>
-                    </table></div>
+                    <div class="summary-task-list-scroll">
+                        <table class="summary-task-list index-task-list" aria-label="Project planning changes">
+                            <thead>
+                            <tr>
+                                <th scope="col">Action</th>
+                                <th scope="col">Work</th>
+                            </tr>
+                            </thead>
+                            <tbody>{% for change in changes %}
+                                <tr class="summary-task-row">
+                                    <td>{{ change.action }}</td>
+                                    <td><a href="{% url 'task_detail' change.task_id %}">#{{ change.task_id }} {{ change.title }}</a>{% if change.target_id %}
+                                        {{ change.relationship }} <a href="{% url 'task_detail' change.target_id %}">#{{ change.target_id }}</a>{% endif %}
+                                        {% if change.fields %} (fields: {{ change.fields }}){% endif %}</td>
+                                </tr>
+                            {% endfor %}</tbody>
+                        </table>
+                    </div>
                 {% else %}<p>No changes applied yet.</p>{% endif %}
             </section>
         {% endif %}
@@ -74,5 +90,6 @@
         {% include "tasks/detail/activity.html" %}
     </div>
     <script src="{% static 'tasks/diagrams.js' %}" data-renderer-url="{% static 'tasks/mermaid-renderer.js' %}" defer></script>
-    {% if should_poll %}<script src="{% static 'tasks/live.js' %}" defer></script>{% endif %}
+    {% if should_poll %}
+        <script src="{% static 'tasks/live.js' %}" defer></script>{% endif %}
 {% endblock %}

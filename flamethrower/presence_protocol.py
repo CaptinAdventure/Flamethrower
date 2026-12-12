@@ -55,9 +55,9 @@ def decode_heartbeat(body):
         raise ValueError("Invalid instance ID.")
 
     for field, limit in (
-        ("os", MAX_OS_BYTES),
-        ("hostname", MAX_HOSTNAME_BYTES),
-        ("project_folder", MAX_PROJECT_FOLDER_BYTES),
+            ("os", MAX_OS_BYTES),
+            ("hostname", MAX_HOSTNAME_BYTES),
+            ("project_folder", MAX_PROJECT_FOLDER_BYTES),
     ):
         value = data[field]
         if not isinstance(value, str) or not value:

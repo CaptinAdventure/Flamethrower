@@ -1,5 +1,4 @@
 import json
-
 from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
@@ -29,9 +28,9 @@ def validate_external_payload(version, stage_version, payload):
     normalized = []
     for event in events:
         if (
-            not isinstance(event, dict) or not {"stage", "actor", "description"} <= set(event)
-            or set(event) - {"stage", "actor", "when", "description", "evidence"}
-            or not all(isinstance(value, str) for value in event.values())
+                not isinstance(event, dict) or not {"stage", "actor", "description"} <= set(event)
+                or set(event) - {"stage", "actor", "when", "description", "evidence"}
+                or not all(isinstance(value, str) for value in event.values())
         ):
             raise ValueError("Each timeline entry needs stage, actor, description, and optional when and evidence strings.")
         entry = ExternalWorkEntryForm(event)
@@ -42,11 +41,11 @@ def validate_external_payload(version, stage_version, payload):
     if "review" in payload:
         review = payload["review"]
         if (
-            not isinstance(review, dict) or set(review) != {"result", "evidence", "waiver"}
-            or not all(isinstance(value, str) for value in review.values())
-            or review["result"] not in GateDecision.Result.values
-            or not review["evidence"].strip() or len(review["evidence"]) > 10000 or len(review["waiver"]) > 10000
-            or (review["result"] in (GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED) and not review["waiver"].strip())
+                not isinstance(review, dict) or set(review) != {"result", "evidence", "waiver"}
+                or not all(isinstance(value, str) for value in review.values())
+                or review["result"] not in GateDecision.Result.values
+                or not review["evidence"].strip() or len(review["evidence"]) > 10000 or len(review["waiver"]) > 10000
+                or (review["result"] in (GateDecision.Result.FAILED, GateDecision.Result.UNVERIFIED) and not review["waiver"].strip())
         ):
             raise ValueError("Invalid optional external Review result.")
         result["review"] = review
@@ -65,8 +64,8 @@ def _lock_task(task_id):
 def task_has_work_needing_attention(task):
     statuses = (*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)
     return (
-        task.runs.filter(status__in=statuses).exists()
-        or ArchitectInvestigation.objects.filter(proposal_check__run__task=task, run__status__in=statuses).exists()
+            task.runs.filter(status__in=statuses).exists()
+            or ArchitectInvestigation.objects.filter(proposal_check__run__task=task, run__status__in=statuses).exists()
     )
 
 
@@ -100,9 +99,9 @@ def decide_external_work(record_id, action):
             from .dependencies import execution_block_reason, wake_dependents
 
             if (
-                task.is_stale(record.task_version, record.stage_version)
-                or task.work_cycle != record.work_cycle or task.stage != record.source_stage
-                or task.approval_state != record.source_state or task.status != record.source_status or task.finished
+                    task.is_stale(record.task_version, record.stage_version)
+                    or task.work_cycle != record.work_cycle or task.stage != record.source_stage
+                    or task.approval_state != record.source_state or task.status != record.source_status or task.finished
             ):
                 raise ExternalWorkConflict("The task changed since this proposal. Create a new proposal.")
             if task.status not in (Task.Status.READY, Task.Status.NON_ACCEPTED):

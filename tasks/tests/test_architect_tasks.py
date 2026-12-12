@@ -2,14 +2,13 @@ import json
 import socket
 import threading
 import time
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, TestCase, TransactionTestCase
-
+from .fake_worker import open_test_worker, register_test_presence
 from ..architect_tasks import LINK, QUERY, architect_task_context, handle_task_block, parse_task_block
 from ..models import AcpEndpoint, AgentRun, LinkType, Task, TaskLink, TaskLinkEvent
 from ..recommendations import architect_plan, final_agent_report
-from .fake_worker import open_test_worker, register_test_presence
 
 
 def block(marker, items):
@@ -23,7 +22,7 @@ class TaskProtocolParsingTests(SimpleTestCase):
         self.assertEqual(parse_task_block(text), (QUERY, [{"queryId": 2}], ""))
         invalid = [
             block(QUERY, [{"queryId": True}]),
-            block(QUERY, [{"queryId": 2**64}]),
+            block(QUERY, [{"queryId": 2 ** 64}]),
             block(QUERY, []),
             block(QUERY, [{"queryId": 1}] * 21),
             block(QUERY, [{"queryId": 1, "extra": 1}]),

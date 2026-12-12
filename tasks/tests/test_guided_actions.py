@@ -1,8 +1,7 @@
 import json
-from unittest.mock import patch
-
 from django.test import TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..models import AcpEndpoint, AgentRun, GateDecision, RunEvent, Task
 
@@ -20,7 +19,6 @@ class GuidedActionTests(TestCase):
             task_version=2, request_snapshot="Requested change", plan_snapshot="Approved plan",
         )
         self.url = reverse("task_detail", args=[self.task.pk])
-
 
     def save_gate(self, intent, **overrides):
         self.task.refresh_from_db()
@@ -50,7 +48,6 @@ class GuidedActionTests(TestCase):
                     self.assertFalse(self.task.approvals.exists())
                     self.assertEqual(self.task.runs.count(), 1)
         worker.assert_not_called()
-
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_pass_advances_only_on_save_and_rejects_duplicate_save(self, worker):
@@ -137,7 +134,6 @@ class GuidedActionTests(TestCase):
         ).status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual(self.task.stage, Task.Stage.TESTING)
-
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_passing_paused_testing_finishes_and_confirms_save(self, worker):

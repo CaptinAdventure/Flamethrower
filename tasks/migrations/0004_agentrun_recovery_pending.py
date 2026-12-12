@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0003_agentrun_initial_prompt_alter_agentrun_status'),
     ]

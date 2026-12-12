@@ -1,7 +1,6 @@
 import json
-from unittest.mock import patch
-
 from django.test import TestCase
+from unittest.mock import patch
 
 from ..deferred import complete_run, handle_deferred_block, parse_deferred_tasks
 from ..models import AgentRun, DeferredTask, RunEvent, Task, TaskLink
@@ -45,7 +44,7 @@ class DeferredTaskTests(TestCase):
             "evidence": "Tests passed", "untested": "None", "reason": "Checks completed",
         }
         text = block([{"title": "Later", "request": "Separate work"}]) + (
-            "\n\nFLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+                "\n\nFLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
         )
         self.report(text[:40])
         self.report(text[40:])
@@ -66,7 +65,8 @@ class DeferredTaskTests(TestCase):
 
     def test_parser_rejects_misplaced_duplicate_and_invalid_blocks(self):
         valid = block([{"title": "t", "request": "r"}])
-        for text in (valid + "\nextra", valid + "\n" + valid, "FLAMETHROWER_DEFERRED_TASKS\n{bad}\nEND_FLAMETHROWER_DEFERRED_TASKS", block([{"title": "t", "request": "r"}] * 21)):
+        for text in (valid + "\nextra", valid + "\n" + valid, "FLAMETHROWER_DEFERRED_TASKS\n{bad}\nEND_FLAMETHROWER_DEFERRED_TASKS",
+                     block([{"title": "t", "request": "r"}] * 21)):
             with self.subTest(text=text):
                 tasks, warning = parse_deferred_tasks(text)
                 self.assertEqual(tasks, [])

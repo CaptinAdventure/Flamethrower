@@ -1,12 +1,11 @@
 """Launcher-side RabbitMQ presence listener."""
 
+import aio_pika
 import asyncio
 import logging
 import threading
-from datetime import timedelta
-
-import aio_pika
 from asgiref.sync import sync_to_async
+from datetime import timedelta
 from django.db import close_old_connections
 from django.utils import timezone
 
@@ -116,11 +115,13 @@ async def _listen(stop):
 
 def start_presence_listener():
     stop = threading.Event()
+
     def run():
         try:
             asyncio.run(_listen(stop))
         finally:
             _healthy.clear()
+
     thread = threading.Thread(target=run, name="worker-presence", daemon=True)
     thread.start()
     return stop, thread

@@ -1,18 +1,17 @@
 from datetime import timedelta
 from decimal import Decimal
+from django.test import Client, TestCase
+from django.urls import reverse
+from django.utils import timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from django.test import Client, TestCase
-from django.utils import timezone
-from django.urls import reverse
-
+from .fake_worker import register_test_presence
 from ..acp import AcpUnavailable, create_run, mark_endpoint_checked
 from ..agent_scheduler import claim_next_run
 from ..forms import AcpEndpointForm
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RepositorySettings, Task, WorkerPresence
-from .fake_worker import register_test_presence
 
 
 class AcpEndpointTests(TestCase):
@@ -58,9 +57,9 @@ class AcpEndpointTests(TestCase):
             allowed_mcp_tools=[{"server": "flamethrower", "tool": None}],
         )
         for action, data in (
-            ("remove_fetch_domain", {"domain": "example.com"}),
-            ("remove_command_prefix", {"prefix": "git status"}),
-            ("remove_mcp_rule", {"scope": "server", "server": "flamethrower"}),
+                ("remove_fetch_domain", {"domain": "example.com"}),
+                ("remove_command_prefix", {"prefix": "git status"}),
+                ("remove_mcp_rule", {"scope": "server", "server": "flamethrower"}),
         ):
             with self.subTest(action=action):
                 self.assertRedirects(self.client.post(reverse(action), data), reverse("permission_settings"))
@@ -216,8 +215,8 @@ class AcpEndpointTests(TestCase):
         task = self.task()
         runs = []
         for endpoint, label in (
-            (self.first, "USD run"), (self.first, "EUR run"),
-            (self.first, "Unreported run"), (self.first, "Old run"),
+                (self.first, "USD run"), (self.first, "EUR run"),
+                (self.first, "Unreported run"), (self.first, "Old run"),
         ):
             runs.append(AgentRun.objects.create(
                 task=task, acp_endpoint=endpoint, task_version=task.version,
@@ -289,16 +288,15 @@ class AcpEndpointTests(TestCase):
         claimed = claim_next_run()
         self.assertEqual((claimed.pk, claimed.acp_endpoint_id), (waiting.pk, self.second.pk))
 
-
     def test_explicit_selection_queues_without_fallback_and_rejects_disabled(self):
         self.first.session_limit = 1
         self.first.save(update_fields=["session_limit"])
         task = self.run_task(
-             selected_acp_endpoint=self.first,
+            selected_acp_endpoint=self.first,
         )
         first = self.create_run_for_task(task)
         waiting = self.create_run_for_task(self.run_task(
-             selected_acp_endpoint=self.first,
+            selected_acp_endpoint=self.first,
         ))
         automatic = self.create_run_for_task(self.run_task())
         self.assertEqual((first.status, waiting.status), (AgentRun.Status.PENDING, AgentRun.Status.PENDING))
@@ -316,14 +314,14 @@ class AcpEndpointTests(TestCase):
         self.first.save(update_fields=["enabled"])
         with self.assertRaisesMessage(AcpUnavailable, "selected ACP is disabled"):
             self.create_run_for_task(self.run_task(
-                 selected_acp_endpoint=self.first,
+                selected_acp_endpoint=self.first,
             ))
 
     def test_explicit_selection_waits_for_connection_check_after_known_failure(self):
         self.first.last_error = "Connection refused"
         self.first.save(update_fields=["last_error"])
         task = self.run_task(
-             selected_acp_endpoint=self.first,
+            selected_acp_endpoint=self.first,
         )
         run = self.create_run_for_task(task)
         self.assertEqual(run.status, AgentRun.Status.PENDING)
@@ -331,8 +329,8 @@ class AcpEndpointTests(TestCase):
         self.assertIsNone(claim_next_run())
 
         with patch(
-            "tasks.views.acps.check_endpoint_connection",
-            side_effect=lambda endpoint: mark_endpoint_checked(endpoint.pk),
+                "tasks.views.acps.check_endpoint_connection",
+                side_effect=lambda endpoint: mark_endpoint_checked(endpoint.pk),
         ) as check:
             response = self.client.post(reverse("acp_check", args=[self.first.pk]))
         self.assertEqual(response.status_code, 302)
@@ -346,7 +344,7 @@ class AcpEndpointTests(TestCase):
     def test_distinct_endpoints_can_run_concurrently(self):
         first_task = self.run_task()
         first_run = self.create_run_for_task(first_task)
-        second_task = self.run_task( selected_acp_endpoint=self.second)
+        second_task = self.run_task(selected_acp_endpoint=self.second)
         second_run = self.create_run_for_task(second_task)
         self.assertIsNone(first_run.acp_endpoint_id)
         self.assertEqual(second_run.acp_endpoint_id, self.second.pk)
@@ -356,8 +354,8 @@ class AcpEndpointTests(TestCase):
 
     def test_endpoint_form_requires_a_unique_worker_id(self):
         for values in (
-            {"name": "Missing worker", "worker_id": "", "priority": 1, "session_limit": 1, "enabled": True},
-            {"name": "Duplicate worker", "worker_id": self.first.worker_id, "priority": 1, "session_limit": 1, "enabled": True},
+                {"name": "Missing worker", "worker_id": "", "priority": 1, "session_limit": 1, "enabled": True},
+                {"name": "Duplicate worker", "worker_id": self.first.worker_id, "priority": 1, "session_limit": 1, "enabled": True},
         ):
             with self.subTest(values=values):
                 self.assertFalse(AcpEndpointForm(values).is_valid())

@@ -1,5 +1,7 @@
 """Non-replaying ACP byte streams over isolated RabbitMQ session queues."""
 
+import acp
+import aio_pika
 import asyncio
 import base64
 import json
@@ -10,11 +12,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-import aio_pika
-import acp
-
 from .presence_protocol import WORKER_ID_RE
-
 
 logger = logging.getLogger(__name__)
 MAX_MESSAGE = 8 * 1024 * 1024
@@ -239,8 +237,8 @@ class RabbitWriter:
         await asyncio.gather(*(task for task in (self.sender, self.heartbeat) if task), return_exceptions=True)
         try:
             if (
-                not self.connection.is_closed and not self.worker_closed.is_set()
-                and self.opened.done() and not self.opened.cancelled() and self.opened.exception() is None
+                    not self.connection.is_closed and not self.worker_closed.is_set()
+                    and self.opened.done() and not self.opened.cancelled() and self.opened.exception() is None
             ):
                 await self.publish({"type": "close"})
                 await asyncio.wait_for(self.worker_closed.wait(), timeout=10)

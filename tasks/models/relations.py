@@ -20,6 +20,7 @@ class LinkType(models.Model):
     def __str__(self):
         return self.name
 
+
 class TaskLink(models.Model):
     link_type = models.ForeignKey(LinkType, on_delete=models.PROTECT, related_name="task_links")
     source = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="outgoing_links")
@@ -43,7 +44,7 @@ class TaskLink(models.Model):
         creating = self._state.adding
         with transaction.atomic():
             if creating and not self.link_type.is_dependency and Task.objects.filter(
-                Q(pk=self.source_id, parent_id=self.target_id) | Q(pk=self.target_id, parent_id=self.source_id),
+                    Q(pk=self.source_id, parent_id=self.target_id) | Q(pk=self.target_id, parent_id=self.source_id),
             ).exists():
                 raise ValidationError("Parent and child tasks already have a hierarchy relationship.")
             if creating and self.link_type.is_dependency:
@@ -59,12 +60,13 @@ class TaskLink(models.Model):
                 target = Task.objects.get(pk=self.target_id)
                 unsafe_statuses = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
                 if source_status not in TERMINAL and (
-                    target.runs.filter(status__in=unsafe_statuses).exists()
-                    or (target.kind == Task.Kind.EPIC and target.children.filter(
-                        runs__status__in=unsafe_statuses,
-                    ).exists())
+                        target.runs.filter(status__in=unsafe_statuses).exists()
+                        or (target.kind == Task.Kind.EPIC and target.children.filter(
+                    runs__status__in=unsafe_statuses,
+                ).exists())
                 ):
-                    raise ValidationError("Stop the dependent task and its running Epic children, and acknowledge interrupted runs, before adding an unresolved prerequisite.")
+                    raise ValidationError(
+                        "Stop the dependent task and its running Epic children, and acknowledge interrupted runs, before adding an unresolved prerequisite.")
             super().save(*args, **kwargs)
             if creating:
                 self.record_event(TaskLinkEvent.Action.LINKED)

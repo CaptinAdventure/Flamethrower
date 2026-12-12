@@ -148,7 +148,12 @@ local access may still interact with the app outside MCP.
 `create_deferred_task` remains available for an unapproved Non-Accepted draft.
 It takes a title and request, plus an optional
 `source_task_id`; it creates an unapproved Non-Accepted draft and links it to
-that task when supplied. No originating agent run is required. Search before
+that task when supplied. Standalone MCP calls do not require an originating run.
+Managed task runs may use this tool too: the source is automatically their
+current task, and any supplied `source_task_id` must match it. Their drafts are
+attributed to that run and share its 20-draft limit with structured reports.
+Cancelled, completed, or stale runs cannot create drafts; other managed task
+writes remain restricted to the run's conversation. Search before
 creating or retrying, especially if a connection error leaves the result
 unknown; submitting the same discovery through MCP and a structured report can
 create duplicates.

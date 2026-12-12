@@ -1,7 +1,3 @@
-from io import BytesIO
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
 from PIL import Image
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -9,6 +5,9 @@ from django.core.signals import request_finished
 from django.db import close_old_connections
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..models import Task, WorkType
 
@@ -41,7 +40,6 @@ class WorkTypeTests(TestCase):
         data = BytesIO()
         Image.new("RGB", (16, 16), "green").save(data, format="PNG")
         return data.getvalue()
-
 
     def test_admin_custom_type_can_be_selected_on_creation_and_changed_as_metadata(self):
         self.assertEqual(self.create_type().status_code, 302)

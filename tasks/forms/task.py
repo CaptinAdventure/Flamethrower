@@ -1,8 +1,8 @@
 from django import forms
 from django.db.models import Q
 
-from ..models import AcpEndpoint, Task, WorkType
 from .widgets import SeveritySelect
+from ..models import AcpEndpoint, Task, WorkType
 
 
 def selected_work_type(form, current_id):
@@ -60,8 +60,8 @@ class TaskAcpForm(forms.ModelForm):
             )
             values["acp_selection"] = selection
         if (
-            self.instance and self.instance.pk and "selected_acp_endpoint" not in self.data
-            and self.instance.selected_acp_endpoint_id
+                self.instance and self.instance.pk and "selected_acp_endpoint" not in self.data
+                and self.instance.selected_acp_endpoint_id
         ):
             endpoint = self.instance.selected_acp_endpoint
             values["selected_acp_endpoint"] = endpoint
@@ -71,9 +71,9 @@ class TaskAcpForm(forms.ModelForm):
             if not endpoint:
                 self.add_error("selected_acp_endpoint", "Choose an enabled ACP endpoint.")
             elif not endpoint.enabled and not (
-                self.instance and self.instance.pk
-                and self.instance.acp_selection == Task.AcpSelection.EXPLICIT
-                and self.instance.selected_acp_endpoint_id == endpoint.pk
+                    self.instance and self.instance.pk
+                    and self.instance.acp_selection == Task.AcpSelection.EXPLICIT
+                    and self.instance.selected_acp_endpoint_id == endpoint.pk
             ):
                 self.add_error("selected_acp_endpoint", "Enable the selected ACP before saving.")
         return values

@@ -7,17 +7,16 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 import urllib.request
+import uuid
 from contextlib import closing, redirect_stderr
 from datetime import timedelta
-from io import StringIO
-from unittest import IsolatedAsyncioTestCase, TestCase as UnitTestCase, skipUnless
-from unittest.mock import AsyncMock, MagicMock, patch
-
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
+from io import StringIO
+from unittest import IsolatedAsyncioTestCase, TestCase as UnitTestCase, skipUnless
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from flamethrower.presence_protocol import (
     MAX_BODY, MAX_HOSTNAME_BYTES, MAX_OS_BYTES, MAX_PROJECT_FOLDER_BYTES, TIMEOUT,
@@ -62,9 +61,9 @@ class PresenceProtocolTests(UnitTestCase):
             decode_heartbeat(boundary_body + b" ")
 
         for field, value in (
-            ("os", "é" * (MAX_OS_BYTES // 2 + 1)),
-            ("hostname", "é" * (MAX_HOSTNAME_BYTES // 2 + 1)),
-            ("project_folder", "/" + "p" * MAX_PROJECT_FOLDER_BYTES),
+                ("os", "é" * (MAX_OS_BYTES // 2 + 1)),
+                ("hostname", "é" * (MAX_HOSTNAME_BYTES // 2 + 1)),
+                ("project_folder", "/" + "p" * MAX_PROJECT_FOLDER_BYTES),
         ):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 decode_heartbeat(json.dumps({**valid, field: value}).encode())
@@ -151,6 +150,7 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
             "worker_id": "legacy", "instance_id": str(uuid.uuid4()), "version": 1,
         }).encode()
         now = timezone.now()
+
         class Message:
             def __init__(self, value, timestamp):
                 self.body, self.timestamp = value, timestamp
@@ -177,13 +177,14 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
             def __aiter__(self):
                 async def messages():
                     for message in (
-                        Message(body, now - timedelta(seconds=21)),
-                        Message(body, now + timedelta(seconds=6)),
-                        Message(legacy_body, now),
-                        Message(b"bad", now),
-                        Message(body, now),
+                            Message(body, now - timedelta(seconds=21)),
+                            Message(body, now + timedelta(seconds=6)),
+                            Message(legacy_body, now),
+                            Message(b"bad", now),
+                            Message(body, now),
                     ):
                         yield message
+
                 return messages()
 
         ready = asyncio.Event()
@@ -202,9 +203,11 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
         iterator = queue.iterator.return_value
         iterator.__aenter__ = AsyncMock(return_value=iterator)
         iterator.__aexit__ = AsyncMock(return_value=False)
+
         async def messages():
             await asyncio.Event().wait()
             yield None
+
         iterator.__aiter__.side_effect = messages
         channel = MagicMock()
         channel.set_qos = AsyncMock()
@@ -246,9 +249,9 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
                 connect = AsyncMock()
                 with patch.dict(os.environ, {"FLAMETHROWER_RABBITMQ_URL": "amqp://test"}):
                     with patch(
-                        "flamethrower.rabbit_worker.collect_presence_metadata",
-                        side_effect=result if raises else None,
-                        **({} if raises else {"return_value": result}),
+                            "flamethrower.rabbit_worker.collect_presence_metadata",
+                            side_effect=result if raises else None,
+                            **({} if raises else {"return_value": result}),
                     ):
                         with patch("aio_pika.connect", new=connect):
                             with self.assertLogs("flamethrower.rabbit_worker", level="ERROR") as captured:
@@ -262,8 +265,10 @@ class HeartbeatTests(IsolatedAsyncioTestCase):
     async def test_listener_failure_clears_health(self):
         stop = threading.Event()
         _healthy.set()
+
         async def sleep(_):
             stop.set()
+
         with patch("flamethrower.rabbit_presence.broker_url", side_effect=ValueError("not configured")):
             with patch("flamethrower.rabbit_presence.asyncio.sleep", side_effect=sleep):
                 with self.assertLogs("flamethrower.rabbit_presence", level="ERROR"):
@@ -577,6 +582,7 @@ class LivePresenceTests(TransactionTestCase):
             "FLAMETHROWER_RABBITMQ_URL": environment["FLAMETHROWER_RABBITMQ_URL"],
         }):
             stop, listener = start_presence_listener()
+
             def wait_for(predicate, seconds=15):
                 deadline = time.monotonic() + seconds
                 while time.monotonic() < deadline:
@@ -620,6 +626,7 @@ class LivePresenceTests(TransactionTestCase):
                     class Probe(AcpClient):
                         async def session_update(self, session_id, update, **kwargs):
                             return None
+
                     reader, writer = await open_worker(worker_id, instance_id=claimed.worker_instance_id)
                     client = connect_worker(Probe(), reader, writer)
                     try:
@@ -629,6 +636,7 @@ class LivePresenceTests(TransactionTestCase):
                         await client.close()
                         writer.close()
                         await writer.wait_closed()
+
                 async_to_sync(probe)()
             finally:
                 if process is not None:

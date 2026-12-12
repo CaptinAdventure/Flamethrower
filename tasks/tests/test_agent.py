@@ -3,15 +3,14 @@ import socket
 import threading
 import time
 from decimal import Decimal
+from django.test import Client, TransactionTestCase, override_settings
+from django.urls import reverse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
-from django.test import Client, TransactionTestCase, override_settings
-from django.urls import reverse
-
-from ..models import AcpEndpoint, AgentRun, DeferredTask, LinkType, PermissionRequest, RepositorySettings, RunEvent, Task
 from .fake_worker import open_test_worker, register_test_presence
+from ..models import AcpEndpoint, AgentRun, DeferredTask, LinkType, PermissionRequest, RepositorySettings, RunEvent, Task
 
 
 class AgentViewTests(TransactionTestCase):
@@ -61,11 +60,11 @@ class AgentViewTests(TransactionTestCase):
         self.assertEqual(reported_mcp_tool(call), {"server": "CLion", "tool": "git_status"})
         self.assertEqual(tool_call_summary(call)["heading"], "Copilot requests a reported MCP tool")
         for invalid in (
-            {**call, "title": "other"},
-            {**call, "rawInput": {"projectPath": "/different"}},
-            {**call, "kind": None},
-            {**call, "originToolCall": {}},
-            {**call, "originToolCall": {**call["originToolCall"], "title": "git_status"}},
+                {**call, "title": "other"},
+                {**call, "rawInput": {"projectPath": "/different"}},
+                {**call, "kind": None},
+                {**call, "originToolCall": {}},
+                {**call, "originToolCall": {**call["originToolCall"], "title": "git_status"}},
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(reported_mcp_tool(invalid))
@@ -149,10 +148,10 @@ class AgentViewTests(TransactionTestCase):
         old_server = {"server": "CLion", "tool": None}
         self.assertIsNone(matching_mcp_rule(call, [old_tool, old_server]))
         for invalid in (
-            {**call, "rawInput": {**raw, "maxDepth": 4}},
-            {**call, "originToolCall": {**call["originToolCall"], "kind": ""}},
-            {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": ""}},
-            {**call, "kind": None},
+                {**call, "rawInput": {**raw, "maxDepth": 4}},
+                {**call, "originToolCall": {**call["originToolCall"], "kind": ""}},
+                {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": ""}},
+                {**call, "kind": None},
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(reported_mcp_tool(invalid))
@@ -320,9 +319,9 @@ class AgentViewTests(TransactionTestCase):
             with override_settings(PROJECT_PATH=project):
                 self.assertEqual(protected_read_directories(tool_call), [str(directory)])
                 for values in (
-                    {"option": "allow", "directory": str(base)},
-                    {"option": "allow", "directory": str(project)},
-                    {"option": "deny", "directory": str(directory)},
+                        {"option": "allow", "directory": str(base)},
+                        {"option": "allow", "directory": str(project)},
+                        {"option": "deny", "directory": str(directory)},
                 ):
                     with self.subTest(values=values):
                         self.assertIn(self.client.post(url, values).status_code, (400, 409))
@@ -483,19 +482,19 @@ class AgentViewTests(TransactionTestCase):
         permission = PermissionRequest.objects.create(run=run, tool_call=tool_call, options=options)
         url = reverse("resolve_permission", args=[permission.pk])
         for values in (
-            {"option": "deny", "command_prefix": "python"},
-            {"option": "allow", "command_prefix": "python manage.py tes"},
-            {"option": "allow", "command_prefix": "python; rm"},
-            {"option": "allow", "command_prefix": ""},
-            {"option": "allow", "command_prefix": "python", "directory": "/tmp"},
+                {"option": "deny", "command_prefix": "python"},
+                {"option": "allow", "command_prefix": "python manage.py tes"},
+                {"option": "allow", "command_prefix": "python; rm"},
+                {"option": "allow", "command_prefix": ""},
+                {"option": "allow", "command_prefix": "python", "directory": "/tmp"},
         ):
             with self.subTest(values=values):
                 self.assertEqual(self.client.post(url, values).status_code, 400)
         for command in (
-            "python manage.py test app.tests; touch /tmp/x",
-            "python manage.py test $(whoami)",
-            "python manage.py test app.tests\nwhoami",
-            'python manage.py test "app.tests',
+                "python manage.py test app.tests; touch /tmp/x",
+                "python manage.py test $(whoami)",
+                "python manage.py test app.tests\nwhoami",
+                'python manage.py test "app.tests',
         ):
             with self.subTest(command=command):
                 permission.tool_call = {"kind": "execute", "rawInput": {"command": command}}
@@ -531,14 +530,14 @@ class AgentViewTests(TransactionTestCase):
 
         prefix = ["python manage.py test"]
         for tool_call in (
-            {"kind": "read", "rawInput": {"command": "python manage.py test"}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py testing"}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py test; echo bad"}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py test > output"}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py test %VARIABLE%"}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py test", "commands": ["python", "other"]}},
-            {"kind": "execute", "rawInput": {"command": "python manage.py test", "commands": "python"}},
-            {"kind": "execute", "rawInput": None},
+                {"kind": "read", "rawInput": {"command": "python manage.py test"}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py testing"}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py test; echo bad"}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py test > output"}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py test %VARIABLE%"}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py test", "commands": ["python", "other"]}},
+                {"kind": "execute", "rawInput": {"command": "python manage.py test", "commands": "python"}},
+                {"kind": "execute", "rawInput": None},
         ):
             with self.subTest(tool_call=tool_call):
                 self.assertIsNone(matching_command_prefixes(tool_call, prefix))
@@ -573,14 +572,14 @@ class AgentViewTests(TransactionTestCase):
         decision = json.loads(run.events.filter(kind="permission decision").last().content)
         self.assertEqual((decision["origin"], decision["allowedCommandPrefix"]), ("repository_command_policy", "python3"))
         for command in (
-            "python3 -c 'print(1)' && rm file",
-            "python3 -c $(whoami)",
-            'python3 -c "print($HOME)"',
-            "python3 -c 'print(1)'; rm file",
-            "python3 -c 'print(1)' > output",
-            "python3 -c 'print(1)'\nrm file",
-            "python3 -c 'unterminated",
-            "python3 -c 'print(1)' | rm file",
+                "python3 -c 'print(1)' && rm file",
+                "python3 -c $(whoami)",
+                'python3 -c "print($HOME)"',
+                "python3 -c 'print(1)'; rm file",
+                "python3 -c 'print(1)' > output",
+                "python3 -c 'print(1)'\nrm file",
+                "python3 -c 'unterminated",
+                "python3 -c 'print(1)' | rm file",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(approve(run.pk, {"kind": "execute", "rawInput": {"command": command}}, [option], option))
@@ -631,19 +630,19 @@ class AgentViewTests(TransactionTestCase):
         local = AgentRun.objects.create(task=self.task, task_version=2, request_snapshot="r", plan_snapshot="p", status="running")
         self.assertIsNone(approve(local.pk, call, [option], option))
         for unsafe in (
-            command + "; rm file",
-            command + " && rm file",
-            command.replace("$PWD", "$(touch file)"),
-            command.replace("$PWD", "$PWD_SUFFIX"),
+                command + "; rm file",
+                command + " && rm file",
+                command.replace("$PWD", "$(touch file)"),
+                command.replace("$PWD", "$PWD_SUFFIX"),
         ):
             with self.subTest(command=unsafe):
                 changed = {**call, "originToolCall": {"kind": "execute", "title": unsafe, "rawInput": {"command": unsafe}}}
                 self.assertIsNone(approve(run.pk, changed, [option], option))
         for changed in (
-            {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": "edit"}},
-            {**call, "originToolCall": {**call["originToolCall"], "title": "different command"}},
-            {**call, "rawInput": {"path": "/different"}},
-            {**call, "kind": "edit"},
+                {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": "edit"}},
+                {**call, "originToolCall": {**call["originToolCall"], "title": "different command"}},
+                {**call, "rawInput": {"path": "/different"}},
+                {**call, "kind": "edit"},
         ):
             with self.subTest(call=changed):
                 self.assertIsNone(approve(run.pk, changed, [option], option))
@@ -707,10 +706,10 @@ class AgentViewTests(TransactionTestCase):
 
         prefixes = ["python -m py_compile", "git diff --check"]
         for command in (
-            "python -m py_compile tasks/agent.py && git diff --check",
-            "python -m py_compile tasks/agent.py || git diff --check",
-            "python -m py_compile tasks/agent.py | git diff --check",
-            "python -m py_compile tasks/agent.py&&git diff --check || python -m py_compile tasks/tests/test_tasks.py",
+                "python -m py_compile tasks/agent.py && git diff --check",
+                "python -m py_compile tasks/agent.py || git diff --check",
+                "python -m py_compile tasks/agent.py | git diff --check",
+                "python -m py_compile tasks/agent.py&&git diff --check || python -m py_compile tasks/tests/test_tasks.py",
         ):
             tool_call = {"kind": "execute", "rawInput": {"command": command, "commands": ["python"]}}
             with self.subTest(command=command):
@@ -719,19 +718,19 @@ class AgentViewTests(TransactionTestCase):
                 self.assertEqual(len(matches), 3 if command.count("python") == 2 else 2)
                 self.assertIsNone(matching_command_prefixes(tool_call, prefixes[:1]))
         for command in (
-            "python -m py_compile a.py && rm file",
-            "python -m py_compile a.py | rm file",
-            "python -m py_compile a.py |& git diff --check",
-            "python -m py_compile a.py ||| git diff --check",
-            "| python -m py_compile a.py",
-            "python -m py_compile a.py |",
-            "python -m py_compile a.py && git diff --check; rm file",
-            "python -m py_compile a.py && git diff --check > file",
-            "python -m py_compile a.py && git diff --check $(touch file)",
-            "python -m py_compile =python && git diff --check",
-            "python -m py_compile a.py && && git diff --check",
-            "python -m py_compile a.py ||",
-            "python -m py_compile a.py\n&& git diff --check",
+                "python -m py_compile a.py && rm file",
+                "python -m py_compile a.py | rm file",
+                "python -m py_compile a.py |& git diff --check",
+                "python -m py_compile a.py ||| git diff --check",
+                "| python -m py_compile a.py",
+                "python -m py_compile a.py |",
+                "python -m py_compile a.py && git diff --check; rm file",
+                "python -m py_compile a.py && git diff --check > file",
+                "python -m py_compile a.py && git diff --check $(touch file)",
+                "python -m py_compile =python && git diff --check",
+                "python -m py_compile a.py && && git diff --check",
+                "python -m py_compile a.py ||",
+                "python -m py_compile a.py\n&& git diff --check",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(matching_command_prefixes({"kind": "execute", "rawInput": {"command": command}}, prefixes))
@@ -811,15 +810,15 @@ class AgentViewTests(TransactionTestCase):
                 self.assertTrue(_safe_read_locations({"locations": [{"path": str(inside)}]}))
                 self.assertTrue(_safe_read_locations({"locations": [{"path": "file.txt"}]}))
                 for locations in (
-                    None,
-                    [],
-                    [{"path": "../outside.txt"}],
-                    [{"path": str(root / "missing")}],
-                    [{"path": str(outside)}],
-                    [{"path": str(escaping_link)}],
-                    [{"path": None}],
-                    ["malformed"],
-                    [{"path": str(inside)}, {"path": str(outside)}],
+                        None,
+                        [],
+                        [{"path": "../outside.txt"}],
+                        [{"path": str(root / "missing")}],
+                        [{"path": str(outside)}],
+                        [{"path": str(escaping_link)}],
+                        [{"path": None}],
+                        ["malformed"],
+                        [{"path": str(inside)}, {"path": str(outside)}],
                 ):
                     with self.subTest(locations=locations):
                         self.assertFalse(_safe_read_locations({"locations": locations}))
@@ -874,11 +873,11 @@ class AgentViewTests(TransactionTestCase):
                 for path in (directory, descendant, executable, alias, "python"):
                     self.assertTrue(_safe_read_locations({"locations": [{"path": str(path)}]}, allowed))
                 for locations in (
-                    [{"path": str(sibling)}],
-                    [{"path": str(escape)}],
-                    [{"path": str(descendant)}, {"path": str(sibling)}],
-                    [{"path": str(directory / "missing")}],
-                    [{"path": "../python"}],
+                        [{"path": str(sibling)}],
+                        [{"path": str(escape)}],
+                        [{"path": str(descendant)}, {"path": str(sibling)}],
+                        [{"path": str(directory / "missing")}],
+                        [{"path": "../python"}],
                 ):
                     with self.subTest(locations=locations):
                         self.assertFalse(_safe_read_locations({"locations": locations}, allowed))
@@ -968,12 +967,13 @@ class AgentViewTests(TransactionTestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.ACKNOWLEDGED)
 
+
 class FakeACPServer:
     def __init__(
-        self, session_id="test-session", message=None, permission_kind="edit",
-        locations=None, permission_options=None, raw_input=None, usage_updates=None, prompt_usage=None, permission_call=None,
-        tool_title="Write test", permission_title="Write test",
-        config_options=None, reject_model=False,
+            self, session_id="test-session", message=None, permission_kind="edit",
+            locations=None, permission_options=None, raw_input=None, usage_updates=None, prompt_usage=None, permission_call=None,
+            tool_title="Write test", permission_title="Write test",
+            config_options=None, reject_model=False,
     ):
         self.socket = socket.socket()
         self.socket.bind(("127.0.0.1", 0))
@@ -1116,11 +1116,13 @@ class AgentIntegrationTests(TransactionTestCase):
 
         if not hasattr(self, "scheduler_stop"):
             self.scheduler_stop, thread = start_scheduler()
+
             def stop_scheduler():
                 self.scheduler_stop.set()
                 wake_scheduler()
                 thread.join(timeout=10)
                 self.assertFalse(thread.is_alive())
+
             self.addCleanup(stop_scheduler)
         continue_automatic_task(task.pk)
 
@@ -1354,11 +1356,15 @@ class AgentIntegrationTests(TransactionTestCase):
         self.assertEqual(server.permission_response["result"]["outcome"]["optionId"], "no")
         self.assertFalse(permission.run.events.filter(kind="permission decision", content__contains='"automatic": true').exists())
 
-    def test_testing_and_review_use_distinct_sessions_and_recorded_evidence(self):
-        task = Task.objects.create(
-            kind=Task.Kind.EPIC, title="Change", request="A request", plan="A plan", approval_state="plan_approved", stage="testing", version=2,
+    def test_child_testing_and_epic_review_use_distinct_sessions_and_child_evidence(self):
+        epic = Task.objects.create(
+            kind=Task.Kind.EPIC, title="Change", request="A request", plan="A plan",
+            approval_state="plan_approved", stage="implementation", version=2,
         )
-        Task.objects.create(title="Child", request="Work", parent=task, status=Task.Status.DONE)
+        task = Task.objects.create(
+            parent=epic, title="Child", request="Work", plan="Child plan",
+            approval_state="plan_approved", stage="testing", version=2,
+        )
         held = {
             "result": "passed", "recommendation": "hold", "summary": "Tests passed",
             "evidence": "Tests passed", "untested": "None", "reason": "Human assessment requested",
@@ -1371,35 +1377,41 @@ class AgentIntegrationTests(TransactionTestCase):
             server.start()
         for index, server in enumerate(servers):
             self.set_endpoint_port(server.port)
-            task.refresh_from_db()
+            current_task = task if index == 0 else epic
+            current_task.refresh_from_db()
             if index == 0:
                 self.start_automatic_run(task)
-            run = task.runs.first()
+            run = current_task.runs.first()
             self.wait_for(lambda: run.permissions.exists())
             permission = run.permissions.get()
             self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"}).status_code, 302)
             self.wait_for(lambda: AgentRun.objects.filter(pk=run.pk, status=AgentRun.Status.COMPLETED).exists())
-            self.wait_for_automatic_pause(task)
-            self.wait_for_workers(task)
+            self.wait_for_automatic_pause(current_task)
+            self.wait_for_workers(current_task)
             server.thread.join(timeout=5)
             self.assertIsNone(server.error)
             if index == 0:
                 self.set_endpoint_port(servers[1].port)
+                task.refresh_from_db()
                 response = self.client.post(reverse("record_gate", args=[task.pk]), {
-                    "version": 2, "stage_version": 0, "result": "passed", "evidence": "Tests passed",
+                    "version": task.version, "stage_version": task.stage_version,
+                    "result": "passed", "evidence": "Tests passed",
                     "action": "advance",
                 })
                 self.assertEqual(response.status_code, 302, response.content.decode())
             else:
-                self.wait_for_automatic_pause(task)
-                self.wait_for_workers(task)
+                self.wait_for_automatic_pause(epic)
+                self.wait_for_workers(epic)
         self.assertIn("Test the implementation", servers[0].prompt)
         self.assertIn("Independently review", servers[1].prompt)
         self.assertIn("Tests passed", servers[1].prompt)
-        self.assertEqual(list(task.runs.order_by("id").values_list("stage", flat=True)), ["testing", "review"])
-        self.assertEqual(list(task.runs.order_by("id").values_list("session_id", flat=True)), ["testing-session", "review-session"])
+        self.assertEqual([task.runs.get().stage, epic.runs.get().stage], ["testing", "review"])
+        self.assertEqual([task.runs.get().session_id, epic.runs.get().session_id], ["testing-session", "review-session"])
+        self.assertFalse(epic.runs.filter(stage=Task.Stage.TESTING).exists())
         task.refresh_from_db()
-        self.assertEqual(task.stage, Task.Stage.REVIEW)
+        epic.refresh_from_db()
+        self.assertEqual(task.stage, Task.Stage.FINISHED)
+        self.assertEqual(epic.stage, Task.Stage.REVIEW)
 
     def test_testing_recommendation_advances_automatically_after_acp_turn(self):
         recommendation = {

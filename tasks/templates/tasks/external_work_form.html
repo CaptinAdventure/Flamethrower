@@ -4,8 +4,11 @@
 {% block content %}
     <h1>Record external work</h1>
     <p><a href="{% url 'task_detail' task.id %}">Back to {{ task.title }}</a></p>
-    <p>Enter events in the order they happened. Dates, actors, evidence and results are human-reported, not independently verified. This creates a proposal; it does not change the task until you confirm it.</p>
-    {% if copied_review_record %}<p>Review evidence remains in <a href="{% url 'external_work_detail' task.id copied_review_record.id %}">the original record</a> and is not copied into this proposal.</p>{% endif %}
+    <p>Enter events in the order they happened. Dates, actors, evidence and results are human-reported, not independently verified. This creates a proposal; it does not
+        change the task until you confirm it.</p>
+    {% if copied_review_record %}
+        <p>Review evidence remains in <a href="{% url 'external_work_detail' task.id copied_review_record.id %}">the original record</a> and is not copied into this
+            proposal.</p>{% endif %}
     <p>Confirming finishes the task. It does not create agent runs or approve the current request or plan. Failed or unverified Testing requires an explicit waiver.</p>
     <form method="post">
         {% csrf_token %}

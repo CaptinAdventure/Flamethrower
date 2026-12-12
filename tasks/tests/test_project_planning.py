@@ -1,15 +1,14 @@
 import asyncio
 import json
+from acp.schema import NewSessionResponse
+from asgiref.sync import async_to_sync, sync_to_async
+from django.test import TestCase
+from django.urls import reverse
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock
 from unittest.mock import patch
-
-from acp.schema import NewSessionResponse
-from asgiref.sync import async_to_sync, sync_to_async
-from django.test import TestCase
-from django.urls import reverse
 
 from flamethrower.api_routes import operation_request
 from flamethrower.rabbit_worker import LocalApiGateway
@@ -243,9 +242,9 @@ class ProjectPlanningTests(TestCase):
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
         with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
-             patch("tasks.agent.connect_worker", return_value=connection), \
-             patch("tasks.agent.dispatch_preflight", return_value=""), \
-             patch("tasks.agent.mark_endpoint_checked"):
+                patch("tasks.agent.connect_worker", return_value=connection), \
+                patch("tasks.agent.dispatch_preflight", return_value=""), \
+                patch("tasks.agent.mark_endpoint_checked"):
             async_to_sync(run_agent)(self.run.pk, self.run.initial_prompt, self.endpoint.pk, AgentRun.PROJECT)
         self.run.refresh_from_db()
         self.assertEqual(self.run.status, AgentRun.Status.COMPLETED, self.run.error)

@@ -1,19 +1,18 @@
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
-
 from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync, sync_to_async
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from .fake_worker import register_test_presence
 from ..acp import create_project_run, create_run
 from ..agent import run_agent, save_event
 from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..architect_tasks import handle_task_block
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task, TaskLink
 from ..questions import TEXT_SCHEMA, answer_question, create_question
-from .fake_worker import register_test_presence
 
 
 class ProjectRunTests(TestCase):
@@ -145,11 +144,11 @@ class ProjectRunTests(TestCase):
         create_project_run("Check")
         run = claim_next_run()
         for item in (
-            {"destinationTaskId": self.second.pk, "linkType": self.link_type.outward_description},
-            {"sourceTaskId": self.first.pk, "destinationTaskId": self.first.pk,
-             "linkType": self.link_type.outward_description, "reason": "self"},
-            {"sourceTaskId": self.first.pk, "destinationTaskId": self.second.pk,
-             "linkType": "unknown", "reason": "unknown type"},
+                {"destinationTaskId": self.second.pk, "linkType": self.link_type.outward_description},
+                {"sourceTaskId": self.first.pk, "destinationTaskId": self.first.pk,
+                 "linkType": self.link_type.outward_description, "reason": "self"},
+                {"sourceTaskId": self.first.pk, "destinationTaskId": self.second.pk,
+                 "linkType": "unknown", "reason": "unknown type"},
         ):
             with self.subTest(item=item):
                 result = handle_task_block(run.pk, self.block("TASKLINK", [item]))
@@ -244,8 +243,8 @@ class ProjectRunProtocolTests(TransactionTestCase):
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
         with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
-             patch("tasks.agent.connect_worker", return_value=connection), \
-             patch("tasks.agent.wait_for_answer", new=wait):
+                patch("tasks.agent.connect_worker", return_value=connection), \
+                patch("tasks.agent.wait_for_answer", new=wait):
             async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)

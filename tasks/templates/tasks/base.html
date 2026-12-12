@@ -59,7 +59,8 @@
         </summary>
         <div class="header-settings-panel">
             <a href="{% url 'admin:index' %}">Django admin</a>
-            <a href="{% url 'acp_list' %}">ACP configurations <span class="header-settings-pending-badge" data-pending-indicator="badge"{% if not has_pending_acp %} hidden{% endif %}>New</span></a>
+            <a href="{% url 'acp_list' %}">ACP configurations <span class="header-settings-pending-badge" data-pending-indicator="badge"{% if not has_pending_acp %}
+                                                                    hidden{% endif %}>New</span></a>
             <a href="{% url 'permission_settings' %}">Permissions</a>
             <a href="{% url 'credit_reporting' %}">Credit reporting</a>
             <a href="{% url 'database_settings' %}">Database</a>

@@ -1,16 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
-from unittest.mock import Mock, patch
-
 from django.db import OperationalError, close_old_connections
 from django.http import HttpResponse
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
+from threading import Barrier
+from unittest.mock import Mock, patch
 
+from .fake_worker import register_test_presence
 from ..acp import AcpUnavailable, create_run
 from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..models import AcpEndpoint, AgentRun, Task
-from .fake_worker import register_test_presence
 
 
 class PendingRunTests(TestCase):
@@ -226,7 +225,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         run = claim_next_run()
         with patch("tasks.agent_scheduler.run_agent", new_callable=Mock) as agent, patch(
-            "tasks.agent_scheduler.asyncio.run",
+                "tasks.agent_scheduler.asyncio.run",
         ) as run_async, patch("tasks.automation.continue_automatic_run") as continuation:
             thread = execute_run(run)
             thread.join(timeout=10)
@@ -248,7 +247,7 @@ class ConcurrentClaimsTests(TransactionTestCase):
         run = create_run(task, stage=task.stage, task_version=task.version, request_snapshot="r", plan_snapshot="p")
         run = claim_next_run()
         with patch("tasks.agent_scheduler.run_agent", new=lambda *args: None), patch(
-            "tasks.agent_scheduler.asyncio.run", side_effect=RuntimeError("worker failed"),
+                "tasks.agent_scheduler.asyncio.run", side_effect=RuntimeError("worker failed"),
         ), self.assertLogs("tasks.agent_scheduler", level="ERROR"):
             thread = execute_run(run)
             thread.join(timeout=10)

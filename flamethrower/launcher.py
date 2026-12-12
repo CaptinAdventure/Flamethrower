@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import portalocker
 import secrets
 import signal
 import sys
@@ -9,8 +10,6 @@ import webbrowser
 from contextlib import contextmanager
 from pathlib import Path
 from wsgiref.simple_server import make_server
-
-import portalocker
 
 
 def read_runtime_record(path):
@@ -27,14 +26,14 @@ def read_runtime_record(path):
     except ValueError as error:
         raise ValueError(f"Invalid runtime file; existing file was not changed: {path}") from error
     if (
-        not isinstance(record, dict)
-        or set(record) not in ({"application", "pid", "port"}, {"application", "pid", "port", "token"})
-        or record["application"] != "flamethrower"
-        or type(record["pid"]) is not int or record["pid"] <= 0
-        or type(record["port"]) is not int or not 1 <= record["port"] <= 65535
-        or ("token" in record and (
+            not isinstance(record, dict)
+            or set(record) not in ({"application", "pid", "port"}, {"application", "pid", "port", "token"})
+            or record["application"] != "flamethrower"
+            or type(record["pid"]) is not int or record["pid"] <= 0
+            or type(record["port"]) is not int or not 1 <= record["port"] <= 65535
+            or ("token" in record and (
             not isinstance(record["token"], str) or not record["token"].isascii() or len(record["token"]) < 32
-        ))
+    ))
     ):
         raise ValueError(f"Invalid runtime file; existing file was not changed: {path}")
     return record

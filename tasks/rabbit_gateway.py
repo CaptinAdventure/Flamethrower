@@ -1,21 +1,18 @@
-"""Project-wide read access and task-scoped conversation access for a worker run."""
+"""Project-wide reads, task-scoped conversations and unapproved deferred drafts."""
 
 import json
 import re
-from urllib.parse import urlsplit
-
 from django.core.exceptions import TooManyFieldsSent
 from django.db import connection, transaction
 from django.db.models import F
 from django.http import HttpRequest, QueryDict
 from django.urls import Resolver404, resolve
+from urllib.parse import urlsplit
 
 from flamethrower.rabbit_transport import MAX_MESSAGE
-
 from . import conversations, local_api
 from .mcp_tasks import McpInputError
 from .models import AgentRun, LinkType, RunEvent, Task
-
 
 READ_OPERATIONS = frozenset({
     "search_task", "list_tasks", "get_task", "get_task_text", "list_task_runs",
@@ -53,8 +50,8 @@ def conversation_request(run_id, message):
         return 403, {"error": "This run is no longer active."}
     task = run.task
     if task and (
-        task.version != run.task_version or task.stage != run.stage
-        or task.work_cycle != run.work_cycle or task.finished
+            task.version != run.task_version or task.stage != run.stage
+            or task.work_cycle != run.work_cycle or task.finished
     ):
         return 409, {"error": "The run no longer matches the task."}
     endpoint = message.get("endpoint")
@@ -90,6 +87,35 @@ def conversation_request(run_id, message):
             return 413, {"error": "Response is too large for the worker gateway; request a smaller page."}
         return response.status_code, json.loads(response.content)
 
+    if task is not None and method == "POST" and parts.path == "/api/tasks/deferred/":
+        data = message.get("payload")
+        if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
+            return 400, {"error": "Expected a JSON object without query parameters."}
+        with transaction.atomic():
+            if connection.vendor == "sqlite":
+                AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
+            run = AgentRun.objects.select_for_update().get(pk=run_id)
+            if run.status not in AgentRun.EXECUTING or run.cancel_requested:
+                return 403, {"error": "This run is no longer active."}
+            if run.task_id != task.pk:
+                return 409, {"error": "The run no longer matches the task."}
+            task = Task.objects.select_for_update().get(pk=run.task_id)
+            if (
+                    task.version != run.task_version or task.stage != run.stage
+                    or task.work_cycle != run.work_cycle or task.finished
+            ):
+                return 409, {"error": "The run no longer matches the task."}
+            run.task = task
+            request = HttpRequest()
+            request.method = "POST"
+            request.content_type = "application/json"
+            request._body = json.dumps(data).encode("utf-8")
+            request._managed_run = run
+            response = local_api.dispatch_resource(request, {"POST": "create_deferred_task"})
+            if response.status_code < 400:
+                RunEvent.objects.create(run=run, kind="task protocol", content=response.content.decode("utf-8"))
+        return response.status_code, json.loads(response.content)
+
     if run.task_id is None and run.stage == AgentRun.PROJECT and run.project_mode == AgentRun.ProjectMode.PLANNING:
         try:
             match = resolve(parts.path)
@@ -105,8 +131,8 @@ def conversation_request(run_id, message):
                     AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
                 run = AgentRun.objects.select_for_update().get(pk=run_id)
                 if (
-                    run.status not in AgentRun.EXECUTING or run.cancel_requested or run.task_id is not None
-                    or run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.PLANNING
+                        run.status not in AgentRun.EXECUTING or run.cancel_requested or run.task_id is not None
+                        or run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.PLANNING
                 ):
                     return 403, {"error": "This project planning run is no longer active."}
                 path_values = {key: value for key, value in match.kwargs.items() if key != "operations"}
@@ -117,7 +143,7 @@ def conversation_request(run_id, message):
                     if plan is not None and not plan.strip():
                         return 409, {"error": "Write a plan before approving this request."}
                 if operation == "update_task" and AgentRun.objects.filter(
-                    task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
+                        task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
                 ).exists():
                     return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
                 request = HttpRequest()
@@ -129,7 +155,7 @@ def conversation_request(run_id, message):
                 response = local_api.dispatch_resource(request, {method: operation}, **path_values)
                 body = json.loads(response.content)
                 if response.status_code < 400 and (
-                    operation != "update_task" or body.get("version") != data.get("version")
+                        operation != "update_task" or body.get("version") != data.get("version")
                 ):
                     change = {
                         "operation": operation, "input": {**path_values, **data}, "result": body,
@@ -142,7 +168,8 @@ def conversation_request(run_id, message):
     match = re.fullmatch(r"/api/tasks/([1-9][0-9]*)/(participants/|comments/|comments/read/)", parts.path)
     if not match or int(match[1]) != run.task_id:
         return 403, {"error": (
-            "Managed agents can read project tasks; writes are limited to this run's task conversation."
+            "Managed agents can read project tasks; writes are limited to this run's task conversation "
+            "and unapproved deferred drafts."
         )}
     operations = {
         ("POST", "participants/"): conversations.join,

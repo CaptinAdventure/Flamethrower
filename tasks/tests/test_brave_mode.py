@@ -1,10 +1,9 @@
 import json
-from unittest.mock import AsyncMock, Mock, patch
-
 from asgiref.sync import async_to_sync, sync_to_async
 from django.db import connection
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
+from unittest.mock import AsyncMock, Mock, patch
 
 from ..agent import RunClient, auto_approve_brave_operation
 from ..models import AcpEndpoint, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task

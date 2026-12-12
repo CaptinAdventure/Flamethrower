@@ -3,10 +3,10 @@ from django.db import connection, transaction
 from django.db.models import F, Q
 from django.http import JsonResponse, QueryDict
 
-from .forms import TaskForm, TaskLinkForm
-from .external_work import ExternalWorkConflict, propose_external_work
 from .architect_checks import investigation_answer
-from .deferred import create_deferred_task as create_deferred, validate_deferred_task
+from .deferred import create_deferred_task as create_deferred, create_run_deferred_tasks, validate_deferred_task
+from .external_work import ExternalWorkConflict, propose_external_work
+from .forms import TaskForm, TaskLinkForm
 from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink, WorkType
 from .search import search_tasks
 from .similarity import settings_instance, suggestions
@@ -134,10 +134,20 @@ def create_deferred_task(request, data):
     source_id = data.get("source_task_id")
     if source_id is not None:
         source_id = integer(source_id, "source_task_id")
-    source = Task.objects.filter(pk=source_id).first() if source_id is not None else None
-    if source_id is not None and source is None:
-        return JsonResponse({"error": "Source task not found."}, status=404)
-    task = create_deferred(title, description, source_task=source)
+    managed_run = getattr(request, "_managed_run", None)
+    if managed_run is not None:
+        if source_id is not None and source_id != managed_run.task_id:
+            return JsonResponse({"error": "Deferred drafts must belong to this run's task."}, status=403)
+        source_id = managed_run.task_id
+        try:
+            task = create_run_deferred_tasks(managed_run, [(title, description, "related")])[0]
+        except (ValueError, ValidationError) as error:
+            raise McpInputError(str(error)) from error
+    else:
+        source = Task.objects.filter(pk=source_id).first() if source_id is not None else None
+        if source_id is not None and source is None:
+            return JsonResponse({"error": "Source task not found."}, status=404)
+        task = create_deferred(title, description, source_task=source)
     return JsonResponse({
         "id": task.pk, "title": task.title, "status": task.status, "stage": task.stage,
         "source_task_id": source_id,
@@ -505,10 +515,10 @@ def create_task(request, data):
                 Task.objects.filter(pk=parent_id).update(stage_version=F("stage_version"))
             parent = Task.objects.select_for_update().filter(pk=parent_id).first()
             if (
-                parent is None or parent.kind != Task.Kind.EPIC or parent.is_stale(version, stage_version)
-                or parent.finished or parent.status in (Task.Status.DONE, Task.Status.ABANDONED)
-                or parent.stage not in (Task.Stage.DRAFT, Task.Stage.IMPLEMENTATION)
-                or parent.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                    parent is None or parent.kind != Task.Kind.EPIC or parent.is_stale(version, stage_version)
+                    or parent.finished or parent.status in (Task.Status.DONE, Task.Status.ABANDONED)
+                    or parent.stage not in (Task.Stage.DRAFT, Task.Stage.IMPLEMENTATION)
+                    or parent.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
             ):
                 return JsonResponse({"error": "The parent Epic is unavailable, active, or changed. Inspect it again."}, status=409)
             if form.cleaned_data["kind"] != Task.Kind.TASK:
@@ -722,7 +732,6 @@ def propose_external_history(request, data):
 
 
 from . import conversations
-
 
 OPERATIONS = {
     "list_comments": conversations.list_comments,

@@ -1,18 +1,17 @@
 import asyncio
-from unittest.mock import AsyncMock, Mock, patch
-
 from acp import PROTOCOL_VERSION
 from acp.schema import InitializeResponse, NewSessionResponse, SetSessionConfigOptionResponse
 from asgiref.sync import async_to_sync
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
+from unittest.mock import AsyncMock, Mock, patch
 
+from .fake_worker import register_test_presence
 from ..acp import check_endpoint_connection, create_run
 from ..agent import requeue_before_start
 from ..agent_scheduler import claim_next_run
 from ..model_selection import configure_run_model, session_models
 from ..models import AcpEndpoint, AgentRun, Task
-from .fake_worker import register_test_presence
 
 
 def model_option(current="default", *, grouped=False):
@@ -89,7 +88,7 @@ class TaskModelSelectionTests(TestCase):
 
     def test_specific_model_routes_to_its_worker_and_automatic_restores_existing_routing(self):
         Task.objects.filter(pk=self.task.pk).update(
-             selected_acp_endpoint=self.first,
+            selected_acp_endpoint=self.first,
         )
         self.assertEqual(self.save_model(f"{self.second.pk}:same").status_code, 302)
         run = self.new_run()
@@ -203,8 +202,8 @@ class TaskModelSelectionTests(TestCase):
                 for child in (automatic, pinned, nested, unchanged):
                     previous_endpoint = child.model_endpoint_id
                     should_change = (
-                        propagation == "all" and child != unchanged
-                        or propagation == "automatic" and child in (automatic, nested)
+                            propagation == "all" and child != unchanged
+                            or propagation == "automatic" and child in (automatic, nested)
                     )
                     child.refresh_from_db()
                     self.assertEqual(
@@ -224,7 +223,7 @@ class TaskModelSelectionTests(TestCase):
                 title=f"Child {status}", request="r", plan="p", parent=self.task,
                 stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
                 model_endpoint=self.second, model_id="same",
-                 selected_acp_endpoint=self.first,
+                selected_acp_endpoint=self.first,
             )
             AgentRun.objects.create(
                 task=child, task_version=child.version, status=status,

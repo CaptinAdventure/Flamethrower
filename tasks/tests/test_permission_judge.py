@@ -1,14 +1,13 @@
+import aio_pika
 import asyncio
 import json
 import os
 import unittest
 import uuid
-from unittest.mock import AsyncMock, Mock, patch
-
-import aio_pika
 from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
+from unittest.mock import AsyncMock, Mock, patch
 
 from flamethrower import permission_judge
 from tasks.models import AcpEndpoint, AgentRun, PermissionRequest, RepositorySettings, Task
@@ -37,14 +36,14 @@ class DecisionTests(unittest.TestCase):
     def test_only_high_confidence_boolean_approval_is_accepted(self):
         self.assertTrue(permission_judge.valid_decision(decision()))
         for value in (
-            decision(False, 1),
-            decision(True, 0.989),
-            decision(True, True),
-            decision(True, float("nan")),
-            decision(True, 2),
-            {"type": "decision.result", "answer": {"kind": "boolean", "value": True, "probability": 1}},
-            {},
-            None,
+                decision(False, 1),
+                decision(True, 0.989),
+                decision(True, True),
+                decision(True, float("nan")),
+                decision(True, 2),
+                {"type": "decision.result", "answer": {"kind": "boolean", "value": True, "probability": 1}},
+                {},
+                None,
         ):
             with self.subTest(value=value):
                 self.assertFalse(permission_judge.valid_decision(value))

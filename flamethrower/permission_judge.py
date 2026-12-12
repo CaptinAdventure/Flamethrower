@@ -1,13 +1,12 @@
 """Experimental permission judgments over a shared RabbitMQ work queue."""
 
+import aio_pika
 import asyncio
 import json
 import logging
 import math
 import os
 import uuid
-
-import aio_pika
 
 from .rabbit_transport import SESSION_QUEUE, broker_url
 
@@ -53,9 +52,9 @@ def valid_decision(result):
         return False
     probability = answer.get("probability")
     return (
-        isinstance(probability, (int, float)) and not isinstance(probability, bool)
-        and math.isfinite(probability) and MIN_PROBABILITY <= probability <= 1
-        and isinstance(result.get("model"), str) and bool(result["model"])
+            isinstance(probability, (int, float)) and not isinstance(probability, bool)
+            and math.isfinite(probability) and MIN_PROBABILITY <= probability <= 1
+            and isinstance(result.get("model"), str) and bool(result["model"])
     )
 
 
@@ -134,9 +133,9 @@ async def consume_judgments(channel):
             try:
                 async with message.process(requeue=False):
                     if (
-                        len(message.body) > MAX_REQUEST_BYTES
-                        or not isinstance(message.reply_to, str) or not SESSION_QUEUE.fullmatch(message.reply_to)
-                        or not isinstance(message.correlation_id, str) or not message.correlation_id
+                            len(message.body) > MAX_REQUEST_BYTES
+                            or not isinstance(message.reply_to, str) or not SESSION_QUEUE.fullmatch(message.reply_to)
+                            or not isinstance(message.correlation_id, str) or not message.correlation_id
                     ):
                         raise ValueError("Invalid permission judgment request.")
                     details = json.loads(message.body)

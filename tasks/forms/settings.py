@@ -1,6 +1,5 @@
-from pathlib import Path
-
 from django import forms
+from pathlib import Path
 
 from ..models import SimilaritySettings
 

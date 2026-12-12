@@ -1,20 +1,25 @@
 <section class="card" id="brave-mode-settings">
     <h2>Brave Mode</h2>
-    <p>Brave mode controls how much Flamethrower relies on user approval before running potentially sensitive actions. On means Flamethrower executes all potentially sensitive actions without user approval.</p>
-    <p>This setting is saved with the task and persists across application restarts. Changing it applies to this task and all its children. New children inherit their parent's setting. Enabling it also allows pending permission requests. Questions and workflow approvals still require your input. Turning it off cannot undo actions already allowed.</p>
+    <p>Brave mode controls how much Flamethrower relies on user approval before running potentially sensitive actions. On means Flamethrower executes all potentially
+        sensitive actions without user approval.</p>
+    <p>This setting is saved with the task and persists across application restarts. Changing it applies to this task and all its children. New children inherit their
+        parent's setting. Enabling it also allows pending permission requests. Questions and workflow approvals still require your input. Turning it off cannot undo
+        actions already allowed.</p>
     <form method="post" action="{% url 'set_brave_mode' task.id %}" data-brave-mode-form>
         {% csrf_token %}
         <input type="hidden" name="previous" value="{{ task.brave_mode|yesno:'true,false' }}">
         <input type="hidden" name="enabled" value="{{ task.brave_mode|yesno:'false,true' }}">
         <input type="hidden" name="confirmed" value="false">
-        <button type="submit" role="switch" aria-checked="{{ task.brave_mode|yesno:'true,false' }}" aria-label="Brave Mode" class="brave-mode-toggle" data-brave-mode-toggle>
+        <button type="submit" role="switch" aria-checked="{{ task.brave_mode|yesno:'true,false' }}" aria-label="Brave Mode" class="brave-mode-toggle"
+                data-brave-mode-toggle>
             <span class="brave-mode-track" aria-hidden="true"></span>
             {{ task.brave_mode|yesno:'On,Off' }}
         </button>
     </form>
     <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
         <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
-        <p>All permission prompts for this task and its children will be automatically allowed, including pending prompts. Agents may run commands, change or delete files, access sensitive data, and use network or MCP tools without asking you.</p>
+        <p>All permission prompts for this task and its children will be automatically allowed, including pending prompts. Agents may run commands, change or delete
+            files, access sensitive data, and use network or MCP tools without asking you.</p>
         <p>Permissions do not sandbox agents. Only enable this for work and workers you trust.</p>
         <div class="actions">
             <button type="button" class="secondary" data-brave-mode-cancel autofocus>Cancel</button>
@@ -36,7 +41,8 @@
 
 <section class="card" id="block-task-settings">
     <h2>Block task</h2>
-    <p>Blocking pauses this task because an external constraint prevents progress. Its request, plan, approvals, and workflow stage are kept. Dependent tasks cannot proceed until it is resolved.</p>
+    <p>Blocking pauses this task because an external constraint prevents progress. Its request, plan, approvals, and workflow stage are kept. Dependent tasks cannot
+        proceed until it is resolved.</p>
     {% if task.status == "done" %}
         <p>Reopen the completed task before blocking it.</p>
     {% else %}
@@ -61,7 +67,8 @@
 </section>
 <section class="card" id="abandon-task-settings">
     <h2>Abandon task</h2>
-    <p>Abandoning removes this task from active work without marking it complete or deleting its history. Dependencies treat it as no longer required, so dependent work may proceed. Abandoning an Epic does not complete or abandon its children.</p>
+    <p>Abandoning removes this task from active work without marking it complete or deleting its history. Dependencies treat it as no longer required, so dependent work
+        may proceed. Abandoning an Epic does not complete or abandon its children.</p>
     {% if task.status == "done" %}
         <p>This task is already complete.</p>
     {% elif task.status == "abandoned" %}
@@ -92,7 +99,8 @@
 </section>
 <section class="card" id="acp-selection-settings">
     <h2>ACP selection and endpoint</h2>
-    <p>Choose automatic ACP selection or a specific endpoint for future runs. This does not change the request, plan, or workflow stage. A specific model in <a href="#ai-settings">AI Settings</a> overrides this worker selection; choose Automatic there to use these settings.</p>
+    <p>Choose automatic ACP selection or a specific endpoint for future runs. This does not change the request, plan, or workflow stage. A specific model in <a
+            href="#ai-settings">AI Settings</a> overrides this worker selection; choose Automatic there to use these settings.</p>
     {% if current_run_active %}<p>Finish or cancel the active run before changing ACP selection.</p>{% endif %}
     <form method="post" action="{% url 'set_task_acp' task.id %}#settings">
         {% csrf_token %}

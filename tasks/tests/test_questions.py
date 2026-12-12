@@ -1,14 +1,14 @@
 import json
 import socket
 import threading
+from acp.exceptions import RequestError
+from asgiref.sync import async_to_sync, sync_to_async
+from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
+from django.urls import reverse
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from asgiref.sync import async_to_sync, sync_to_async
-from acp.exceptions import RequestError
-from django.test import Client, SimpleTestCase, TestCase, TransactionTestCase
-from django.urls import reverse
-
+from .fake_worker import open_test_worker, register_test_presence
 from ..acp import create_run
 from ..agent_scheduler import claim_next_run
 from ..automation import continue_automatic_run
@@ -16,7 +16,6 @@ from ..deferred import complete_run, parse_deferred_tasks
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
 from ..questions import QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
-from .fake_worker import open_test_worker, register_test_presence
 
 
 class MarkerParsingTests(SimpleTestCase):
@@ -60,19 +59,19 @@ class MarkerParsingTests(SimpleTestCase):
         body = json.dumps(gate)
         event = lambda text: [SimpleNamespace(kind="message", content=text)]
         for text in (
-            f"{start}{body}{end}",
-            f"Final report: {start} {body} {end}  ",
-            f"{start}\n{body} {end}",
-            f"{start}\n{body}",
+                f"{start}{body}{end}",
+                f"Final report: {start} {body} {end}  ",
+                f"{start}\n{body} {end}",
+                f"{start}\n{body}",
         ):
             with self.subTest(text=text):
                 self.assertEqual(final_agent_report(event(text))["recommendation"], gate)
         for text in (
-            f"{start}{body[:-1]}",
-            f"{start}{body}{end} extra text",
-            f"{start}{body} extra text",
-            f"{start}{body}{end}\n{start}{body}{end}",
-            f"{start}{{invalid}}{end}",
+                f"{start}{body[:-1]}",
+                f"{start}{body}{end} extra text",
+                f"{start}{body} extra text",
+                f"{start}{body}{end}\n{start}{body}{end}",
+                f"{start}{{invalid}}{end}",
         ):
             with self.subTest(text=text):
                 self.assertIsNone(final_agent_report(event(text))["recommendation"])
@@ -343,8 +342,8 @@ class QuestionACPServer:
                             "sessionUpdate": "agent_message_chunk", "content": {
                                 "type": "text",
                                 "text": 'FLAMETHROWER_DEFERRED_TASKS\n{"tasks":[{"title":"Build fix",'
-                                '"request":"Unblock the tests","relationship":"prerequisite"}]}'
-                                '\nEND_FLAMETHROWER_DEFERRED_TASKS',
+                                        '"request":"Unblock the tests","relationship":"prerequisite"}]}'
+                                        '\nEND_FLAMETHROWER_DEFERRED_TASKS',
                             },
                         },
                     }})
@@ -437,7 +436,7 @@ class QuestionIntegrationTests(TransactionTestCase):
                 register_test_presence(endpoint)
                 task = Task.objects.create(
                     title=mode, request="r", plan="p", approval_state="plan_approved", stage="developer",
-                     selected_acp_endpoint=endpoint,
+                    selected_acp_endpoint=endpoint,
                 )
                 run = create_run(
                     task, stage="developer", task_version=0,

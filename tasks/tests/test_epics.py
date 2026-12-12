@@ -1,17 +1,16 @@
 import json
-from unittest.mock import patch
-
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
+from .fake_worker import register_test_presence
+from ..agent_scheduler import claim_next_run
+from ..architect_tasks import handle_task_block
 from ..automation import continue_automatic_task
 from ..breakdown import END, START, parse_breakdown
 from ..dependencies import execution_block_reason, wake_dependents
 from ..models import AcpEndpoint, AgentRun, GateDecision, LinkType, RunEvent, Task, TaskLink
-from ..agent_scheduler import claim_next_run
-from ..architect_tasks import handle_task_block
-from .fake_worker import register_test_presence
 
 
 class EpicWorkflowTests(TestCase):
@@ -566,7 +565,7 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_child_testing_pass_finishes_and_wakes_epic_testing(self, wake):
+    def test_child_testing_pass_finishes_and_wakes_epic_review(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
@@ -587,12 +586,33 @@ class EpicWorkflowTests(TestCase):
         self.epic.refresh_from_db()
         self.assertEqual((child.stage, child.status, child.finished), (Task.Stage.FINISHED, Task.Status.DONE, True))
         self.assertFalse(child.runs.filter(stage=Task.Stage.REVIEW).exists())
-        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
-        self.assertEqual(self.epic.runs.get().stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.get().stage, Task.Stage.REVIEW)
+        self.assertFalse(self.epic.runs.filter(stage=Task.Stage.TESTING).exists())
+        page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertNotIn(Task.Stage.TESTING, [step["key"] for step in page.context["workflow_steps"]])
+        self.assertEqual(self.epic.status, Task.Status.READY)
         self.assertContains(self.client.get(reverse("task_detail", args=[child.pk])), "Reopen to Testing")
+        review = self.epic.runs.get()
+        self.assertIn("Checks passed", review.initial_prompt)
+        review.status = AgentRun.Status.COMPLETED
+        review.save(update_fields=["status"])
+        recommendation = {
+            "result": "passed", "recommendation": "advance", "summary": "Reviewed",
+            "evidence": "Combined implementation meets the Epic plan", "untested": "None", "reason": "Ready",
+        }
+        RunEvent.objects.create(run=review, kind="message", content=(
+                "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+        ))
+        from ..automation import continue_automatic_run
+
+        continue_automatic_run(review.pk)
+        self.epic.refresh_from_db()
+        self.assertEqual((self.epic.stage, self.epic.status), (Task.Stage.FINISHED, Task.Status.DONE))
+        self.assertEqual(list(self.epic.gate_decisions.values_list("stage", flat=True)), [Task.Stage.REVIEW])
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_epic_testing_pass_still_starts_epic_review(self, wake):
+    def test_legacy_epic_testing_pass_still_starts_epic_review(self, wake):
         self.epic.stage = Task.Stage.TESTING
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Assess testing"
@@ -608,7 +628,7 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.runs.get().stage, Task.Stage.REVIEW)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_automatic_epic_testing_pass_still_starts_review(self, wake):
+    def test_completed_legacy_epic_testing_continues_to_review_without_a_testing_gate(self, wake):
         from ..automation import continue_automatic_run
 
         self.epic.stage = Task.Stage.TESTING
@@ -620,16 +640,42 @@ class EpicWorkflowTests(TestCase):
             request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
         )
         recommendation = {
-            "result": "passed", "recommendation": "advance", "summary": "Passed",
-            "evidence": "Integration checks passed", "untested": "None", "reason": "Passed",
+            "result": "failed", "recommendation": "hold", "summary": "Needs review",
+            "evidence": "Historical testing findings", "untested": "None", "reason": "Review findings",
         }
         RunEvent.objects.create(run=run, kind="message", content=(
-            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+                "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
         ))
         continue_automatic_run(run.pk)
         self.epic.refresh_from_db()
         self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
         self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.first().context_snapshot, "")
+        self.assertFalse(self.epic.gate_decisions.filter(stage=Task.Stage.TESTING).exists())
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_paused_legacy_epic_can_continue_to_review_without_resolving_old_testing_gate(self, wake):
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Inspect old testing"
+        self.epic.save()
+        Task.objects.create(title="Child", request="r", parent=self.epic, status=Task.Status.DONE)
+        old_gate = GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            work_cycle=self.epic.work_cycle, result=GateDecision.Result.FAILED, evidence="Old finding",
+        )
+        self.assertContains(self.client.get(reverse("task_detail", args=[self.epic.pk])), "Continue to Review")
+        response = self.client.post(reverse("continue_task", args=[self.epic.pk]), {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+        })
+        self.assertEqual(response.status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.automatic_pause_reason, "")
+        self.assertEqual(self.epic.runs.get().stage, Task.Stage.REVIEW)
+        old_gate.refresh_from_db()
+        self.assertFalse(old_gate.advanced)
+        self.assertEqual(old_gate.evidence, "Old finding")
 
     def test_testing_prompt_requires_all_reporting_in_gate_json(self):
         from ..agent_prompts import build_initial_prompt
@@ -652,6 +698,48 @@ class EpicWorkflowTests(TestCase):
         )[0]
         self.assertEqual(set(json.loads(example)), {"result", "recommendation", "summary", "evidence", "untested", "reason"})
         self.assertIn("closing END_FLAMETHROWER_GATE_RECOMMENDATION on its own line", prompt)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_legacy_epic_testing_preserves_active_and_interrupted_runs(self, wake):
+        from ..acp import AcpUnavailable, create_run
+
+        for status in (AgentRun.Status.RUNNING, AgentRun.Status.INTERRUPTED):
+            with self.subTest(status=status):
+                epic = Task.objects.create(
+                    title="Legacy Epic", request="r", kind=Task.Kind.EPIC,
+                    stage=Task.Stage.TESTING, approval_state=Task.ApprovalState.PLAN_APPROVED,
+                )
+                Task.objects.create(title="Child", request="r", parent=epic, status=Task.Status.DONE)
+                run = AgentRun.objects.create(task=epic, stage=Task.Stage.TESTING, task_version=0, status=status)
+                continue_automatic_task(epic.pk)
+                epic.refresh_from_db()
+                run.refresh_from_db()
+                self.assertEqual((epic.stage, run.status), (Task.Stage.TESTING, status))
+                self.assertEqual(epic.runs.count(), 1)
+                with self.assertRaisesMessage(AcpUnavailable, "Epic Testing was removed"):
+                    create_run(epic, stage=Task.Stage.TESTING, task_version=0)
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_queued_legacy_epic_testing_is_cancelled_and_review_is_scheduled(self, wake):
+        from ..agent_scheduler import claim_next_run
+
+        self.epic.stage = Task.Stage.TESTING
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        Task.objects.create(title="Child", request="r", parent=self.epic, status=Task.Status.DONE)
+        queued = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            status=AgentRun.Status.PENDING, initial_prompt="Legacy test",
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertIsNone(claim_next_run())
+        queued.refresh_from_db()
+        self.epic.refresh_from_db()
+        self.assertEqual(queued.status, AgentRun.Status.CANCELLED)
+        self.assertIsNotNone(queued.finished_at)
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
+        self.assertTrue(queued.events.filter(kind="status", content__contains="Epic Testing was removed").exists())
 
     def test_review_summary_is_visual_escaped_and_survives_automatic_completion(self):
         from ..agent_prompts import build_initial_prompt
@@ -685,7 +773,7 @@ class EpicWorkflowTests(TestCase):
             },
         }
         RunEvent.objects.create(run=run, kind="message", content=(
-            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+                "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
         ))
         url = reverse("task_detail", args=[self.epic.pk])
         page = self.client.get(url)
@@ -717,7 +805,7 @@ class EpicWorkflowTests(TestCase):
             "evidence": "Checked", "untested": "None", "reason": "Passed",
         }
         event = RunEvent.objects.create(run=run, kind="message", content=(
-            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+                "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(gate) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
         ))
         url = reverse("task_detail", args=[self.epic.pk])
         self.assertContains(self.client.get(url), "No valid visual summary was provided")
@@ -754,7 +842,7 @@ class EpicWorkflowTests(TestCase):
             "evidence": "Checks passed", "untested": "None", "reason": "Passed",
         }
         RunEvent.objects.create(run=run, kind="message", content=(
-            "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
+                "FLAMETHROWER_GATE_RECOMMENDATION\n" + json.dumps(recommendation) + "\nEND_FLAMETHROWER_GATE_RECOMMENDATION"
         ))
         with self.captureOnCommitCallbacks(execute=True):
             continue_automatic_run(run.pk)
@@ -806,7 +894,7 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(prerequisite.status, Task.Status.DONE)
 
     def test_epic_gate_cannot_be_waived(self):
-        self.epic.stage = Task.Stage.TESTING
+        self.epic.stage = Task.Stage.REVIEW
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review gate"
         self.epic.save()
@@ -819,13 +907,13 @@ class EpicWorkflowTests(TestCase):
         self.assertFalse(GateDecision.objects.filter(task=self.epic).exists())
 
     def test_epic_failure_requires_reconciliation_before_passing(self):
-        self.epic.stage = Task.Stage.TESTING
+        self.epic.stage = Task.Stage.REVIEW
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review gate"
         self.epic.save()
         Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.ABANDONED)
         GateDecision.objects.create(
-            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
             work_cycle=self.epic.work_cycle, result=GateDecision.Result.FAILED, evidence="Failure", advanced=False,
         )
         response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
@@ -837,13 +925,13 @@ class EpicWorkflowTests(TestCase):
     @patch("tasks.dependencies.wake_dependents")
     @patch("tasks.automation.continue_automatic_task")
     def test_human_can_pass_epic_after_unverified_agent_hold(self, continue_task, wake):
-        self.epic.stage = Task.Stage.TESTING
+        self.epic.stage = Task.Stage.REVIEW
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review the gate recommendation and record a manual decision before continuing."
         self.epic.save()
-        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE,  stage=Task.Stage.FINISHED)
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, stage=Task.Stage.FINISHED)
         GateDecision.objects.create(
-            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version, work_cycle=self.epic.work_cycle,
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version, work_cycle=self.epic.work_cycle,
             result=GateDecision.Result.UNVERIFIED, evidence="Broker untested", advanced=False, automatic=True,
         )
         response = self.client.post(reverse("record_gate", args=[self.epic.pk]), {
@@ -852,7 +940,7 @@ class EpicWorkflowTests(TestCase):
         })
         self.assertRedirects(response, reverse("task_detail", args=[self.epic.pk]), fetch_redirect_response=False)
         self.epic.refresh_from_db()
-        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.stage, Task.Stage.FINISHED)
 
     def test_edited_epic_waits_for_child_runs(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
@@ -914,7 +1002,7 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.children.count(), 1)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_reconciliation_of_terminal_children_starts_epic_testing(self, wake):
+    def test_reconciliation_of_terminal_children_starts_epic_review(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
@@ -937,8 +1025,8 @@ class EpicWorkflowTests(TestCase):
             })
         self.assertEqual(response.status_code, 302)
         self.epic.refresh_from_db()
-        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
-        self.assertEqual(self.epic.runs.first().stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_epic_gates_wait_for_all_terminal_children(self, wake):
@@ -953,6 +1041,6 @@ class EpicWorkflowTests(TestCase):
         child.save(update_fields=["status"])
         continue_automatic_task(self.epic.pk)
         self.epic.refresh_from_db()
-        self.assertEqual(self.epic.stage, Task.Stage.TESTING)
-        self.assertEqual(self.epic.runs.first().stage, Task.Stage.TESTING)
+        self.assertEqual(self.epic.stage, Task.Stage.REVIEW)
+        self.assertEqual(self.epic.runs.first().stage, Task.Stage.REVIEW)
         self.assertIn("Abandoned children are not", self.epic.runs.first().initial_prompt)

@@ -19,9 +19,13 @@
     {% if task.approval_state == "plan_approved" and task.status == "ready" and not task.finished %}
         {% if task.stage == "implementation" or task.stage == "testing" or task.stage == "review" %}
             <h3>Amend or add tasks</h3>
-            <p>Describe how the tasks or their relationships should change without changing this Epic's approved plan. This starts a Breakdown run to propose changes for your review. Changes are applied only after you approve the proposal.</p>
-            <p><strong>Existing tasks:</strong> Tasks included by their existing IDs are updated in place and keep their history. If a task's request or task plan changes, it returns to Developer, even if it was already completed; unchanged tasks keep their workflow stage. Omitted unfinished tasks are abandoned, not deleted. Omitted completed tasks remain as history.</p>
-            <p><strong>Already-started work:</strong> Finish or cancel all active Epic and child runs, and acknowledge interrupted runs, before reconciling. This action does not stop runs for you. Child workflows wait while the Epic is in Breakdown. Code changes already made are not rolled back.</p>
+            <p>Describe how the tasks or their relationships should change without changing this Epic's approved plan. This starts a Breakdown run to propose changes for
+                your review. Changes are applied only after you approve the proposal.</p>
+            <p><strong>Existing tasks:</strong> Tasks included by their existing IDs are updated in place and keep their history. If a task's request or task plan
+                changes, it returns to Developer, even if it was already completed; unchanged tasks keep their workflow stage. Omitted unfinished tasks are abandoned, not
+                deleted. Omitted completed tasks remain as history.</p>
+            <p><strong>Already-started work:</strong> Finish or cancel all active Epic and child runs, and acknowledge interrupted runs, before reconciling. This action
+                does not stop runs for you. Child workflows wait while the Epic is in Breakdown. Code changes already made are not rolled back.</p>
             <form method="post" action="{% url 'reconcile_breakdown' task.pk %}" data-epic-reconcile>
                 {% csrf_token %}
                 <input type="hidden" name="version" value="{{ task.version }}">
@@ -38,9 +42,14 @@
     {% if task.stage == "implementation" or task.stage == "testing" or task.stage == "review" %}
         <section class="card">
             <h2>Revise plan</h2>
-            <p>Returns this Epic to Architect. With feedback, an Architect run is queued immediately; without feedback, no run is started. Approve the revised plan, then review and approve a new breakdown before child workflows resume.</p>
-            <p><strong>Existing tasks:</strong> Their requests, plans, progress, and history are retained while the Epic is replanned; unfinished child workflows are paused. The new breakdown can reuse their existing IDs and history. On approval, tasks whose request or task plan changes return to Developer, even if already completed; unchanged tasks keep their workflow stage. Omitted unfinished tasks are abandoned, not deleted. Omitted completed tasks remain as history.</p>
-            <p><strong>Already-started work:</strong> Finish or cancel all active Epic and child runs, and acknowledge interrupted runs, before revising. This action does not stop runs for you or undo code changes already made. Unfinished child workflows stay paused until the revised breakdown is approved.</p>
+            <p>Returns this Epic to Architect. With feedback, an Architect run is queued immediately; without feedback, no run is started. Approve the revised plan, then
+                review and approve a new breakdown before child workflows resume.</p>
+            <p><strong>Existing tasks:</strong> Their requests, plans, progress, and history are retained while the Epic is replanned; unfinished child workflows are
+                paused. The new breakdown can reuse their existing IDs and history. On approval, tasks whose request or task plan changes return to Developer, even if
+                already completed; unchanged tasks keep their workflow stage. Omitted unfinished tasks are abandoned, not deleted. Omitted completed tasks remain as
+                history.</p>
+            <p><strong>Already-started work:</strong> Finish or cancel all active Epic and child runs, and acknowledge interrupted runs, before revising. This action does
+                not stop runs for you or undo code changes already made. Unfinished child workflows stay paused until the revised breakdown is approved.</p>
             <form method="post" action="{% url 'revise_plan' task.pk %}" data-epic-revise-plan>
                 {% csrf_token %}
                 <input type="hidden" name="version" value="{{ task.version }}">

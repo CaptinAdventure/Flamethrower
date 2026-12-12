@@ -148,17 +148,17 @@ def rewrite_acp_frames(data, project, mcp_server=None):
         except (ValueError, UnicodeError) as error:
             raise ProtocolError("invalid newline-delimited ACP JSON") from error
         if (
-            isinstance(value, dict)
-            and value.get("method") in ACP_CWD_METHODS
-            and isinstance(value.get("params"), dict)
+                isinstance(value, dict)
+                and value.get("method") in ACP_CWD_METHODS
+                and isinstance(value.get("params"), dict)
         ):
             value["params"]["cwd"] = str(project)
             if mcp_server is not None:
                 servers = value["params"].get("mcpServers")
                 value["params"]["mcpServers"] = [
-                    server for server in (servers if isinstance(servers, list) else [])
-                    if not (isinstance(server, dict) and server.get("name") == MCP_SERVER_NAME)
-                ] + [mcp_server]
+                                                    server for server in (servers if isinstance(servers, list) else [])
+                                                    if not (isinstance(server, dict) and server.get("name") == MCP_SERVER_NAME)
+                                                ] + [mcp_server]
             frame = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         output.append(frame + b"\n")
     return b"".join(output)
@@ -340,8 +340,8 @@ class LocalApiGateway:
                 elif method not in ("GET", "POST", "PATCH"):
                     status, body = 405, {"error": "Method not allowed."}
                 elif not hmac.compare_digest(
-                    headers.get("authorization", "").encode("utf-8"),
-                    f"Bearer {self.token}".encode("ascii"),
+                        headers.get("authorization", "").encode("utf-8"),
+                        f"Bearer {self.token}".encode("ascii"),
                 ):
                     status, body = 401, {"error": "Unauthorized."}
                 else:

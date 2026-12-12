@@ -5,10 +5,10 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_GET, require_POST
 
+from .detail import task_link_context
 from ..forms import LinkedTaskCreateForm, TaskLinkForm
 from ..models import DismissedSuggestion, LinkType, Task, TaskLink
 from ..similarity import settings_instance, suggestions, valid_embedding
-from .detail import task_link_context
 
 
 @xframe_options_sameorigin
@@ -50,6 +50,7 @@ def add_task_link(request, task_id):
         return render_task_links(request, task, link_form=form, status=400)
     return redirect("task_links", task_id=task_id)
 
+
 @require_POST
 def create_linked_task(request, task_id):
     task = get_object_or_404(Task, pk=task_id)
@@ -83,6 +84,7 @@ def remove_task_link(request, task_id, link_id):
         return redirect("task_detail", task_id=task_id)
     return redirect("task_links", task_id=task_id)
 
+
 @require_POST
 def retry_indexing(request, task_id):
     get_object_or_404(Task, pk=task_id)
@@ -108,6 +110,7 @@ def retry_work_type_suggestion(request, task_id):
     pending.update(**values)
     return redirect("task_detail", task_id=task_id)
 
+
 @require_POST
 def review_suggestion(request, task_id, candidate_id):
     with transaction.atomic():
@@ -116,9 +119,9 @@ def review_suggestion(request, task_id, candidate_id):
         action = request.POST.get("action")
         current = any(item["task"].pk == candidate.pk for item in suggestions(task, settings_instance()))
         if (
-            action not in ("accept", "dismiss") or not current
-            or request.POST.get("task_revision") != str(task.indexing_revision)
-            or request.POST.get("candidate_revision") != str(candidate.indexing_revision)
+                action not in ("accept", "dismiss") or not current
+                or request.POST.get("task_revision") != str(task.indexing_revision)
+                or request.POST.get("candidate_revision") != str(candidate.indexing_revision)
         ):
             return render(request, "tasks/error.html", {"message": "This suggestion is no longer current. Refresh and try again."}, status=409)
         if action == "accept":

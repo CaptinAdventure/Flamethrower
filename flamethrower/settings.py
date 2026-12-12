@@ -10,7 +10,7 @@ PROJECT_PATH = Path(os.environ.get("FLAMETHROWER_PROJECT", Path.cwd())).resolve(
 LOCAL_API_TOKEN = ""
 SECRET_KEY = os.environ.get("FLAMETHROWER_SECRET_KEY") or secrets.token_urlsafe(48)
 DEBUG = False
-ALLOWED_HOSTS = ["127.0.0.1"]
+ALLOWED_HOSTS = []
 
 INSTALLED_APPS = [
     "django.contrib.admin",

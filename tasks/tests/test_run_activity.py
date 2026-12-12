@@ -1,8 +1,7 @@
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
-
 from acp.schema import AgentThoughtChunk
 from asgiref.sync import async_to_sync
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from django.test import TestCase
 from django.urls import reverse
 
@@ -22,7 +21,6 @@ class RunActivityPageTests(TestCase):
         self.detail_url = reverse("task_detail", args=[self.task.pk])
         self.activity_url = reverse("run_activity", args=[self.task.pk, self.run.pk])
 
-
     def test_activity_preserves_recorded_timestamps_and_message_merging(self):
         first = self.run.events.get()
         second = RunEvent.objects.create(run=self.run, kind="message", content=" Continued message.")
@@ -39,7 +37,6 @@ class RunActivityPageTests(TestCase):
         for item, index in zip(events, (0, 2, 3, 4)):
             timestamp = start + timedelta(seconds=index)
             self.assertEqual(item["created_at"], timestamp)
-
 
     def test_activity_run_must_belong_to_the_task(self):
         other = Task.objects.create(title="Other task", request="Other request")
@@ -135,9 +132,9 @@ class RunActivityPageTests(TestCase):
 
         client = RunClient(self.run.pk)
         for content in (
-            {"type": "text", "text": "First **thought**"},
-            {"type": "text", "text": " continued."},
-            {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="},
+                {"type": "text", "text": "First **thought**"},
+                {"type": "text", "text": " continued."},
+                {"type": "image", "mimeType": "image/png", "data": "aGVsbG8="},
         ):
             update = AgentThoughtChunk.model_validate({"sessionUpdate": "agent_thought_chunk", "content": content})
             async_to_sync(client.session_update)("session-identifier", update)

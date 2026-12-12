@@ -1,98 +1,119 @@
 {% extends "tasks/base.html" %}
 {% block title %}{{ row.endpoint.name }} · ACP · Flamethrower{% endblock %}
 {% block content %}
-<p><a href="{% url 'acp_list' %}">← ACP endpoints</a></p>
-<div class="heading">
-    <h1>{{ row.endpoint.name }}</h1>
-    <div class="actions">
-        <a class="button secondary" href="{% url 'acp_edit' row.endpoint.pk %}">Edit</a>
-        <a class="button secondary" href="{% url 'acp_delete' row.endpoint.pk %}">Delete</a>
-        {% if row.endpoint.enabled and not row.runs %}
-            <form method="post" action="{% url 'acp_check' row.endpoint.pk %}">
-                {% csrf_token %}<button type="submit" class="secondary">Check connection</button>
-            </form>
-        {% endif %}
+    <p><a href="{% url 'acp_list' %}">← ACP endpoints</a></p>
+    <div class="heading">
+        <h1>{{ row.endpoint.name }}</h1>
+        <div class="actions">
+            <a class="button secondary" href="{% url 'acp_edit' row.endpoint.pk %}">Edit</a>
+            <a class="button secondary" href="{% url 'acp_delete' row.endpoint.pk %}">Delete</a>
+            {% if row.endpoint.enabled and not row.runs %}
+                <form method="post" action="{% url 'acp_check' row.endpoint.pk %}">
+                    {% csrf_token %}
+                    <button type="submit" class="secondary">Check connection</button>
+                </form>
+            {% endif %}
+        </div>
     </div>
-</div>
-<section class="card">
-    <h2>Endpoint</h2>
-    <p><strong>Worker ID:</strong> <code>{{ row.endpoint.worker_id }}</code></p>
-    <p><strong>Status:</strong> {{ row.status }} · {{ row.endpoint.enabled|yesno:"Enabled,Disabled" }}</p>
-    <p><strong>Priority:</strong> {{ row.endpoint.priority }}</p>
-    <p><strong>Sessions:</strong> {{ row.runs|length }} reserved / {% if row.capacity != None %}{{ row.capacity }} effective{% else %}unknown effective capacity{% endif %}
-        · {{ row.endpoint.session_limit }} configured · {% if row.presence and row.presence.session_limit != None %}{{ row.presence.session_limit }} worker limit{% else %}worker limit unknown{% endif %}</p>
-    <p class="muted">Interrupted runs retain a session reservation until acknowledged. Concurrent sessions share the worker's checkout and may interfere with each other.</p>
-    <p><strong>Last check:</strong> {{ row.endpoint.last_checked_at|default_if_none:"Never checked" }}</p>
-    <p><strong>Last successful check:</strong> {{ row.endpoint.last_success_at|default_if_none:"Never" }}</p>
-    {% if row.endpoint.last_error %}<p role="alert"><strong>Last error:</strong> {{ row.endpoint.last_error }}</p>{% endif %}
-</section>
-<section class="card">
-    <h2>Worker presence</h2>
-    <p><strong>Presence:</strong> {{ row.presence_status }}</p>
-    <p class="muted">Presence reflects recent RabbitMQ connectivity, not agent readiness. Worker metadata is last-reported and may be stale.</p>
-    {% if row.presence %}
-        <p><strong>Last seen:</strong> {{ row.presence.last_seen }}</p>
-        <p><strong>Instance:</strong> <code>{{ row.presence.instance_id }}</code> · <strong>Protocol version:</strong> {{ row.presence.version }}</p>
-        <p class="worker-metadata"><strong>OS:</strong> {{ row.presence.os|default_if_none:"Not reported" }}</p>
-        <p class="worker-metadata"><strong>Hostname:</strong> {{ row.presence.hostname|default_if_none:"Not reported" }}</p>
-        <p class="worker-metadata"><strong>Project folder:</strong> {{ row.presence.project_folder|default_if_none:"Not reported" }}</p>
-    {% else %}
-        <p>No worker presence has been reported.</p>
-    {% endif %}
-</section>
-<section class="card">
-    <h2>Known models</h2>
-    <p><strong>Last refreshed:</strong> {{ row.endpoint.models_checked_at|default_if_none:"Never" }}</p>
-    <p class="muted">Models last advertised by this worker. Updated when a run starts or its connection is checked; availability is checked again for each session.</p>
-    {% if row.endpoint.available_models %}
-        <div class="summary-task-list-scroll">
-            <table class="summary-task-list index-task-list" aria-label="Known models">
-                <thead><tr><th scope="col">Name</th><th scope="col">Model ID</th></tr></thead>
-                <tbody>
+    <section class="card">
+        <h2>Endpoint</h2>
+        <p><strong>Worker ID:</strong> <code>{{ row.endpoint.worker_id }}</code></p>
+        <p><strong>Status:</strong> {{ row.status }} · {{ row.endpoint.enabled|yesno:"Enabled,Disabled" }}</p>
+        <p><strong>Priority:</strong> {{ row.endpoint.priority }}</p>
+        <p><strong>Sessions:</strong> {{ row.runs|length }} reserved /
+            {% if row.capacity != None %}{{ row.capacity }} effective{% else %}unknown effective capacity{% endif %}
+            · {{ row.endpoint.session_limit }} configured ·
+            {% if row.presence and row.presence.session_limit != None %}{{ row.presence.session_limit }} worker limit{% else %}worker limit unknown{% endif %}</p>
+        <p class="muted">Interrupted runs retain a session reservation until acknowledged. Concurrent sessions share the worker's checkout and may interfere with each
+            other.</p>
+        <p><strong>Last check:</strong> {{ row.endpoint.last_checked_at|default_if_none:"Never checked" }}</p>
+        <p><strong>Last successful check:</strong> {{ row.endpoint.last_success_at|default_if_none:"Never" }}</p>
+        {% if row.endpoint.last_error %}<p role="alert"><strong>Last error:</strong> {{ row.endpoint.last_error }}</p>{% endif %}
+    </section>
+    <section class="card">
+        <h2>Worker presence</h2>
+        <p><strong>Presence:</strong> {{ row.presence_status }}</p>
+        <p class="muted">Presence reflects recent RabbitMQ connectivity, not agent readiness. Worker metadata is last-reported and may be stale.</p>
+        {% if row.presence %}
+            <p><strong>Last seen:</strong> {{ row.presence.last_seen }}</p>
+            <p><strong>Instance:</strong> <code>{{ row.presence.instance_id }}</code> · <strong>Protocol version:</strong> {{ row.presence.version }}</p>
+            <p class="worker-metadata"><strong>OS:</strong> {{ row.presence.os|default_if_none:"Not reported" }}</p>
+            <p class="worker-metadata"><strong>Hostname:</strong> {{ row.presence.hostname|default_if_none:"Not reported" }}</p>
+            <p class="worker-metadata"><strong>Project folder:</strong> {{ row.presence.project_folder|default_if_none:"Not reported" }}</p>
+        {% else %}
+            <p>No worker presence has been reported.</p>
+        {% endif %}
+    </section>
+    <section class="card">
+        <h2>Known models</h2>
+        <p><strong>Last refreshed:</strong> {{ row.endpoint.models_checked_at|default_if_none:"Never" }}</p>
+        <p class="muted">Models last advertised by this worker. Updated when a run starts or its connection is checked; availability is checked again for each
+            session.</p>
+        {% if row.endpoint.available_models %}
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="Known models">
+                    <thead>
+                    <tr>
+                        <th scope="col">Name</th>
+                        <th scope="col">Model ID</th>
+                    </tr>
+                    </thead>
+                    <tbody>
                     {% for model in row.endpoint.available_models %}
                         <tr class="summary-task-row">
                             <td>{{ model.name }}</td>
                             <td><code>{{ model.id }}</code></td>
                         </tr>
                     {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    {% elif row.endpoint.models_checked_at %}
-        <p>This worker did not advertise selectable models at the last refresh.</p>
-    {% else %}
-        <p>No models discovered yet. Check the connection when the worker is available to discover its models.</p>
-    {% endif %}
-</section>
-<section class="card">
-    <h2>Reserved runs</h2>
-    {% for run in row.runs %}
-        <p>{% include "tasks/components/run_link.html" with run=run only %} · {{ run.get_status_display }}{% if run.task_id %} · <a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% endif %}</p>
-    {% empty %}<p>No reserved runs.</p>{% endfor %}
-</section>
-<section class="card">
-    <h2>Run history</h2>
-    {% if recent_runs %}
-        <div class="summary-task-list-scroll">
-            <table class="summary-task-list index-task-list" aria-label="ACP run history">
-                <thead><tr><th scope="col">Run</th><th scope="col">Task</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
-                <tbody>
+                    </tbody>
+                </table>
+            </div>
+        {% elif row.endpoint.models_checked_at %}
+            <p>This worker did not advertise selectable models at the last refresh.</p>
+        {% else %}
+            <p>No models discovered yet. Check the connection when the worker is available to discover its models.</p>
+        {% endif %}
+    </section>
+    <section class="card">
+        <h2>Reserved runs</h2>
+        {% for run in row.runs %}
+            <p>{% include "tasks/components/run_link.html" with run=run only %} ·
+                {{ run.get_status_display }}{% if run.task_id %} · <a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% endif %}
+            </p>
+        {% empty %}<p>No reserved runs.</p>{% endfor %}
+    </section>
+    <section class="card">
+        <h2>Run history</h2>
+        {% if recent_runs %}
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="ACP run history">
+                    <thead>
+                    <tr>
+                        <th scope="col">Run</th>
+                        <th scope="col">Task</th>
+                        <th scope="col">Stage</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Created</th>
+                    </tr>
+                    </thead>
+                    <tbody>
                     {% for run in recent_runs %}
                         <tr class="summary-task-row">
                             <td>{% include "tasks/components/run_link.html" with run=run only %}</td>
-                            <td>{% if run.task_id %}<a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% else %}Project{% endif %}</td>
+                            <td>{% if run.task_id %}<a href="{% url 'task_detail' run.task_id %}">#{{ run.task_id }} {{ run.task.title }}</a>{% else %}Project{% endif %}
+                            </td>
                             <td>{{ run.get_stage_display }}</td>
                             <td>{{ run.get_status_display }}</td>
                             <td>{{ run.created_at }}</td>
                         </tr>
                     {% endfor %}
-                </tbody>
-            </table>
-        </div>
-        <p class="muted">Page {{ recent_runs.number }} of {{ recent_runs.paginator.num_pages }}.
-            {% if recent_runs.has_previous %}<a href="?page={{ recent_runs.previous_page_number }}">Previous</a>{% endif %}
-            {% if recent_runs.has_next %}<a href="?page={{ recent_runs.next_page_number }}">Next</a>{% endif %}
-        </p>
-    {% else %}<p>No runs recorded for this ACP.</p>{% endif %}
-</section>
+                    </tbody>
+                </table>
+            </div>
+            <p class="muted">Page {{ recent_runs.number }} of {{ recent_runs.paginator.num_pages }}.
+                {% if recent_runs.has_previous %}<a href="?page={{ recent_runs.previous_page_number }}">Previous</a>{% endif %}
+                {% if recent_runs.has_next %}<a href="?page={{ recent_runs.next_page_number }}">Next</a>{% endif %}
+            </p>
+        {% else %}<p>No runs recorded for this ACP.</p>{% endif %}
+    </section>
 {% endblock %}

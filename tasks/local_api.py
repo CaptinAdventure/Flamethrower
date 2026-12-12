@@ -3,12 +3,11 @@ import hmac
 import json
 import os
 import re
-from pathlib import Path
-
 from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
+from pathlib import Path
 
 from flamethrower.api_routes import RESOURCES
 
@@ -17,9 +16,9 @@ def authorized(request):
     token = settings.LOCAL_API_TOKEN
     header = request.headers.get("Authorization", "")
     return (
-        request.META.get("REMOTE_ADDR") == "127.0.0.1"
-        and bool(token)
-        and hmac.compare_digest(header.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
+            request.META.get("REMOTE_ADDR") == "127.0.0.1"
+            and bool(token)
+            and hmac.compare_digest(header.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
     )
 
 

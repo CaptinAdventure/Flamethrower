@@ -5,7 +5,6 @@ from django.utils import timezone
 
 from .models import CommentReceipt, ConversationParticipant, Task, TaskComment
 
-
 MAX_BYTES = 4096
 
 
@@ -105,8 +104,8 @@ def read_comments(task, participant, *, only_for_me=False, reply_to=None, limit=
                 rows = [
                     row for row in rows
                     if row.participant_id != participant.pk and (
-                        (row.reply_to and row.reply_to.participant_id == participant.pk)
-                        or participant.nickname in row.subject or participant.nickname in row.body
+                            (row.reply_to and row.reply_to.participant_id == participant.pk)
+                            or participant.nickname in row.subject or participant.nickname in row.body
                     )
                 ]
         CommentReceipt.objects.bulk_create(

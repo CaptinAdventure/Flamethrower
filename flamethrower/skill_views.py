@@ -1,9 +1,8 @@
-from importlib.resources import files
-
 from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.urls import reverse
 from django.views.decorators.http import require_safe
+from importlib.resources import files
 
 from .skill_installer import SKILLS
 

@@ -1,14 +1,12 @@
 import json
-from unittest.mock import patch
-
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from unittest.mock import patch
 
 from flamethrower import mcp_stdio
 from ..agent_prompts import build_initial_prompt
 from ..architect_checks import investigation_prompt
 from ..models import AgentRun, CommentReceipt, Task, TaskComment
-
 
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 
@@ -97,7 +95,7 @@ class ConversationTests(TestCase):
         path = f"/api/tasks/{self.task.pk}/comments/"
         values = {"nickname": nickname, "subject": "Hi", "body": "Hello", "reply_to": foreign.pk}
         self.assertEqual(self.post(path, values).status_code, 400)
-        self.assertEqual(self.post(path, {**values, "reply_to": 10**100}).status_code, 400)
+        self.assertEqual(self.post(path, {**values, "reply_to": 10 ** 100}).status_code, 400)
         self.assertEqual(self.post(path, {**values, "reply_to": None, "body": "é" * 2100}).status_code, 400)
         self.assertEqual(self.post(f"/api/tasks/{self.other.pk}/comments/read/", {"nickname": nickname}).status_code, 400)
         self.assertEqual(self.client.post(reverse("task_conversation", args=[self.task.pk]), {"subject": "S", "body": "B"}).status_code, 403)

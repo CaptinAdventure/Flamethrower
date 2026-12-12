@@ -1,5 +1,4 @@
 import hashlib
-
 from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Count, F, Prefetch, Q
@@ -56,13 +55,13 @@ def task_list(request, *, quick_form=None, status=200):
         child_runs_prefetch(),
     )
     for task in tasks.select_related("work_type").order_by("priority", "pk").prefetch_related(
-        "runs", "gate_decisions", Prefetch("children", queryset=children),
+            "runs", "gate_decisions", Prefetch("children", queryset=children),
     ):
         run = next(iter(task.runs.all()), None)
         run_status = ""
         if run and (
-            run.status in (*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)
-            or (run.stage == task.stage and run.task_version == task.version and run.work_cycle == task.work_cycle)
+                run.status in (*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)
+                or (run.stage == task.stage and run.task_version == task.version and run.work_cycle == task.work_cycle)
         ):
             run_status = "Cancellation requested" if run.cancel_requested and run.status in AgentRun.ACTIVE else run.get_status_display()
         if run and run.cancel_requested and run.status in AgentRun.ACTIVE:
@@ -132,9 +131,11 @@ def task_list(request, *, quick_form=None, status=200):
         "quick_form": quick_form if quick_form is not None else QuickTaskForm(),
     }, status=status)
 
+
 def priority_order_token(tasks):
     value = ",".join(f"{task.pk}:{task.priority}" for task in tasks)
     return hashlib.sha256(value.encode()).hexdigest()
+
 
 @require_POST
 def reorder_task(request, task_id):

@@ -1,8 +1,7 @@
-from unittest.mock import Mock, patch
-
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from unittest.mock import Mock, patch
 
 from ..models import LinkType, SimilaritySettings, Task, TaskLink, WorkType
 from ..similarity import (
@@ -66,6 +65,7 @@ class SimilarityTests(TestCase):
                 title="Changed", indexing_revision=1, relates_indexing=Task.IndexingStatus.PENDING,
             )
             return vector(1)
+
         model = Mock()
         model.encode.side_effect = encode
         process_one(lambda: model)
@@ -110,7 +110,6 @@ class SimilarityTests(TestCase):
         self.assertEqual(suggestions(self.other, settings_instance()), [])
         self.assertEqual(self.review("accept").status_code, 409)
         self.assertFalse(TaskLink.objects.exists())
-
 
     def test_stale_suggestion_cannot_be_accepted(self):
         self.done(self.task, vector(1))
@@ -240,9 +239,11 @@ class SimilarityTests(TestCase):
     def test_work_type_suggestion_discards_changed_task_and_type(self):
         self.done(self.task, vector(1))
         model = Mock()
+
         def encode(texts, **kwargs):
             Task.objects.filter(pk=self.task.pk).update(indexing_revision=1, relates_indexing="PENDING")
             return [vector(1) for _ in texts]
+
         model.encode.side_effect = encode
         process_work_type_suggestion(lambda: model, {})
         self.task.refresh_from_db()
@@ -250,9 +251,11 @@ class SimilarityTests(TestCase):
         self.assertIsNone(self.task.suggested_work_type)
 
         self.done(self.task, vector(1))
+
         def change_type(texts, **kwargs):
             WorkType.objects.filter(title="Bug").update(description="Changed")
             return [vector(1) for _ in texts]
+
         model.encode.side_effect = change_type
         process_work_type_suggestion(lambda: model, {})
         self.task.refresh_from_db()

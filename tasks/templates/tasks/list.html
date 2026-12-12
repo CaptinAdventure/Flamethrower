@@ -31,9 +31,10 @@
         <p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>{% endif %}
     <div id="task-board">
         {% if items %}
-            <div class="summary-task-list-scroll"><table class="summary-task-list index-task-list" aria-label="Top-level tasks">
-                {% include "tasks/components/task_row_header.html" with show_kind=True show_child_counts=True only %}
-                <tbody>
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="Top-level tasks">
+                    {% include "tasks/components/task_row_header.html" with show_kind=True show_child_counts=True only %}
+                    <tbody>
                     {% for item in items %}
                         {% if search_query %}
                             {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True only %}
@@ -41,8 +42,9 @@
                             {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True allow_reorder=True order_token=order_token first=forloop.first last=forloop.last csrf_token=csrf_token only %}
                         {% endif %}
                     {% endfor %}
-                </tbody>
-            </table></div>
+                    </tbody>
+                </table>
+            </div>
         {% else %}
             <p class="muted">{% if search_query %}No matching tasks{% else %}No tasks{% endif %}</p>
         {% endif %}

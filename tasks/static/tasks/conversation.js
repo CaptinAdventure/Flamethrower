@@ -1,5 +1,6 @@
 (() => {
     let updating = false;
+
     async function refresh() {
         if (document.hidden || updating) return;
         updating = true;
@@ -22,5 +23,6 @@
             updating = false;
         }
     }
+
     window.setInterval(refresh, 5000);
 })();

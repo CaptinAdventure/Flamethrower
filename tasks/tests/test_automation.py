@@ -1,8 +1,7 @@
 import json
-from unittest.mock import patch
-
 from django.test import TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..models import AcpEndpoint, AgentRun, GateDecision, PermissionRequest, RunEvent, Task
 

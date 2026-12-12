@@ -3,5 +3,6 @@
     <h3>Plan to approve</h3>
     <p><strong>{{ task.title }}</strong> · version {{ task.version }}</p>
     <div class="markdown">{{ task.plan|render_markdown }}</div>
-    <p>This authorizes {% if task.kind == "epic" %}a proposed task breakdown{% else %}Developer work on this plan{% endif %}. It does not approve the resulting implementation.</p>
+    <p>This authorizes {% if task.kind == "epic" %}a proposed task breakdown{% else %}Developer work on this plan{% endif %}. It does not approve the resulting
+        implementation.</p>
 </div>

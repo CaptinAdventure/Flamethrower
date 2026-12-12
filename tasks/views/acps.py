@@ -4,8 +4,6 @@ import os
 import sys
 from datetime import timedelta
 from decimal import Decimal
-from pathlib import Path
-
 from django.conf import settings
 from django.contrib import messages
 from django.core.paginator import Paginator
@@ -15,14 +13,14 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST, require_safe
+from pathlib import Path
 
 from flamethrower.rabbit_transport import WorkerCapacityUnavailable, WorkerUnavailableBeforeStart
-
+from .usage import format_cost_amount
 from ..acp import RESERVED_RUN_STATUSES, check_endpoint_connection, endpoint_status, unmatched_worker_presences, worker_capacity
 from ..forms import AcpEndpointForm, SafeReadPathsForm
-from ..models import AcpEndpoint, AgentRun, RepositorySettings, WorkerPresence
 from ..mcp_permissions import valid_mcp_kind
-from .usage import format_cost_amount
+from ..models import AcpEndpoint, AgentRun, RepositorySettings, WorkerPresence
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +313,7 @@ def remove_command_prefix(request):
             return render(request, "tasks/error.html", {"message": "The command prefix is no longer saved."}, status=409)
         path_rules = repository_settings.allowed_command_path_prefixes
         if kind == "command" and (
-            not isinstance(path_rules, dict) or not isinstance(path_rules.get(scope, []), list)
+                not isinstance(path_rules, dict) or not isinstance(path_rules.get(scope, []), list)
         ):
             return render(request, "tasks/error.html", {"message": "Command path-access rules are invalid."}, status=409)
         prefixes.remove(prefix)
@@ -340,9 +338,9 @@ def remove_mcp_rule(request):
     if mismatch is not None:
         parts = mismatch.split(":")
         if (
-            len(parts) != 2 or not all(valid_mcp_kind(kind) for kind in parts)
-            or (intermediate is not None and not valid_mcp_kind(intermediate))
-            or (parts[0] == parts[1] and intermediate is None)
+                len(parts) != 2 or not all(valid_mcp_kind(kind) for kind in parts)
+                or (intermediate is not None and not valid_mcp_kind(intermediate))
+                or (parts[0] == parts[1] and intermediate is None)
         ):
             return render(request, "tasks/error.html", {"message": "Invalid MCP rule kind mismatch."}, status=400)
         rule["kindMismatch"] = {"origin": parts[0], "permission": parts[1]}
@@ -430,7 +428,7 @@ def acp_check(request, endpoint_id):
     if reason:
         return render(request, "tasks/error.html", {"message": reason}, status=409)
     if AgentRun.objects.filter(
-        acp_endpoint=endpoint, status__in=RESERVED_RUN_STATUSES,
+            acp_endpoint=endpoint, status__in=RESERVED_RUN_STATUSES,
     ).exists():
         return render(request, "tasks/error.html", {
             "message": "Cannot check this ACP while it has an active run or unacknowledged interruption.",

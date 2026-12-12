@@ -1,19 +1,19 @@
 {% extends "tasks/base.html" %}
 {% block title %}{% if creating %}Add ACP{% else %}Edit ACP{% endif %} · Flamethrower{% endblock %}
 {% block content %}
-<p><a href="{% url 'acp_list' %}">← ACP endpoints</a></p>
-<section class="card">
-  <h1>{% if creating %}Add ACP endpoint{% else %}Edit {{ endpoint.name }}{% endif %}</h1>
-  <p>RabbitMQ workers connect outbound to the configured broker and own their local project checkout. Workers are trusted, not sandboxed.</p>
-  <p>Set a worker ID and session limit of 1. Set <code>FLAMETHROWER_RABBITMQ_URL</code> on this server and the worker.</p>
-  <p>The session limit includes runs waiting for input and unacknowledged interruptions. Lowering it does not stop existing runs.</p>
-  <form method="post">
-    {% csrf_token %}
-    {{ form.non_field_errors }}
-    {% for field in form %}
-      <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>
-    {% endfor %}
-    <button type="submit">Save ACP</button>
-  </form>
-</section>
+    <p><a href="{% url 'acp_list' %}">← ACP endpoints</a></p>
+    <section class="card">
+        <h1>{% if creating %}Add ACP endpoint{% else %}Edit {{ endpoint.name }}{% endif %}</h1>
+        <p>RabbitMQ workers connect outbound to the configured broker and own their local project checkout. Workers are trusted, not sandboxed.</p>
+        <p>Set a worker ID and session limit of 1. Set <code>FLAMETHROWER_RABBITMQ_URL</code> on this server and the worker.</p>
+        <p>The session limit includes runs waiting for input and unacknowledged interruptions. Lowering it does not stop existing runs.</p>
+        <form method="post">
+            {% csrf_token %}
+            {{ form.non_field_errors }}
+            {% for field in form %}
+                <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>
+            {% endfor %}
+            <button type="submit">Save ACP</button>
+        </form>
+    </section>
 {% endblock %}

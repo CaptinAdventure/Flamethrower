@@ -1,5 +1,4 @@
 import asyncio
-
 from acp.exceptions import RequestError
 from acp.schema import SessionConfigSelectGroup
 from asgiref.sync import sync_to_async
@@ -75,7 +74,7 @@ async def configure_run_model(connection, session, run_id, endpoint):
         reason = str(error) or type(error).__name__
         await record(
             "warning", f"Requested model {model_id!r} could not be applied: {reason} "
-            "Continuing with the session's current/default model; the run was not restarted.",
+                       "Continuing with the session's current/default model; the run was not restarted.",
         )
     else:
         await record("status", f"Using requested model: {model_id}")

@@ -177,8 +177,8 @@ access, and network operations without further confirmation.
 ## Epics and Tasks
 
 New change requests are **Epics**; standalone **Tasks** are also available.
-Epics use **Draft → Architect → Breakdown → Implementation → Testing →
-Review → Finished**; Tasks use **Draft → Architect → Developer → Testing →
+Epics use **Draft → Architect → Breakdown → Implementation → Review →
+Finished**; Tasks use **Draft → Architect → Developer → Testing →
 Finished**.
 Tasks already in Review retain that stage so existing runs and decisions are
 not interrupted. Reopening an approved finished Task returns it to Testing with
@@ -198,10 +198,16 @@ proposes Tasks and links. Review and edit the JSON breakdown or ask the agent
 to refine it; approval creates the children and links atomically. The approved
 Epic plan and child scope authorize each child to run Developer and Testing.
 The Epic displays its child statuses and the index shows Done and
-Abandoned counts. After all children are Done or Abandoned, separate Epic
-Testing and Review assess the entire request and plan. Abandoned work is not
+Abandoned counts. After all children are Done or Abandoned, Epic Review
+assesses the entire request and plan; there is no separate Epic Testing stage. Abandoned work is not
 evidence that the request was implemented. If an Epic gate fails, reconcile
 the breakdown to amend or add Tasks before rerunning the Epic gates.
+On upgrade, queued Epic Testing runs are cancelled and idle Epics in Testing
+move to Review. Historical runs and gate decisions are retained, as are pauses
+and approvals. Executing or interrupted Testing runs are left intact; inspect
+and acknowledge interruptions rather than replaying them. Once that work is
+resolved, continuing the workflow moves the Epic to Review without another
+Testing run. The migration itself does not start Review runs.
 Editing the request requires renewed request approval; editing an approved
 plan requires renewed plan approval.
 After a workflow pause, a completed developer turn remains in Developer until
@@ -335,15 +341,17 @@ required action first; a simple pause with no outstanding decision can be
 continued explicitly. Existing approved tasks are not launched as a migration
 side effect; use **Continue workflow** on an eligible idle task after upgrading.
 
-Task Testing and Epic Testing and Review can use manual evidence, separate Copilot ACP sessions, or
+Task Testing and Epic Review can use manual evidence, separate Copilot ACP sessions, or
 both. When automation pauses at a gate, record a human result and evidence; a
 failed or NOT_YET_VERIFIED Task result requires an explicit recorded waiver to
 advance. Epic gates require a passing result and cannot be waived. Saving results without advancing is supported. A completed agent
 turn does not prove the gate passed. Review sessions use the same configured server: independent
 review and read-only enforcement are NOT_YET_VERIFIED. Testing and review
 agents can modify files or execute commands; the server is trusted, not
-sandboxed. The Review prompt receives the recorded testing result,
-evidence and waiver, which may be sent to the agent's provider.
+sandboxed. Epic Review receives the child outcomes and gate evidence, not an
+obsolete parent Testing result. Legacy standalone Task Review receives its
+recorded Testing result, evidence and waiver. This context may be sent to the
+agent's provider.
 Testing and Review agents are asked for an explicit structured recommendation.
 Review agents also provide a visual, evidence-based summary of delivered outcomes
 and limitations on the task page, including after completion. This is agent-reported,
@@ -462,8 +470,11 @@ and project before acknowledging it; work may have continued after disconnect.
 An agent turn ending is not independent verification. Run activity and
 permissions can contain sensitive data in the local database.
 
-Task agents can create up to 20 unapproved Draft tasks per run using a
-`FLAMETHROWER_DEFERRED_TASKS` block, including prerequisites and follow-ups.
+Task agents can create up to 20 unapproved Draft tasks per run using MCP
+`create_deferred_task` or a `FLAMETHROWER_DEFERRED_TASKS` block. MCP drafts are
+related to the current task and recorded against the originating run; a supplied
+source task must match the current task. Blocks also support prerequisite and
+follow-up dependency relationships. Both paths share the same per-run limit.
 When the block ends a turn, drafts and their links are saved immediately and
 the agent receives the result before continuing; they persist if the run is
 interrupted. Dependency links enforce execution order.

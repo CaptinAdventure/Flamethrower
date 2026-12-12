@@ -1,16 +1,14 @@
 import asyncio
 import sqlite3
-from datetime import timedelta
-
-import acp
 from acp.interfaces import Client
 from asgiref.sync import sync_to_async
+from datetime import timedelta
 from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.utils import timezone
 
+import acp
 from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
-
 from .agent_prompts import build_initial_prompt
 from .models import AcpEndpoint, AgentRun, Task, WorkerPresence
 
@@ -42,7 +40,9 @@ def create_run(task, **values):
                     raise AcpUnavailable(reason)
             if task.kind == Task.Kind.EPIC and stage == Task.Stage.DEVELOPER:
                 raise AcpUnavailable("Epic work must be performed by child tasks.")
-            if task.kind == Task.Kind.EPIC and stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+            if task.kind == Task.Kind.EPIC and stage == Task.Stage.TESTING:
+                raise AcpUnavailable("Epic Testing was removed. Continue the workflow to Review.")
+            if task.kind == Task.Kind.EPIC and stage == Task.Stage.REVIEW:
                 from .dependencies import epic_gate_ready
 
                 if not epic_gate_ready(task):
@@ -71,8 +71,8 @@ def create_run(task, **values):
         cause = error.__cause__
         code = getattr(cause, "sqlite_errorcode", None)
         if (
-            connection.vendor == "sqlite" and code is not None
-            and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                connection.vendor == "sqlite" and code is not None
+                and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
         ):
             raise AcpUnavailable("The database is busy while reserving an ACP session. Retry the run.") from error
         raise

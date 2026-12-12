@@ -118,15 +118,15 @@ class Task(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(status="done", stage="finished")
-                    | (~models.Q(status="done") & ~models.Q(stage="finished"))
+                        models.Q(status="done", stage="finished")
+                        | (~models.Q(status="done") & ~models.Q(stage="finished"))
                 ),
                 name="task_completion_consistent",
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(model_id="", model_endpoint__isnull=True)
-                    | (~models.Q(model_id="") & models.Q(model_endpoint__isnull=False))
+                        models.Q(model_id="", model_endpoint__isnull=True)
+                        | (~models.Q(model_id="") & models.Q(model_endpoint__isnull=False))
                 ),
                 name="task_model_selection_consistent",
             ),
@@ -170,6 +170,7 @@ class Task(models.Model):
                     self.priority = next_priority()
                 return super().save(*args, **kwargs)
         return super().save(*args, **kwargs)
+
 
 def next_priority():
     return (Task.objects.aggregate(value=Max("priority"))["value"] or 0) + 1

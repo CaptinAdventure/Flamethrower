@@ -1,182 +1,265 @@
 {% extends "tasks/base.html" %}
 {% block title %}Permissions · Flamethrower{% endblock %}
 {% block content %}
-<h1>Permission settings</h1>
-<p>Worker permissions require manual approval unless assisted permissions are enabled or a saved worker command, fetch-domain, or MCP rule matches. Local command and read/search rules do not apply to workers.</p>
-<section class="card">
-  <h2>Experimental assisted permissions</h2>
-  <p>The judge can approve any permission request, including commands, edits and MCP tools. Its probabilistic decision is not a security boundary. Request details are sent to a trusted judge worker and its Copilot account. Restrict broker access to trusted workers; uncertain or unavailable decisions require manual approval.</p>
-  <p class="muted">Currently {{ permission_judge_enabled|yesno:"enabled,disabled" }}. Set <code>FLAMETHROWER_PERMISSION_JUDGE=0</code> before starting the launcher to disable it.</p>
-</section>
-<section class="card">
-  <h2>Saved fetch-domain approval rules</h2>
-  <p>HTTP/HTTPS fetches to these exact hosts are automatically approved across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; rules do not enforce redirect destinations or sandbox network access.</p>
-  <div class="summary-task-list-scroll">
-    <table class="summary-task-list index-task-list" aria-label="Saved fetch-domain approval rules">
-      <thead><tr><th scope="col">Domain</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-      <tbody>
-        {% for domain in allowed_fetch_domains %}
-          <tr class="summary-task-row">
-            <td><code>{{ domain }}</code></td>
-            <td class="table-actions"><form method="post" action="{% url 'remove_fetch_domain' %}">
-              {% csrf_token %}
-              <button type="submit" name="domain" value="{{ domain }}" class="secondary" aria-label="Remove {{ domain }}">Remove</button>
-            </form></td>
-          </tr>
-        {% empty %}
-          <tr class="summary-task-row"><td colspan="2">No fetch domains allowed. Save a domain from an eligible permission request.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-<section class="card">
-  <h2>Saved repository read/search permissions</h2>
-  <p>These settings are retained for existing configuration but are not applied to worker runs. The launcher cannot validate another machine's filesystem paths; approve worker permission requests manually.</p>
-  <p class="automation-paused" role="note">This is an approval convenience, not repository isolation or a sandbox. ACP servers are trusted; reported locations and kinds are agent-supplied metadata, and reads may expose secrets.</p>
-  <form method="post" action="{% url 'set_safe_operations' %}">
-    {% csrf_token %}
-    {% if allow_safe_operations %}
-      <button type="submit" name="allow_safe_operations" value="false" class="secondary">Disable automatic safe read/search approvals</button>
-    {% else %}
-      <button type="submit" name="allow_safe_operations" value="true">Enable automatic safe read/search approvals</button>
-    {% endif %}
-    <span class="muted">Stored setting: {{ allow_safe_operations|yesno:"enabled,disabled" }}. Inactive for worker runs.</span>
-  </form>
-  <h3>Additional allowed paths</h3>
-  <p>Allow only paths you trust the agent to read. Directory entries include all descendants; file entries allow only that file. Symlinks are checked against their resolved targets, including virtualenv executables. Saving paths does not enable automatic approvals or approve an already pending request.</p>
-  <div class="summary-task-list-scroll">
-    <table class="summary-task-list index-task-list" aria-label="Additional allowed paths">
-      <thead><tr><th scope="col">Path</th><th scope="col">Kind</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-      <tbody>
-        {% for entry in safe_read_paths %}
-          <tr class="summary-task-row">
-            <td><code>{{ entry.path }}</code></td>
-            <td>{{ entry.kind|capfirst }}</td>
-            <td class="table-actions"><form method="post" action="{% url 'remove_safe_read_path' %}">
-              {% csrf_token %}
-              <input type="hidden" name="path" value="{{ entry.path }}">
-              <input type="hidden" name="kind" value="{{ entry.kind }}">
-              <button type="submit" class="secondary" aria-label="Remove {{ entry.path }}">Remove</button>
-            </form></td>
-          </tr>
-        {% empty %}
-          <tr class="summary-task-row"><td colspan="3">No additional paths allowed.</td></tr>
-        {% endfor %}
-        <tr class="summary-task-row">
-          <td>
-            <form id="add-safe-read-path" method="post" action="{% url 'set_safe_read_paths' %}">
-              {% csrf_token %}
-              {{ safe_read_paths_form.non_field_errors }}
-              <label class="sr-only" for="{{ safe_read_paths_form.safe_read_paths.id_for_label }}">{{ safe_read_paths_form.safe_read_paths.label }}</label>
-              {{ safe_read_paths_form.safe_read_paths }}
-              <p class="muted" id="{{ safe_read_paths_form.safe_read_paths.id_for_label }}_helptext">{{ safe_read_paths_form.safe_read_paths.help_text }}</p>
-              {{ safe_read_paths_form.safe_read_paths.errors }}
-            </form>
-          </td>
-          <td></td>
-          <td class="table-actions"><button type="submit" form="add-safe-read-path">Add path</button></td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-</section>
-<section class="card">
-  <h2>Saved MCP tool approval rules</h2>
-  <p>Rules apply across tasks and workers. Names are agent-reported, not independently verified, and the same server name may refer to different tools on different workers. An entire server can include tools that execute commands or change files.</p>
-  <div class="summary-task-list-scroll">
-    <table class="summary-task-list index-task-list" aria-label="Saved MCP tool approval rules">
-      <thead><tr><th scope="col">Server</th><th scope="col">Tool</th><th scope="col">Kind mismatch</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-      <tbody>
-        {% for rule in allowed_mcp_tools %}
-          <tr class="summary-task-row">
-            <td><code>{{ rule.server }}</code></td>
-            <td>{% if rule.tool %}<code>{{ rule.tool }}</code>{% else %}All tools{% endif %}</td>
-            <td>{% if rule.kindMismatch %}Original kind: {{ rule.kindMismatch.origin }} · Permission kind: {{ rule.kindMismatch.permission }}{% if rule.kindMismatch.intermediate %} · Update kind: {{ rule.kindMismatch.intermediate }}{% endif %}{% else %}—{% endif %}</td>
-            <td class="table-actions"><form method="post" action="{% url 'remove_mcp_rule' %}">
-              {% csrf_token %}
-              <input type="hidden" name="server" value="{{ rule.server }}">
-              {% if rule.tool %}
-                <input type="hidden" name="scope" value="tool">
-                <input type="hidden" name="tool" value="{{ rule.tool }}">
-              {% else %}
-                <input type="hidden" name="scope" value="server">
-              {% endif %}
-              {% if rule.kindMismatch %}
-                <input type="hidden" name="kind_mismatch" value="{{ rule.kindMismatch.origin }}:{{ rule.kindMismatch.permission }}">
-                {% if rule.kindMismatch.intermediate %}<input type="hidden" name="intermediate_kind" value="{{ rule.kindMismatch.intermediate }}">{% endif %}
-              {% endif %}
-              <button type="submit" class="secondary" aria-label="Remove {% if rule.tool %}{{ rule.server }}-{{ rule.tool }}{% else %}all tools on {{ rule.server }}{% endif %}{% if rule.kindMismatch %}, {{ rule.kindMismatch.origin }} to {{ rule.kindMismatch.permission }}{% if rule.kindMismatch.intermediate %} via {{ rule.kindMismatch.intermediate }}{% endif %}{% endif %}">Remove</button>
-            </form></td>
-          </tr>
-        {% empty %}
-          <tr class="summary-task-row"><td colspan="4">No MCP tools allowed. Save a rule from an eligible permission request.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-<section class="card">
-  <h2>Saved command-prefix approval rules</h2>
-  <p>Local and worker rules are separate; worker rules apply to all workers.</p>
-  <p class="automation-paused" role="note">Commands can execute project code and modify files, even when they look like tests. The command is agent-reported and not independently verified; this is not a sandbox.</p>
-  <h3>Worker rules</h3>
-  <div class="summary-task-list-scroll">
-    <table class="summary-task-list index-task-list" aria-label="Worker command-prefix rules">
-      <thead><tr><th scope="col">Command prefix</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-      <tbody>
-        {% for prefix in worker_allowed_command_prefixes %}
-          <tr class="summary-task-row">
-            <td><code>{{ prefix }}</code></td>
-            <td class="table-actions"><form method="post" action="{% url 'remove_command_prefix' %}">
-              {% csrf_token %}
-              <input type="hidden" name="scope" value="worker">
-              <button type="submit" name="prefix" value="{{ prefix }}" class="secondary" aria-label="Remove worker rule {{ prefix }}">Remove</button>
-            </form></td>
-          </tr>
-        {% empty %}<tr class="summary-task-row"><td colspan="2">No worker command prefixes allowed.</td></tr>{% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <h3>Local rules</h3>
-  <div class="summary-task-list-scroll">
-    <table class="summary-task-list index-task-list" aria-label="Local command-prefix rules">
-      <thead><tr><th scope="col">Command prefix</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-      <tbody>
-        {% for prefix in allowed_command_prefixes %}
-          <tr class="summary-task-row">
-            <td><code>{{ prefix }}</code></td>
-            <td class="table-actions"><form method="post" action="{% url 'remove_command_prefix' %}">
-              {% csrf_token %}
-              <button type="submit" name="prefix" value="{{ prefix }}" class="secondary" aria-label="Remove local rule {{ prefix }}">Remove</button>
-            </form></td>
-          </tr>
-        {% empty %}<tr class="summary-task-row"><td colspan="2">No command prefixes allowed. Save one from an eligible permission request.</td></tr>{% endfor %}
-      </tbody>
-    </table>
-  </div>
-  <h3>Command path-access rules</h3>
-  <p>These additionally allow path-access requests from matching commands, including paths outside trusted directories. Removing a command rule also removes its path-access rule; removing a path-access rule leaves its command rule.</p>
-  {% for scope, prefixes in command_path_rules.items %}
-    <h4>{{ scope|capfirst }}</h4>
-    <div class="summary-task-list-scroll">
-      <table class="summary-task-list index-task-list" aria-label="{{ scope|capfirst }} command path-access rules">
-        <thead><tr><th scope="col">Command prefix</th><th scope="col" class="table-actions">Actions</th></tr></thead>
-        <tbody>
-          {% for prefix in prefixes %}
-            <tr class="summary-task-row">
-              <td><code>{{ prefix }}</code></td>
-              <td class="table-actions"><form method="post" action="{% url 'remove_command_prefix' %}">
-                {% csrf_token %}
-                <input type="hidden" name="scope" value="{{ scope }}">
-                <input type="hidden" name="kind" value="path">
-                <button type="submit" name="prefix" value="{{ prefix }}" class="secondary" aria-label="Remove {{ scope }} path-access rule {{ prefix }}">Remove</button>
-              </form></td>
-            </tr>
-          {% empty %}<tr class="summary-task-row"><td colspan="2">No {{ scope }} command path-access prefixes allowed.</td></tr>{% endfor %}
-        </tbody>
-      </table>
-    </div>
-  {% empty %}<p>No command path-access prefixes allowed.</p>{% endfor %}
-</section>
+    <h1>Permission settings</h1>
+    <p>Worker permissions require manual approval unless assisted permissions are enabled or a saved worker command, fetch-domain, or MCP rule matches. Local command and
+        read/search rules do not apply to workers.</p>
+    <section class="card">
+        <h2>Experimental assisted permissions</h2>
+        <p>The judge can approve any permission request, including commands, edits and MCP tools. Its probabilistic decision is not a security boundary. Request details
+            are sent to a trusted judge worker and its Copilot account. Restrict broker access to trusted workers; uncertain or unavailable decisions require manual
+            approval.</p>
+        <p class="muted">Currently {{ permission_judge_enabled|yesno:"enabled,disabled" }}. Set <code>FLAMETHROWER_PERMISSION_JUDGE=0</code> before starting the launcher
+            to disable it.</p>
+    </section>
+    <section class="card">
+        <h2>Saved fetch-domain approval rules</h2>
+        <p>HTTP/HTTPS fetches to these exact hosts are automatically approved across tasks and workers in this repository. Any path and port are allowed; subdomains and
+            shell commands are not. URLs are agent-reported; rules do not enforce redirect destinations or sandbox network access.</p>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Saved fetch-domain approval rules">
+                <thead>
+                <tr>
+                    <th scope="col">Domain</th>
+                    <th scope="col" class="table-actions">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for domain in allowed_fetch_domains %}
+                    <tr class="summary-task-row">
+                        <td><code>{{ domain }}</code></td>
+                        <td class="table-actions">
+                            <form method="post" action="{% url 'remove_fetch_domain' %}">
+                                {% csrf_token %}
+                                <button type="submit" name="domain" value="{{ domain }}" class="secondary" aria-label="Remove {{ domain }}">Remove</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr class="summary-task-row">
+                        <td colspan="2">No fetch domains allowed. Save a domain from an eligible permission request.</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <section class="card">
+        <h2>Saved repository read/search permissions</h2>
+        <p>These settings are retained for existing configuration but are not applied to worker runs. The launcher cannot validate another machine's filesystem paths;
+            approve worker permission requests manually.</p>
+        <p class="automation-paused" role="note">This is an approval convenience, not repository isolation or a sandbox. ACP servers are trusted; reported locations and
+            kinds are agent-supplied metadata, and reads may expose secrets.</p>
+        <form method="post" action="{% url 'set_safe_operations' %}">
+            {% csrf_token %}
+            {% if allow_safe_operations %}
+                <button type="submit" name="allow_safe_operations" value="false" class="secondary">Disable automatic safe read/search approvals</button>
+            {% else %}
+                <button type="submit" name="allow_safe_operations" value="true">Enable automatic safe read/search approvals</button>
+            {% endif %}
+            <span class="muted">Stored setting: {{ allow_safe_operations|yesno:"enabled,disabled" }}. Inactive for worker runs.</span>
+        </form>
+        <h3>Additional allowed paths</h3>
+        <p>Allow only paths you trust the agent to read. Directory entries include all descendants; file entries allow only that file. Symlinks are checked against their
+            resolved targets, including virtualenv executables. Saving paths does not enable automatic approvals or approve an already pending request.</p>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Additional allowed paths">
+                <thead>
+                <tr>
+                    <th scope="col">Path</th>
+                    <th scope="col">Kind</th>
+                    <th scope="col" class="table-actions">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for entry in safe_read_paths %}
+                    <tr class="summary-task-row">
+                        <td><code>{{ entry.path }}</code></td>
+                        <td>{{ entry.kind|capfirst }}</td>
+                        <td class="table-actions">
+                            <form method="post" action="{% url 'remove_safe_read_path' %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="path" value="{{ entry.path }}">
+                                <input type="hidden" name="kind" value="{{ entry.kind }}">
+                                <button type="submit" class="secondary" aria-label="Remove {{ entry.path }}">Remove</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr class="summary-task-row">
+                        <td colspan="3">No additional paths allowed.</td>
+                    </tr>
+                {% endfor %}
+                <tr class="summary-task-row">
+                    <td>
+                        <form id="add-safe-read-path" method="post" action="{% url 'set_safe_read_paths' %}">
+                            {% csrf_token %}
+                            {{ safe_read_paths_form.non_field_errors }}
+                            <label class="sr-only" for="{{ safe_read_paths_form.safe_read_paths.id_for_label }}">{{ safe_read_paths_form.safe_read_paths.label }}</label>
+                            {{ safe_read_paths_form.safe_read_paths }}
+                            <p class="muted"
+                               id="{{ safe_read_paths_form.safe_read_paths.id_for_label }}_helptext">{{ safe_read_paths_form.safe_read_paths.help_text }}</p>
+                            {{ safe_read_paths_form.safe_read_paths.errors }}
+                        </form>
+                    </td>
+                    <td></td>
+                    <td class="table-actions">
+                        <button type="submit" form="add-safe-read-path">Add path</button>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <section class="card">
+        <h2>Saved MCP tool approval rules</h2>
+        <p>Rules apply across tasks and workers. Names are agent-reported, not independently verified, and the same server name may refer to different tools on different
+            workers. An entire server can include tools that execute commands or change files.</p>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Saved MCP tool approval rules">
+                <thead>
+                <tr>
+                    <th scope="col">Server</th>
+                    <th scope="col">Tool</th>
+                    <th scope="col">Kind mismatch</th>
+                    <th scope="col" class="table-actions">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for rule in allowed_mcp_tools %}
+                    <tr class="summary-task-row">
+                        <td><code>{{ rule.server }}</code></td>
+                        <td>{% if rule.tool %}<code>{{ rule.tool }}</code>{% else %}All tools{% endif %}</td>
+                        <td>{% if rule.kindMismatch %}Original kind: {{ rule.kindMismatch.origin }} · Permission kind:
+                            {{ rule.kindMismatch.permission }}{% if rule.kindMismatch.intermediate %} · Update kind:
+                                {{ rule.kindMismatch.intermediate }}{% endif %}{% else %}—{% endif %}</td>
+                        <td class="table-actions">
+                            <form method="post" action="{% url 'remove_mcp_rule' %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="server" value="{{ rule.server }}">
+                                {% if rule.tool %}
+                                    <input type="hidden" name="scope" value="tool">
+                                    <input type="hidden" name="tool" value="{{ rule.tool }}">
+                                {% else %}
+                                    <input type="hidden" name="scope" value="server">
+                                {% endif %}
+                                {% if rule.kindMismatch %}
+                                    <input type="hidden" name="kind_mismatch" value="{{ rule.kindMismatch.origin }}:{{ rule.kindMismatch.permission }}">
+                                    {% if rule.kindMismatch.intermediate %}<input type="hidden" name="intermediate_kind" value="{{ rule.kindMismatch.intermediate }}">
+                                    {% endif %}
+                                {% endif %}
+                                <button type="submit" class="secondary" aria-label="Remove {% if rule.tool %}{{ rule.server }}-
+                                    {{ rule.tool }}{% else %}all tools on {{ rule.server }}{% endif %}{% if rule.kindMismatch %}, {{ rule.kindMismatch.origin }} to
+                                    {{ rule.kindMismatch.permission }}{% if rule.kindMismatch.intermediate %} via {{ rule.kindMismatch.intermediate }}{% endif %}{% endif %}">
+                                    Remove
+                                </button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr class="summary-task-row">
+                        <td colspan="4">No MCP tools allowed. Save a rule from an eligible permission request.</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <section class="card">
+        <h2>Saved command-prefix approval rules</h2>
+        <p>Local and worker rules are separate; worker rules apply to all workers.</p>
+        <p class="automation-paused" role="note">Commands can execute project code and modify files, even when they look like tests. The command is agent-reported and not
+            independently verified; this is not a sandbox.</p>
+        <h3>Worker rules</h3>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Worker command-prefix rules">
+                <thead>
+                <tr>
+                    <th scope="col">Command prefix</th>
+                    <th scope="col" class="table-actions">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for prefix in worker_allowed_command_prefixes %}
+                    <tr class="summary-task-row">
+                        <td><code>{{ prefix }}</code></td>
+                        <td class="table-actions">
+                            <form method="post" action="{% url 'remove_command_prefix' %}">
+                                {% csrf_token %}
+                                <input type="hidden" name="scope" value="worker">
+                                <button type="submit" name="prefix" value="{{ prefix }}" class="secondary" aria-label="Remove worker rule {{ prefix }}">Remove</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr class="summary-task-row">
+                        <td colspan="2">No worker command prefixes allowed.</td>
+                    </tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <h3>Local rules</h3>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list index-task-list" aria-label="Local command-prefix rules">
+                <thead>
+                <tr>
+                    <th scope="col">Command prefix</th>
+                    <th scope="col" class="table-actions">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for prefix in allowed_command_prefixes %}
+                    <tr class="summary-task-row">
+                        <td><code>{{ prefix }}</code></td>
+                        <td class="table-actions">
+                            <form method="post" action="{% url 'remove_command_prefix' %}">
+                                {% csrf_token %}
+                                <button type="submit" name="prefix" value="{{ prefix }}" class="secondary" aria-label="Remove local rule {{ prefix }}">Remove</button>
+                            </form>
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr class="summary-task-row">
+                        <td colspan="2">No command prefixes allowed. Save one from an eligible permission request.</td>
+                    </tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <h3>Command path-access rules</h3>
+        <p>These additionally allow path-access requests from matching commands, including paths outside trusted directories. Removing a command rule also removes its
+            path-access rule; removing a path-access rule leaves its command rule.</p>
+        {% for scope, prefixes in command_path_rules.items %}
+            <h4>{{ scope|capfirst }}</h4>
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="{{ scope|capfirst }} command path-access rules">
+                    <thead>
+                    <tr>
+                        <th scope="col">Command prefix</th>
+                        <th scope="col" class="table-actions">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for prefix in prefixes %}
+                        <tr class="summary-task-row">
+                            <td><code>{{ prefix }}</code></td>
+                            <td class="table-actions">
+                                <form method="post" action="{% url 'remove_command_prefix' %}">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="scope" value="{{ scope }}">
+                                    <input type="hidden" name="kind" value="path">
+                                    <button type="submit" name="prefix" value="{{ prefix }}" class="secondary"
+                                            aria-label="Remove {{ scope }} path-access rule {{ prefix }}">Remove
+                                    </button>
+                                </form>
+                            </td>
+                        </tr>
+                    {% empty %}
+                        <tr class="summary-task-row">
+                            <td colspan="2">No {{ scope }} command path-access prefixes allowed.</td>
+                        </tr>{% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% empty %}<p>No command path-access prefixes allowed.</p>{% endfor %}
+    </section>
 {% endblock %}

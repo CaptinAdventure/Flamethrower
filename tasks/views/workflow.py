@@ -1,6 +1,5 @@
 import hashlib
 import hmac
-
 from django.contrib import messages
 from django.db import connection, transaction
 from django.db.models import F
@@ -8,13 +7,13 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
+from .api_support import action_error
+from .detail import task_detail
 from ..acp import AcpUnavailable, create_run
-from ..automation import gate_advance_stage, workflow_action_blocked, workflow_continue_block_reason
+from ..automation import gate_advance_stage, retire_epic_testing, workflow_action_blocked, workflow_continue_block_reason
 from ..forms import GateDecisionForm, RecommendationForm, ReworkForm, StageForm
 from ..models import AgentRun, Approval, GateDecision, Task
 from ..recommendations import final_agent_report, recommendation_evidence
-from .api_support import action_error
-from .detail import task_detail
 
 
 def completed_developer_run(task, run):
@@ -100,6 +99,7 @@ def approve_plan(request, task_id, *, actor="human"):
         continue_automatic_task(task_id)
     return redirect("task_detail", task_id=task_id)
 
+
 @require_POST
 def continue_task(request, task_id):
     form = StageForm(request.POST)
@@ -109,6 +109,7 @@ def continue_task(request, task_id):
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"]):
             return render(request, "tasks/error.html", {"message": "The task changed. Reload before continuing the workflow."}, status=409)
+        retire_epic_testing(task)
         current_run = task.runs.first()
         reason = workflow_continue_block_reason(task, current_run)
         if reason:
@@ -120,6 +121,7 @@ def continue_task(request, task_id):
 
     continue_automatic_task(task_id)
     return redirect("task_detail", task_id=task_id)
+
 
 @require_POST
 def advance_stage(request, task_id):
@@ -136,7 +138,8 @@ def advance_stage(request, task_id):
             if reason:
                 return action_error(request, reason, 409)
         if workflow_action_blocked(task):
-            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before making a manual decision."}, status=409)
+            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before making a manual decision."},
+                          status=409)
         if task.stage == Task.Stage.DRAFT:
             next_stage = Task.Stage.ARCHITECT
         elif task.stage == Task.Stage.DEVELOPER:
@@ -180,7 +183,8 @@ def refuse_developer(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if workflow_action_blocked(task):
-            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before making a manual decision."}, status=409)
+            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before making a manual decision."},
+                          status=409)
         previous = task.runs.first()
         if not completed_developer_run(task, previous) or task.status != Task.Status.READY or task.finished:
             return render(request, "tasks/error.html", {"message": "No current completed Developer run is available for refusal."}, status=409)
@@ -232,16 +236,16 @@ def start_run(request, task_id):
             if not epic_gate_ready(task):
                 return action_error(request, "Finish or abandon all epic tasks before integration gates.", 409)
             if task.gate_decisions.filter(
-                stage=task.stage, task_version=task.version, work_cycle=task.work_cycle, advanced=False,
+                    stage=task.stage, task_version=task.version, work_cycle=task.work_cycle, advanced=False,
             ).exists():
                 return action_error(request, "Reconcile the epic breakdown before rerunning this gate.", 409)
         if workflow_action_blocked(task):
             return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before starting a manual run."}, status=409)
         if (
-            not version_form.is_valid() or task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"])
-            or task.approval_state != Task.ApprovalState.PLAN_APPROVED or task.finished
-            or task.status != Task.Status.READY
-            or task.stage not in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW)
+                not version_form.is_valid() or task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"])
+                or task.approval_state != Task.ApprovalState.PLAN_APPROVED or task.finished
+                or task.status != Task.Status.READY
+                or task.stage not in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW)
         ):
             return render(request, "tasks/error.html", {"message": "Approve the current request and plan and reload the current stage before starting."}, status=409)
         if completed_developer_run(task, task.runs.first()):
@@ -250,7 +254,7 @@ def start_run(request, task_id):
             stage=Task.Stage.TESTING, task_version=task.version, work_cycle=task.work_cycle,
         ).first()
         context = task.rework_note if task.stage == Task.Stage.DEVELOPER else ""
-        if task.stage == Task.Stage.REVIEW and testing_decision:
+        if task.kind == Task.Kind.TASK and task.stage == Task.Stage.REVIEW and testing_decision:
             source = "Agent-reported" if testing_decision.automatic else "MCP agent-recorded" if testing_decision.recorded_by == "mcp" else "Human-recorded"
             context = f"{source} testing result: {testing_decision.get_result_display()}\nEvidence: {testing_decision.evidence}\nWaiver: {testing_decision.waiver or 'None'}"
         try:
@@ -273,10 +277,12 @@ def start_run(request, task_id):
         run.save(update_fields=["status", "error", "finished_at"])
     return redirect("task_detail", task_id=task_id)
 
+
 @require_POST
 def finish_task(request, task_id):
     get_object_or_404(Task, pk=task_id)
     return render(request, "tasks/error.html", {"message": "Record the current gate result before finishing."}, status=409)
+
 
 def save_gate_decision(task, form, source_run=None, *, actor="human"):
     """Record the gate decision; return an error message, or "" when saved."""
@@ -289,8 +295,8 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
         if advance and form.cleaned_data["result"] != GateDecision.Result.PASSED:
             return "An epic can only advance with a passed result; it cannot be waived."
         if advance and task.gate_decisions.filter(
-            stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
-            result=GateDecision.Result.FAILED, advanced=False,
+                stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
+                result=GateDecision.Result.FAILED, advanced=False,
         ).exists():
             return "This epic failed the gate. Amend or add child tasks before passing it."
     else:
@@ -363,6 +369,7 @@ def record_gate(request, task_id, *, actor="human"):
             return action_error(request, error, 409)
     return gate_saved_response(request, task, form)
 
+
 @require_POST
 def accept_recommendation(request, task_id):
     form = RecommendationForm(request.POST)
@@ -371,23 +378,24 @@ def accept_recommendation(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if workflow_action_blocked(task):
-            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before accepting a recommendation manually."}, status=409)
+            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before accepting a recommendation manually."},
+                          status=409)
         run = task.runs.first()
         if (
-            task.stage not in (Task.Stage.TESTING, Task.Stage.REVIEW)
-            or not run or run.pk != form.cleaned_data["run_id"]
-            or run.stage != task.stage or run.status != AgentRun.Status.COMPLETED
-            or run.task_version != task.version or run.work_cycle != task.work_cycle
+                task.stage not in (Task.Stage.TESTING, Task.Stage.REVIEW)
+                or not run or run.pk != form.cleaned_data["run_id"]
+                or run.stage != task.stage or run.status != AgentRun.Status.COMPLETED
+                or run.task_version != task.version or run.work_cycle != task.work_cycle
         ):
             return render(request, "tasks/error.html", {"message": "This recommendation is no longer current. Reload the task."}, status=409)
         report = final_agent_report(list(run.events.all()))
         digest = hashlib.sha256(report["text"].encode("utf-8")).hexdigest()
         recommendation = report["recommendation"]
         if (
-            not hmac.compare_digest(digest, form.cleaned_data["report_hash"])
-            or not recommendation
-            or recommendation["result"] != GateDecision.Result.PASSED
-            or recommendation["recommendation"] != "advance"
+                not hmac.compare_digest(digest, form.cleaned_data["report_hash"])
+                or not recommendation
+                or recommendation["result"] != GateDecision.Result.PASSED
+                or recommendation["recommendation"] != "advance"
         ):
             return render(request, "tasks/error.html", {"message": "The agent did not provide a current passing recommendation to accept."}, status=409)
         decision_form = GateDecisionForm({
@@ -402,6 +410,7 @@ def accept_recommendation(request, task_id):
             return render(request, "tasks/error.html", {"message": error}, status=409)
     return gate_saved_response(request, task, decision_form)
 
+
 @require_POST
 def return_to_developer(request, task_id):
     form = ReworkForm(request.POST)
@@ -412,7 +421,8 @@ def return_to_developer(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if workflow_action_blocked(task):
-            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before requesting manual rework."}, status=409)
+            return render(request, "tasks/error.html", {"message": "The workflow is already advancing. Wait for it to pause before requesting manual rework."},
+                          status=409)
         if task.stage not in (Task.Stage.TESTING, Task.Stage.REVIEW):
             return render(request, "tasks/error.html", {"message": "Rework is only available from Testing or Review."}, status=409)
         if task.kind == Task.Kind.EPIC:
@@ -440,6 +450,7 @@ def return_to_developer(request, task_id):
 
     continue_automatic_task(task_id)
     return redirect("task_detail", task_id=task_id)
+
 
 @require_POST
 @transaction.atomic

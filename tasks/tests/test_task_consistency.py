@@ -49,6 +49,55 @@ class TaskConsistencyTests(TestCase):
 
 
 class TaskConsistencyMigrationTests(TransactionTestCase):
+    def test_retiring_epic_testing_preserves_running_work_and_history(self):
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        previous = [("tasks", "0031_task_consistency")]
+        try:
+            executor.migrate(previous)
+            apps = executor.loader.project_state(previous).apps
+            old_task = apps.get_model("tasks", "Task")
+            old_run = apps.get_model("tasks", "AgentRun")
+            old_event = apps.get_model("tasks", "RunEvent")
+            old_gate = apps.get_model("tasks", "GateDecision")
+            epic = old_task.objects.create(
+                title="Waiting Epic", request="r", kind="epic", stage="testing",
+                approval_state="plan_approved", automatic_pause_reason="Inspect historical findings",
+            )
+            queued = old_run.objects.create(task=epic, stage="testing", task_version=0, status="pending")
+            completed = old_run.objects.create(task=epic, stage="testing", task_version=0, status="completed")
+            old_event.objects.create(run=completed, kind="message", content="Historical testing report")
+            gate = old_gate.objects.create(
+                task=epic, stage="testing", task_version=0, result="failed", evidence="Historical finding",
+            )
+            protected = []
+            for status in ("running", "interrupted"):
+                task = old_task.objects.create(title=status, request="r", kind="epic", stage="testing")
+                run = old_run.objects.create(task=task, stage="testing", task_version=0, status=status)
+                protected.append((task.pk, run.pk, status))
+            child = old_task.objects.create(title="Child task", request="r", stage="testing")
+            MigrationExecutor(connection).migrate(latest)
+            epic = Task.objects.get(pk=epic.pk)
+            self.assertEqual((epic.stage, epic.automatic_pause_reason), (
+                "review", "Inspect historical findings",
+            ))
+            from ..models import AgentRun, GateDecision
+
+            queued = AgentRun.objects.get(pk=queued.pk)
+            self.assertEqual(queued.status, AgentRun.Status.CANCELLED)
+            self.assertIsNotNone(queued.finished_at)
+            self.assertTrue(queued.events.filter(kind="status").exists())
+            self.assertTrue(AgentRun.objects.get(pk=completed.pk).events.filter(
+                content="Historical testing report",
+            ).exists())
+            self.assertEqual(GateDecision.objects.get(pk=gate.pk).evidence, "Historical finding")
+            for task_id, run_id, status in protected:
+                self.assertEqual(Task.objects.get(pk=task_id).stage, "testing")
+                self.assertEqual(AgentRun.objects.get(pk=run_id).status, status)
+            self.assertEqual(Task.objects.get(pk=child.pk).stage, "testing")
+        finally:
+            MigrationExecutor(connection).migrate(latest)
+
     def test_legacy_completion_and_routing_survive_forward_and_reverse_migration(self):
         executor = MigrationExecutor(connection)
         latest = executor.loader.graph.leaf_nodes()

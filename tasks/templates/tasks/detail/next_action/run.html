@@ -7,7 +7,8 @@
         <p>Sessions are held by:</p>
         <ul>
             {% for holder in pending_acp_holders %}
-                <li>{% if holder.task_id %}<a href="{% url 'task_detail' holder.task_id %}#next-action">#{{ holder.task_id }} {{ holder.task.title }}</a>{% else %}<a href="{% url 'project_run_detail' holder.pk %}">Project run #{{ holder.pk }}</a>{% endif %} — {{ holder.get_status_display }}</li>
+                <li>{% if holder.task_id %}<a href="{% url 'task_detail' holder.task_id %}#next-action">#{{ holder.task_id }} {{ holder.task.title }}</a>{% else %}
+                    <a href="{% url 'project_run_detail' holder.pk %}">Project run #{{ holder.pk }}</a>{% endif %} — {{ holder.get_status_display }}</li>
             {% endfor %}
         </ul>
     {% endif %}
@@ -55,8 +56,10 @@
 
                 <p>Agent-provided details may be incomplete. Permissions do not sandbox the agent.</p>
                 {% if permission.tool_call.originToolCall.kind == "execute" %}
-                    <p>This request originated from a shell command. Allowing it permits the entire command; directory rules apply only to future read/search operations.</p>
-                    {% if permission.tool_call.originToolCall.rawInput.command %}<p>Command: <code>{{ permission.tool_call.originToolCall.rawInput.command }}</code></p>{% endif %}
+                    <p>This request originated from a shell command. Allowing it permits the entire command; directory rules apply only to future read/search
+                        operations.</p>
+                    {% if permission.tool_call.originToolCall.rawInput.command %}<p>Command: <code>{{ permission.tool_call.originToolCall.rawInput.command }}</code></p>
+                    {% endif %}
                 {% endif %}
             </div>
             <aside class="permission-actions" aria-label="Permission actions">
@@ -77,23 +80,32 @@
                         <input type="hidden" name="fetch_domain" value="{{ fetch_approval_domain }}">
                         <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ fetch_approval_domain }}</button>
                     </form>
-                    <p>Allow this request once and automatically approve future HTTP/HTTPS fetches to this exact host across tasks and workers in this repository. Any path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; this rule does not enforce redirect destinations or sandbox network access. Remove saved domains in <a href="{% url 'permission_settings' %}">permission settings</a>.</p>
+                    <p>Allow this request once and automatically approve future HTTP/HTTPS fetches to this exact host across tasks and workers in this repository. Any
+                        path and port are allowed; subdomains and shell commands are not. URLs are agent-reported; this rule does not enforce redirect destinations or
+                        sandbox network access. Remove saved domains in <a href="{% url 'permission_settings' %}">permission settings</a>.</p>
                 {% endif %}
                 {% if mcp_approval_tool %}
-                    <p>Allow this request once and save a rule across tasks and ACP endpoints. Tool names and arguments are agent-reported, not independently verified; the same server name may refer to different tools on different workers. An entire server may include tools that execute commands or change files.</p>
+                    <p>Allow this request once and save a rule across tasks and ACP endpoints. Tool names and arguments are agent-reported, not independently verified;
+                        the same server name may refer to different tools on different workers. An entire server may include tools that execute commands or change
+                        files.</p>
                     {% if mcp_kind_mismatch %}
-                        <p>The original tool reports <code>{{ mcp_kind_mismatch.origin }}</code>, and the permission reports <code>{{ mcp_kind_mismatch.permission }}</code>{% if mcp_kind_mismatch.intermediate %}; an update also reported <code>{{ mcp_kind_mismatch.intermediate }}</code>{% endif %}. This rule applies only to those reported kinds; existing rules remain unchanged. These kinds are not independently verified.</p>
+                        <p>The original tool reports <code>{{ mcp_kind_mismatch.origin }}</code>, and the permission reports
+                            <code>{{ mcp_kind_mismatch.permission }}</code>{% if mcp_kind_mismatch.intermediate %}; an update also reported
+                                <code>{{ mcp_kind_mismatch.intermediate }}</code>{% endif %}. This rule applies only to those reported kinds; existing rules remain
+                            unchanged. These kinds are not independently verified.</p>
                     {% endif %}
                     <form method="post" action="{% url 'resolve_permission' permission.id %}" class="permission-option">
                         {% csrf_token %}
                         <input type="hidden" name="mcp_scope" value="tool">
-                        <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ mcp_approval_tool.server }}-{{ mcp_approval_tool.tool }}</button>
+                        <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always
+                            allow {{ mcp_approval_tool.server }}-{{ mcp_approval_tool.tool }}</button>
                         <small>Any arguments for this tool</small>
                     </form>
                     <form method="post" action="{% url 'resolve_permission' permission.id %}" class="permission-option">
                         {% csrf_token %}
                         <input type="hidden" name="mcp_scope" value="server">
-                        <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow all tools on {{ mcp_approval_tool.server }}</button>
+                        <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow all tools
+                            on {{ mcp_approval_tool.server }}</button>
                         <small>Any tool and arguments reported for this server</small>
                     </form>
                 {% endif %}
@@ -111,21 +123,28 @@
                     {% endfor %}
                 {% endif %}
                 {% if command_approval_commands %}
-                    <p>Saved command rules apply across tasks {% if command_approval_worker %}and all workers{% else %}for local runs{% endif %}. Any matching arguments are allowed; interpreters can execute arbitrary code, read secrets, or change files. Agent-reported commands and executable paths are not independently verified. This is not a sandbox.</p>
-                    {% if command_approval_path_access %}<p>Saving these prefixes also automatically allows future path-access requests from matching commands, including access outside trusted directories.</p>{% endif %}
+                    <p>Saved command rules apply across tasks {% if command_approval_worker %}and all workers{% else %}for local runs{% endif %}. Any matching arguments
+                        are allowed; interpreters can execute arbitrary code, read secrets, or change files. Agent-reported commands and executable paths are not
+                        independently verified. This is not a sandbox.</p>
+                    {% if command_approval_path_access %}
+                        <p>Saving these prefixes also automatically allows future path-access requests from matching commands, including access outside trusted
+                            directories.</p>{% endif %}
                     {% if command_approval_commands|length == 1 %}
                         <form method="post" action="{% url 'resolve_permission' permission.id %}" class="permission-option">
                             {% csrf_token %}
                             <input type="hidden" name="command_prefix" value="{{ command_approval_commands.0.executable }}">
                             {% if command_approval_path_access %}<input type="hidden" name="command_path_access" value="true">{% endif %}
-                            <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always allow {{ command_approval_commands.0.executable }}</button>
+                            <button type="submit" name="option" value="{{ directory_approval_option.optionId }}">Always
+                                allow {{ command_approval_commands.0.executable }}</button>
                             <small>Allow this request once and save the executable prefix</small>
                         </form>
                     {% endif %}
                     <details>
                         <summary>Always allow command prefixes</summary>
                         <p>Allow the entire request once and save the selected prefixes.</p>
-                        <p>Use complete unquoted arguments from the beginning of each command; clear a field to avoid saving that prefix. Commands joined by <code>&amp;&amp;</code>, <code>||</code>, or a pipe (<code>|</code>) are automatically approved only if every part matches a saved prefix. Other shell operators and expansions require manual approval, except inside single quotes or quoted <code>$PWD</code>.</p>
+                        <p>Use complete unquoted arguments from the beginning of each command; clear a field to avoid saving that prefix. Commands joined by <code>&amp;&amp;</code>,
+                            <code>||</code>, or a pipe (<code>|</code>) are automatically approved only if every part matches a saved prefix. Other shell operators and
+                            expansions require manual approval, except inside single quotes or quoted <code>$PWD</code>.</p>
                         <form method="post" action="{% url 'resolve_permission' permission.id %}">
                             {% csrf_token %}
                             {% if command_approval_path_access %}<input type="hidden" name="command_path_access" value="true">{% endif %}

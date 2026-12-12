@@ -16,8 +16,8 @@ class AcpEndpointForm(forms.ModelForm):
     def clean(self):
         data = super().clean()
         if (
-            self.instance.pk and "worker_id" in self.changed_data
-            and self.instance.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                self.instance.pk and "worker_id" in self.changed_data
+                and self.instance.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
         ):
             self.add_error(None, "Resolve active and interrupted runs before changing the worker ID.")
         return data

@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0029_task_brave_mode'),
     ]
@@ -38,6 +37,8 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='task',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('model_endpoint__isnull', True), ('model_id', '')), models.Q(models.Q(('model_id', ''), _negated=True), ('model_endpoint__isnull', False)), _connector='OR'), name='task_model_selection_consistent'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('model_endpoint__isnull', True), ('model_id', '')),
+                                                                 models.Q(models.Q(('model_id', ''), _negated=True), ('model_endpoint__isnull', False)), _connector='OR'),
+                                              name='task_model_selection_consistent'),
         ),
     ]

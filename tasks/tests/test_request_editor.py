@@ -60,10 +60,10 @@ class InlineTaskRequestTests(TestCase):
 
     def test_invalid_or_stale_submissions_do_not_change_request(self):
         for value, versions, expected in (
-            ("   ", {}, 400),
-            ("Changed", {"version": "bad"}, 400),
-            ("Changed", {"version": 1}, 409),
-            ("Changed", {"stage_version": 1}, 409),
+                ("   ", {}, 400),
+                ("Changed", {"version": "bad"}, 400),
+                ("Changed", {"version": 1}, 409),
+                ("Changed", {"stage_version": 1}, 409),
         ):
             with self.subTest(value=value, versions=versions):
                 response = self.save_request(value, **versions)

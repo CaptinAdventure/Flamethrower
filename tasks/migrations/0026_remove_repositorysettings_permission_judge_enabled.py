@@ -2,7 +2,6 @@ from django.db import migrations
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ("tasks", "0025_repositorysettings_permission_judge_enabled"),
     ]

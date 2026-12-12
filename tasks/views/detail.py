@@ -13,10 +13,10 @@ from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
 from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
-from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
-from ..network_permissions import reported_fetch_domain
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
+from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
+from ..network_permissions import reported_fetch_domain
 from ..questions import QuestionForm
 from ..recommendations import final_agent_report, format_architect_plan, recommendation_evidence
 from ..similarity import settings_instance, suggestions, work_type_suggestion
@@ -24,12 +24,12 @@ from ..similarity import settings_instance, suggestions, work_type_suggestion
 
 def task_link_context(task, *, manage_links=False):
     linked_tasks = [
-        {"link": link, "description": link.link_type.outward_description, "other": link.target}
-        for link in task.outgoing_links.select_related("link_type", "target__work_type").order_by("link_type__name", "target__title", "target_id")
-    ] + [
-        {"link": link, "description": link.link_type.inward_description, "other": link.source}
-        for link in task.incoming_links.select_related("link_type", "source__work_type").order_by("link_type__name", "source__title", "source_id")
-    ]
+                       {"link": link, "description": link.link_type.outward_description, "other": link.target}
+                       for link in task.outgoing_links.select_related("link_type", "target__work_type").order_by("link_type__name", "target__title", "target_id")
+                   ] + [
+                       {"link": link, "description": link.link_type.inward_description, "other": link.source}
+                       for link in task.incoming_links.select_related("link_type", "source__work_type").order_by("link_type__name", "source__title", "source_id")
+                   ]
     linked_task_groups = {}
     for item in linked_tasks:
         item["actions"] = [{
@@ -88,8 +88,8 @@ def run_attention_context(current_run, question_form=None, question_form_questio
         if question and not current_run.cancel_requested and question_form is None:
             question_form = QuestionForm(question.schema, prefix="answer")
         if question and (
-            question.source == "fallback"
-            or question.message.startswith("The agent did not provide a recognized completion or question.")
+                question.source == "fallback"
+                or question.message.startswith("The agent did not provide a recognized completion or question.")
         ):
             fallback_review = True
             events = list(current_run.events.filter(created_at__lte=question.created_at))
@@ -111,7 +111,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
             directory_approval_option = next((
                 option for option in permission.options
                 if option.get("kind") == "allow_once"
-                and isinstance(option.get("optionId"), str) and option["optionId"]
+                   and isinstance(option.get("optionId"), str) and option["optionId"]
             ), None)
             if directory_approval_option:
                 repository_settings = RepositorySettings.objects.get(pk=1)
@@ -194,7 +194,8 @@ def _workflow_steps(task):
         (Task.Stage.ARCHITECT, "Architect"),
         *(([(Task.Stage.BREAKDOWN, "Breakdown"), (Task.Stage.IMPLEMENTATION, "Implementation")]
            if task.kind == Task.Kind.EPIC else [(Task.Stage.DEVELOPER, "Dev")])),
-        (Task.Stage.TESTING, "Testing"),
+        *(([(Task.Stage.TESTING, "Testing")] if task.kind == Task.Kind.TASK else
+           [(Task.Stage.TESTING, "Testing (legacy)")] if task.stage == Task.Stage.TESTING else [])),
         *(([(Task.Stage.REVIEW, "Review")] if task.kind == Task.Kind.EPIC or task.stage == Task.Stage.REVIEW else [])),
         (Task.Stage.FINISHED, "Done"),
     ]
@@ -241,9 +242,9 @@ def _architect_context(task, stage_initial, architect_refinement_form):
 
 def _current_gate_report(task, current_run):
     if not (
-        current_run and current_run.status == AgentRun.Status.COMPLETED
-        and current_run.stage == task.stage and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
-        and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
+            current_run and current_run.status == AgentRun.Status.COMPLETED
+            and current_run.stage == task.stage and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
+            and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
     ):
         return None
     report = final_agent_report(list(current_run.events.all()))
@@ -305,7 +306,8 @@ def _gate_initial_values(stage_initial, latest_decision, current_report, workflo
     return gate_initial, rework_initial
 
 
-def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None, conversation_form=None, settings_forms=None):
+def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None,
+                conversation_form=None, settings_forms=None):
     from .breakdown import current_breakdown
     from .conversations import conversation_context, task_conversation
     from .settings import task_settings_context
@@ -355,21 +357,21 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     epic_swimlanes = _epic_swimlanes(children) if task.kind == Task.Kind.EPIC else None
     children_active = any(item["run_status"] for lane in epic_swimlanes or () for item in lane["children"])
     show_next_action_request = (
-        not current_run_active
-        and not (current_run and current_run.status == AgentRun.Status.INTERRUPTED)
-        and not task.finished
-        and task.status == Task.Status.READY
-        and (
-            task.stage == Task.Stage.DRAFT
-            or (task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.DRAFT)
-        )
+            not current_run_active
+            and not (current_run and current_run.status == AgentRun.Status.INTERRUPTED)
+            and not task.finished
+            and task.status == Task.Status.READY
+            and (
+                    task.stage == Task.Stage.DRAFT
+                    or (task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.DRAFT)
+            )
     )
     can_approve_request = (
-        task.stage in (Task.Stage.DRAFT, Task.Stage.ARCHITECT)
-        and task.approval_state == Task.ApprovalState.DRAFT
-        and task.status == Task.Status.READY
-        and not task.finished
-        and not task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+            task.stage in (Task.Stage.DRAFT, Task.Stage.ARCHITECT)
+            and task.approval_state == Task.ApprovalState.DRAFT
+            and task.status == Task.Status.READY
+            and not task.finished
+            and not task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
     )
     return render(request, "tasks/detail.html", {
         "task": task,

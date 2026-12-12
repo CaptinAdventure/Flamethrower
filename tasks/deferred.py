@@ -1,6 +1,5 @@
 import json
 import re
-
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -80,7 +79,8 @@ def parse_deferred_tasks(text):
     return tasks, ""
 
 
-def _create_reported_tasks(run, tasks):
+def create_run_deferred_tasks(run, tasks):
+    """Create drafts while the caller holds the source run's transactional lock."""
     existing = list(run.deferred_tasks.values_list("position", flat=True))
     if len(existing) + len(tasks) > 20:
         raise ValueError("A run may create at most 20 deferred tasks.")
@@ -104,8 +104,8 @@ def handle_deferred_block(run_id, text):
     ))
     # Legacy final reports are processed atomically with run completion instead.
     if not mixed and not text.rstrip().endswith(END) and (
-        "END_FLAMETHROWER_DEVELOPER_COMPLETE" in lines
-        or "END_FLAMETHROWER_GATE_RECOMMENDATION" in lines
+            "END_FLAMETHROWER_DEVELOPER_COMPLETE" in lines
+            or "END_FLAMETHROWER_GATE_RECOMMENDATION" in lines
     ):
         return None
     tasks, warning = parse_deferred_tasks(text)
@@ -125,7 +125,7 @@ def handle_deferred_block(run_id, text):
         else:
             try:
                 with transaction.atomic():
-                    created = _create_reported_tasks(run, tasks)
+                    created = create_run_deferred_tasks(run, tasks)
                 result = {"tasks": [
                     {"taskId": item.pk, "relationship": spec[2]} for item, spec in zip(created, tasks)
                 ]}
@@ -178,7 +178,7 @@ def complete_run(run_id, stop_reason):
         if tasks and not warning:
             try:
                 with transaction.atomic():
-                    _create_reported_tasks(run, tasks)
+                    create_run_deferred_tasks(run, tasks)
             except ValidationError as error:
                 AgentRun.objects.filter(pk=run_id).update(deferred_tasks_warning="; ".join(error.messages))
                 Task.objects.filter(pk=run.task_id, automatic_pause_reason="").update(

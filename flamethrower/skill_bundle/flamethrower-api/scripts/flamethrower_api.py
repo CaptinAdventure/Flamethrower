@@ -12,7 +12,6 @@ import sys
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-
 METHODS = ("GET", "POST", "PATCH", "DELETE")
 
 
@@ -31,13 +30,13 @@ def read_record(project):
     except (UnicodeError, json.JSONDecodeError) as error:
         raise ValueError("Invalid runtime record.") from error
     if (
-        not isinstance(record, dict)
-        or set(record) != {"application", "pid", "port", "token"}
-        or record["application"] != "flamethrower"
-        or type(record["pid"]) is not int or record["pid"] <= 0
-        or type(record["port"]) is not int or not 1 <= record["port"] <= 65535
-        or not isinstance(record["token"], str)
-        or not re.fullmatch(r"[A-Za-z0-9_-]{32,}", record["token"])
+            not isinstance(record, dict)
+            or set(record) != {"application", "pid", "port", "token"}
+            or record["application"] != "flamethrower"
+            or type(record["pid"]) is not int or record["pid"] <= 0
+            or type(record["port"]) is not int or not 1 <= record["port"] <= 65535
+            or not isinstance(record["token"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{32,}", record["token"])
     ):
         raise ValueError("Invalid runtime record; start or restart Flamethrower for this project.")
     return record
@@ -93,8 +92,8 @@ def call(project, method, endpoint, payload=None):
     parts = urlsplit(endpoint)
     decoded_path = unquote(parts.path)
     if (
-        parts.scheme or parts.netloc or parts.fragment or not decoded_path.startswith("/api/")
-        or any(segment in (".", "..") for segment in decoded_path.split("/"))
+            parts.scheme or parts.netloc or parts.fragment or not decoded_path.startswith("/api/")
+            or any(segment in (".", "..") for segment in decoded_path.split("/"))
     ):
         raise ValueError("Expected a relative /api/ path without a fragment or traversal.")
     endpoint = quote(parts.path, safe="/%:@-._~")
@@ -115,9 +114,9 @@ def call(project, method, endpoint, payload=None):
         hashlib.sha256,
     ).hexdigest()
     if (
-        not isinstance(health, dict) or health.get("pid") != record["pid"]
-        or not isinstance(health.get("project_proof"), str)
-        or not hmac.compare_digest(health["project_proof"].encode("utf-8"), expected.encode("ascii"))
+            not isinstance(health, dict) or health.get("pid") != record["pid"]
+            or not isinstance(health.get("project_proof"), str)
+            or not hmac.compare_digest(health["project_proof"].encode("utf-8"), expected.encode("ascii"))
     ):
         raise ValueError("The server does not match this project and runtime record; restart Flamethrower for this project.")
     return curl_json(record["port"], method, endpoint, payload, record["token"])

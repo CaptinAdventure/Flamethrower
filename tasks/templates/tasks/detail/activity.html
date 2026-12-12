@@ -6,7 +6,8 @@
     </h2>
 
     {% if run.error %}<p role="alert">{{ run.error }}</p>{% endif %}
-    {% if run.acp_endpoint %}<p>ACP endpoint: <a href="{% url 'acp_detail' run.acp_endpoint.pk %}">{{ run.acp_endpoint.name }} ({{ run.acp_endpoint.address }})</a></p>{% endif %}
+    {% if run.acp_endpoint %}
+        <p>ACP endpoint: <a href="{% url 'acp_detail' run.acp_endpoint.pk %}">{{ run.acp_endpoint.name }} ({{ run.acp_endpoint.address }})</a></p>{% endif %}
     {% if run.session_id %}<p class="muted">Session: {{ run.session_id }}</p>{% endif %}
 
     <h3>ACP-reported usage</h3>
@@ -31,9 +32,13 @@
 
     {% if deferred_tasks %}
         <h3>Agent-created draft tasks</h3>
-        <div class="summary-task-list-scroll"><table class="summary-task-list" aria-label="Agent-created draft tasks">{% include "tasks/components/task_row_header.html" %}<tbody>
-            {% for item in deferred_tasks %}{% include "tasks/components/task_row.html" with task=item.task only %}{% endfor %}
-        </tbody></table></div>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list" aria-label="Agent-created draft tasks">{% include "tasks/components/task_row_header.html" %}
+                <tbody>
+                {% for item in deferred_tasks %}{% include "tasks/components/task_row.html" with task=item.task only %}{% endfor %}
+                </tbody>
+            </table>
+        </div>
         <p class="muted">These drafts require human review and approval before execution.</p>
     {% endif %}
 
@@ -74,7 +79,9 @@
             <div class="markdown">{{ event.content|render_markdown }}</div>
         {% elif event.kind == "thought" %}
             <details>
-                <summary>Agent thinking · Recorded <time datetime="{{ event.created_at|utc|date:'c' }}">{{ event.created_at|utc|date:"Y-m-d H:i:s" }} UTC</time></summary>
+                <summary>Agent thinking · Recorded
+                    <time datetime="{{ event.created_at|utc|date:'c' }}">{{ event.created_at|utc|date:"Y-m-d H:i:s" }} UTC</time>
+                </summary>
                 <div class="markdown">{{ event.content|render_markdown }}</div>
             </details>
         {% elif event.summary %}

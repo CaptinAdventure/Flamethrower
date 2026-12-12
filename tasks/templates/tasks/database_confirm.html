@@ -1,28 +1,43 @@
 {% extends "tasks/base.html" %}
 {% block title %}Confirm database maintenance · Flamethrower{% endblock %}
 {% block content %}
-<section class="card">
-  {% if operation == "cleanup" %}
-    <h1>Confirm history cleanup</h1>
-    <p>Eligible history older than {{ cutoff }} will be permanently removed. Related run records are removed even if they are newer than the cutoff. Usage records and credit reports will change; retained references listed below will be cleared.</p>
-    <div class="summary-task-list-scroll"><table class="summary-task-list index-task-list" aria-label="Cleanup preview">
-      <thead><tr><th scope="col">Record</th><th scope="col">Count</th></tr></thead>
-      <tbody>{% for label, count in counts %}<tr class="summary-task-row"><td>{{ label }}</td><td>{{ count }}</td></tr>{% endfor %}</tbody>
-    </table></div>
-    <p>Back up the database first. This cannot be undone. If the eligible records change, the preview must be repeated.</p>
-    <form method="post" action="{% url 'database_maintenance' %}">
-      {% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
-      <div class="field"><label for="cleanup-confirmation">Type DELETE to confirm</label><input id="cleanup-confirmation" name="confirmation" required autocomplete="off"></div>
-      <button type="submit" name="action" value="cleanup" class="danger">Delete history</button>
-      <a href="{% url 'database_settings' %}">Cancel</a>
-    </form>
-  {% else %}
-    <h1>Confirm database {{ operation }}</h1>
-    <p>{% if operation == "compact" %}VACUUM rebuilds the database and may require substantial temporary disk space.{% else %}SQLite may update query-planner statistics.{% endif %} The operation may wait for or block other database activity. Back up the database first.</p>
-    <form method="post" action="{% url 'database_maintenance' %}">
-      {% csrf_token %}<button type="submit" name="action" value="{{ operation }}">Confirm {{ operation }}</button>
-      <a href="{% url 'database_settings' %}">Cancel</a>
-    </form>
-  {% endif %}
-</section>
+    <section class="card">
+        {% if operation == "cleanup" %}
+            <h1>Confirm history cleanup</h1>
+            <p>Eligible history older than {{ cutoff }} will be permanently removed. Related run records are removed even if they are newer than the cutoff. Usage records
+                and credit reports will change; retained references listed below will be cleared.</p>
+            <div class="summary-task-list-scroll">
+                <table class="summary-task-list index-task-list" aria-label="Cleanup preview">
+                    <thead>
+                    <tr>
+                        <th scope="col">Record</th>
+                        <th scope="col">Count</th>
+                    </tr>
+                    </thead>
+                    <tbody>{% for label, count in counts %}
+                        <tr class="summary-task-row">
+                            <td>{{ label }}</td>
+                            <td>{{ count }}</td>
+                        </tr>{% endfor %}</tbody>
+                </table>
+            </div>
+            <p>Back up the database first. This cannot be undone. If the eligible records change, the preview must be repeated.</p>
+            <form method="post" action="{% url 'database_maintenance' %}">
+                {% csrf_token %}<input type="hidden" name="token" value="{{ token }}">
+                <div class="field"><label for="cleanup-confirmation">Type DELETE to confirm</label><input id="cleanup-confirmation" name="confirmation" required
+                                                                                                          autocomplete="off"></div>
+                <button type="submit" name="action" value="cleanup" class="danger">Delete history</button>
+                <a href="{% url 'database_settings' %}">Cancel</a>
+            </form>
+        {% else %}
+            <h1>Confirm database {{ operation }}</h1>
+            <p>{% if operation == "compact" %}VACUUM rebuilds the database and may require substantial temporary disk space.{% else %}SQLite may update query-planner
+                statistics.{% endif %} The operation may wait for or block other database activity. Back up the database first.</p>
+            <form method="post" action="{% url 'database_maintenance' %}">
+                {% csrf_token %}
+                <button type="submit" name="action" value="{{ operation }}">Confirm {{ operation }}</button>
+                <a href="{% url 'database_settings' %}">Cancel</a>
+            </form>
+        {% endif %}
+    </section>
 {% endblock %}

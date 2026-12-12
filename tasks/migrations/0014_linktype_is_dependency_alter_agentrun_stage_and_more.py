@@ -8,7 +8,6 @@ def mark_blocks_dependency(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0013_task_kind_task_parent_task_task_no_self_parent'),
     ]
@@ -23,16 +22,22 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='agentrun',
             name='stage',
-            field=models.CharField(choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'), ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished'), ('project', 'Project')], default='developer', max_length=16),
+            field=models.CharField(
+                choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'),
+                         ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished'), ('project', 'Project')], default='developer', max_length=16),
         ),
         migrations.AlterField(
             model_name='gatedecision',
             name='stage',
-            field=models.CharField(choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'), ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished')], max_length=16),
+            field=models.CharField(
+                choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'),
+                         ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished')], max_length=16),
         ),
         migrations.AlterField(
             model_name='task',
             name='stage',
-            field=models.CharField(choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'), ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished')], default='draft', max_length=16),
+            field=models.CharField(
+                choices=[('draft', 'Draft'), ('architect', 'Architect'), ('breakdown', 'Breakdown'), ('implementation', 'Implementation'), ('developer', 'Developer'),
+                         ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished')], default='draft', max_length=16),
         ),
     ]

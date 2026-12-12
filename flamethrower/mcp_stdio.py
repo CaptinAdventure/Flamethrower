@@ -5,12 +5,11 @@ import http.client
 import json
 import math
 import os
+import psutil
 import secrets
 import time
-from pathlib import Path
-
-import psutil
 from mcp.server.fastmcp import FastMCP
+from pathlib import Path
 
 if __package__:
     from .api_routes import operation_request
@@ -78,9 +77,9 @@ def call_api(endpoint, data, *, method="POST"):
             record["token"].encode("ascii"), f"{record['pid']}:{challenge}".encode("ascii"), hashlib.sha256,
         ).hexdigest()
         if (
-            not isinstance(health, dict) or health.get("pid") != record["pid"]
-            or not isinstance(health.get("proof"), str)
-            or not hmac.compare_digest(health["proof"].encode("utf-8"), proof.encode("ascii"))
+                not isinstance(health, dict) or health.get("pid") != record["pid"]
+                or not isinstance(health.get("proof"), str)
+                or not hmac.compare_digest(health["proof"].encode("utf-8"), proof.encode("ascii"))
         ):
             raise RuntimeError("The process at the recorded port is not the expected Flamethrower instance.")
         return request_json(connection, endpoint, data, {"Authorization": f"Bearer {record['token']}"}, method=method)
@@ -95,7 +94,8 @@ def call_api(endpoint, data, *, method="POST"):
 
 @server.tool()
 def create_deferred_task(title: str, request: str, source_task_id: int | None = None) -> dict:
-    """Create an unapproved deferred draft. Optionally link it to an existing source task."""
+    """Create an unapproved deferred draft. Managed task runs automatically link it to their current task;
+    source_task_id must be omitted or match that task. Otherwise, optionally link it to an existing source task."""
     return task_operation("create_deferred_task", title=title, request=request, source_task_id=source_task_id)
 
 
@@ -172,8 +172,8 @@ def wait_for_task_reply(task_id: int, nickname: str, comment_id: int, timeout: f
 
 @server.tool()
 def propose_external_work(
-    task_id: int, version: int, stage_version: int, events: list[dict[str, str]],
-    testing: dict[str, str], review: dict[str, str] | None = None,
+        task_id: int, version: int, stage_version: int, events: list[dict[str, str]],
+        testing: dict[str, str], review: dict[str, str] | None = None,
 ) -> dict:
     """Propose external work for human review; this never changes task state.
 
@@ -253,8 +253,8 @@ def list_architect_check_investigations(task_id: int, check_id: int, limit: int 
 
 @server.tool()
 def get_architect_check_text(
-    task_id: int, check_id: int, field: str, decision_id: int | None = None,
-    run_id: int | None = None, limit: int = 10000, offset: int = 0,
+        task_id: int, check_id: int, field: str, decision_id: int | None = None,
+        run_id: int | None = None, limit: int = 10000, offset: int = 0,
 ) -> dict:
     """Read check text in character-offset pages.
 
@@ -306,8 +306,8 @@ def find_similar_tasks(task_id: int, limit: int = 20, offset: int = 0) -> dict:
 
 @server.tool()
 def create_task(
-    title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic",
-    parent_id: int | None = None, parent_version: int | None = None, parent_stage_version: int | None = None,
+        title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic",
+        parent_id: int | None = None, parent_version: int | None = None, parent_stage_version: int | None = None,
 ) -> dict:
     """Create an unapproved Epic or Task. For an Epic child, provide the parent's current revisions."""
     return task_operation(
@@ -318,8 +318,8 @@ def create_task(
 
 @server.tool()
 def update_task(
-    task_id: int, version: int, stage_version: int,
-    title: str | None = None, request: str | None = None, plan: str | None = None,
+        task_id: int, version: int, stage_version: int,
+        title: str | None = None, request: str | None = None, plan: str | None = None,
 ) -> dict:
     """Edit a task using current revisions. Changes may invalidate prior approvals; active runs block edits."""
     return task_operation(
@@ -330,8 +330,8 @@ def update_task(
 
 @server.tool()
 def update_task_metadata(
-    task_id: int, version: int, stage_version: int, status: str | None = None,
-    severity: str | None = None, work_type_id: int | None = None, blocked_reason: str | None = None,
+        task_id: int, version: int, stage_version: int, status: str | None = None,
+        severity: str | None = None, work_type_id: int | None = None, blocked_reason: str | None = None,
 ) -> dict:
     """Update status, severity, work type, or blocking reason using current revisions."""
     return task_operation(
@@ -393,8 +393,8 @@ def accept_architect_plan(task_id: int, version: int, stage_version: int, run_id
 
 @server.tool()
 def record_task_gate(
-    task_id: int, version: int, stage_version: int, result: str, evidence: str,
-    action: str, waiver: str = "",
+        task_id: int, version: int, stage_version: int, result: str, evidence: str,
+        action: str, waiver: str = "",
 ) -> dict:
     """Record a Testing or Review decision as an MCP agent. Advancing may start another run.
 

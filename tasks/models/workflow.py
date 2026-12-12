@@ -1,5 +1,4 @@
 import ipaddress
-
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -87,8 +86,10 @@ class Approval(models.Model):
     class Meta:
         ordering = ["-created_at", "-id"]
 
+
 class AgentRun(models.Model):
     PROJECT = "project"
+
     class ProjectMode(models.TextChoices):
         INQUIRY = "inquiry", "Inquiry"
         PLANNING = "planning", "Create and organize work"
@@ -255,6 +256,7 @@ class GateDecision(models.Model):
     class Meta:
         ordering = ["-id"]
 
+
 class RunEvent(models.Model):
     run = models.ForeignKey(AgentRun, related_name="events", on_delete=models.CASCADE)
     kind = models.CharField(max_length=64)
@@ -289,6 +291,7 @@ class AgentLinkProposal(models.Model):
             models.CheckConstraint(condition=~Q(source=models.F("target")), name="proposal_no_self"),
             models.UniqueConstraint(fields=["run", "source", "target", "link_type"], name="proposal_unique_per_run"),
         ]
+
 
 class PermissionRequest(models.Model):
     run = models.ForeignKey(AgentRun, related_name="permissions", on_delete=models.CASCADE)

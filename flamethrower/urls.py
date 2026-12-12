@@ -1,12 +1,11 @@
 import re
-
 from django.contrib import admin
 from django.urls import path
 
 from tasks import local_api, views
 from tasks.views import breakdown
-from .api_routes import RESOURCES
 from . import skill_views
+from .api_routes import RESOURCES
 
 urlpatterns = [
     path("admin/", admin.site.urls),

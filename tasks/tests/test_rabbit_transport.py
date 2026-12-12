@@ -1,27 +1,26 @@
+import aio_pika
 import asyncio
 import json
 import os
 import sys
 import uuid
+from acp.interfaces import Client
+from asgiref.sync import async_to_sync, sync_to_async
 from datetime import datetime, timedelta, timezone
+from django.db import connection, connections
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase
+from django.urls import reverse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase, TestCase as UnitTestCase, skipUnless
 from unittest.mock import patch
 
-import aio_pika
-from acp.interfaces import Client
-from asgiref.sync import async_to_sync, sync_to_async
-from django.db import connection, connections
-from django.db.migrations.executor import MigrationExecutor
-from django.test import TestCase
-from django.urls import reverse
-
 from flamethrower.api_routes import RESOURCES, operation_request
 from flamethrower.rabbit_transport import WorkerCapacityUnavailable, connect_worker, open_worker, worker_queue
 from flamethrower.rabbit_worker import RabbitWorker, run_worker
 from ..forms import AcpEndpointForm
-from ..models import AcpEndpoint, AgentRun, LinkType, RepositorySettings, RunEvent, Task, TaskLink
+from ..models import AcpEndpoint, AgentRun, DeferredTask, LinkType, RepositorySettings, RunEvent, Task, TaskLink
 from ..rabbit_gateway import READ_OPERATIONS, conversation_request
 
 
@@ -113,9 +112,9 @@ class RabbitEndpointTests(TestCase):
         endpoint = form.save()
         self.assertEqual(endpoint.address, "RabbitMQ worker demo.mac")
         for changes, field in (
-            ({"name": "Duplicate"}, "worker_id"),
-            ({"worker_id": "bad/id"}, "worker_id"),
-            ({"worker_id": "other", "session_limit": 0}, "session_limit"),
+                ({"name": "Duplicate"}, "worker_id"),
+                ({"worker_id": "bad/id"}, "worker_id"),
+                ({"worker_id": "other", "session_limit": 0}, "session_limit"),
         ):
             with self.subTest(changes=changes):
                 invalid = AcpEndpointForm({**data, **changes})
@@ -285,19 +284,112 @@ class RabbitConversationTests(TestCase):
         self.run.save(update_fields=["task", "stage"])
         self.assertEqual(self.operation("get_task", task_id=self.task.pk)[0], 200)
         self.assertEqual(self.call("POST", "participants/", {})[0], 403)
+        self.assertEqual(self.operation("create_deferred_task", title="Later", request="Separate work")[0], 403)
+
+    def test_managed_mcp_can_create_reviewable_drafts_for_its_current_task(self):
+        before = (self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state)
+        for source in (None, self.task.pk):
+            with self.subTest(source=source):
+                status, result = self.operation(
+                    "create_deferred_task", title=" Document the ABI ", request=" Separate documentation work ",
+                    source_task_id=source,
+                )
+                self.assertEqual(status, 201, result)
+                draft = Task.objects.get(pk=result["id"])
+                self.assertEqual((draft.title, draft.request), ("Document the ABI", "Separate documentation work"))
+                self.assertEqual((draft.status, draft.stage), (Task.Status.NON_ACCEPTED, Task.Stage.DRAFT))
+                self.assertFalse(draft.approvals.exists())
+                self.assertFalse(draft.runs.exists())
+                self.assertEqual(
+                    (draft.deferred_origin.source_run_id, draft.deferred_origin.source_task_id),
+                    (self.run.pk, self.task.pk),
+                )
+                self.assertEqual(result["source_task_id"], self.task.pk)
+                self.assertTrue(TaskLink.objects.filter(
+                    source=self.task, target=draft, link_type__name="Relates",
+                ).exists())
+                self.assertTrue(self.run.events.filter(kind="task protocol", content__contains=draft.title).exists())
+        self.assertEqual(list(self.run.deferred_tasks.values_list("position", flat=True)), [0, 1])
+        self.task.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual((self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state), before)
+        self.assertEqual(self.run.status, AgentRun.Status.RUNNING)
+
+    def test_managed_drafts_reject_invalid_inputs_and_other_sources_without_partial_writes(self):
+        other = Task.objects.create(title="Other", request="r")
+        for values, expected in (
+                ({"title": "Later", "request": "r", "source_task_id": other.pk}, 403),
+                ({"title": "Later", "request": "r", "source_task_id": True}, 400),
+                ({"title": "", "request": "r"}, 400),
+                ({"title": "Later", "request": "r", "source_run_id": self.run.pk}, 400),
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(self.operation("create_deferred_task", **values)[0], expected)
+        for endpoint, payload in (
+                ("/api/tasks/deferred/?extra=1", {"title": "Later", "request": "r"}),
+                ("/api/tasks/deferred/", None),
+                ("/api/tasks/deferred/", {"title": "Later", "request": "r" * 65536}),
+        ):
+            with self.subTest(endpoint=endpoint, payload_size=len(str(payload))):
+                self.assertEqual(conversation_request(self.run.pk, {
+                    "method": "POST", "endpoint": endpoint, "payload": payload,
+                })[0], 400)
+        self.assertFalse(DeferredTask.objects.exists())
+        self.assertEqual(Task.objects.count(), 2)
+        self.assertFalse(TaskLink.objects.exists())
+
+    def test_mcp_and_response_blocks_share_the_twenty_draft_limit(self):
+        from ..deferred import handle_deferred_block
+
+        self.operation("create_deferred_task", title="First", request="Separate work")
+        report = {"tasks": [{"title": f"Later {index}", "request": "Separate work"} for index in range(19)]}
+        handle_deferred_block(
+            self.run.pk, "FLAMETHROWER_DEFERRED_TASKS\n" + json.dumps(report) + "\nEND_FLAMETHROWER_DEFERRED_TASKS",
+        )
+        self.assertEqual(self.run.deferred_tasks.count(), 20)
+        status, result = self.operation("create_deferred_task", title="Too many", request="Separate work")
+        self.assertEqual(status, 400)
+        self.assertIn("at most 20", result["error"])
+        self.assertEqual(self.run.deferred_tasks.count(), 20)
+
+    def test_mcp_drafts_are_rechecked_before_creation_after_cancellation_or_revision_changes(self):
+        original_get = AgentRun.objects.select_related
+
+        def cancel_after_initial_read(*args, **kwargs):
+            queryset = original_get(*args, **kwargs)
+            original = queryset.get
+
+            def get(*args, **kwargs):
+                run = original(*args, **kwargs)
+                AgentRun.objects.filter(pk=run.pk).update(cancel_requested=True)
+                return run
+
+            queryset.get = get
+            return queryset
+
+        with patch.object(AgentRun.objects, "select_related", side_effect=cancel_after_initial_read):
+            self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 403)
+        AgentRun.objects.filter(pk=self.run.pk).update(cancel_requested=False)
+        for field in ("version", "work_cycle"):
+            Task.objects.filter(pk=self.task.pk).update(**{field: 1})
+            self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 409)
+            Task.objects.filter(pk=self.task.pk).update(**{field: 0})
+        AgentRun.objects.filter(pk=self.run.pk).update(status=AgentRun.Status.COMPLETED)
+        self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 403)
+        self.assertFalse(DeferredTask.objects.exists())
 
     def test_gateway_validates_read_requests_and_denies_writes(self):
         for endpoint in (
-            "/api/tasks/?limit=1&limit=2", "/api/tasks/?limit=abc",
-            f"/api/tasks/{self.task.pk}/?task_id=1", "/api/tasks/?" + "&".join(["a"] * 1001),
+                "/api/tasks/?limit=1&limit=2", "/api/tasks/?limit=abc",
+                f"/api/tasks/{self.task.pk}/?task_id=1", "/api/tasks/?" + "&".join(["a"] * 1001),
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(conversation_request(self.run.pk, {
                     "method": "GET", "endpoint": endpoint, "payload": None,
                 })[0], 400)
         for endpoint in (
-            "http://example.test/api/tasks/", "//example.test/api/tasks/",
-            "/api/tasks/#fragment", "/api/health/", "/admin/", "/api/unknown/",
+                "http://example.test/api/tasks/", "//example.test/api/tasks/",
+                "/api/tasks/#fragment", "/api/health/", "/admin/", "/api/unknown/",
         ):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(conversation_request(self.run.pk, {
@@ -307,10 +399,10 @@ class RabbitConversationTests(TestCase):
             "method": "GET", "endpoint": "/api/tasks/", "payload": {},
         })[0], 400)
         for method, endpoint in (
-            ("POST", "/api/tasks/"),
-            ("PATCH", f"/api/tasks/{self.task.pk}/"),
-            ("DELETE", f"/api/tasks/{self.task.pk}/links/1/"),
-            ("POST", f"/api/tasks/{self.task.pk}/links/"),
+                ("POST", "/api/tasks/"),
+                ("PATCH", f"/api/tasks/{self.task.pk}/"),
+                ("DELETE", f"/api/tasks/{self.task.pk}/links/1/"),
+                ("POST", f"/api/tasks/{self.task.pk}/links/"),
         ):
             with self.subTest(method=method, endpoint=endpoint):
                 self.assertEqual(conversation_request(self.run.pk, {
@@ -358,9 +450,9 @@ class RabbitConversationTests(TestCase):
 
     def test_gateway_rejects_other_tasks_mutations_and_inactive_runs(self):
         for endpoint in (
-            f"/api/tasks/{self.task.pk + 1}/comments/",
-            f"/api/tasks/{self.task.pk}/request-approval/",
-            "http://example.test/api/tasks/1/comments/",
+                f"/api/tasks/{self.task.pk + 1}/comments/",
+                f"/api/tasks/{self.task.pk}/request-approval/",
+                "http://example.test/api/tasks/1/comments/",
         ):
             with self.subTest(endpoint=endpoint):
                 status, _ = conversation_request(self.run.pk, {

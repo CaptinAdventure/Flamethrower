@@ -7,6 +7,7 @@ class LinkedTaskChoiceField(forms.ModelChoiceField):
     def label_from_instance(self, obj):
         return f"#{obj.pk} - {obj.title}"
 
+
 class TaskLinkForm(forms.Form):
     relation = forms.ChoiceField(label="Relationship")
     target = LinkedTaskChoiceField(label="Task", queryset=Task.objects.none())

@@ -1,6 +1,5 @@
-from django.contrib import messages
 import logging
-
+from django.contrib import messages
 from django.db import connection, transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404, redirect, render
@@ -9,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from ..forms import StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm
-from ..models import AcpEndpoint, AgentRun, Task, WorkerPresence
+from ..models import AcpEndpoint, Task, WorkerPresence
 
 logger = logging.getLogger(__name__)
 
@@ -123,16 +122,17 @@ def set_task_acp(request, task_id):
     if form.is_valid() and revision.is_valid():
         original = get_object_or_404(Task, pk=task_id)
         if (
-            not original.is_stale(**revision.cleaned_data)
-            and persist_task_content(
-                task_id, original, {key: getattr(original, key) for key in ("title", "request", "plan")},
-                **revision.cleaned_data, acp_selection=form.cleaned_data["acp_selection"],
-                selected_acp_endpoint=form.cleaned_data["selected_acp_endpoint"], update_acp=True,
-            )
+                not original.is_stale(**revision.cleaned_data)
+                and persist_task_content(
+            task_id, original, {key: getattr(original, key) for key in ("title", "request", "plan")},
+            **revision.cleaned_data, acp_selection=form.cleaned_data["acp_selection"],
+            selected_acp_endpoint=form.cleaned_data["selected_acp_endpoint"], update_acp=True,
+        )
         ):
             messages.success(request, "ACP selection saved. The task's workflow state is unchanged.")
             return redirect(reverse("task_detail", args=[task.pk]) + "#settings")
-        form.add_error(None, "The task changed or has an active or interrupted run. Reload, finish or cancel active runs, and acknowledge interruptions before changing ACP selection.")
+        form.add_error(None,
+                       "The task changed or has an active or interrupted run. Reload, finish or cancel active runs, and acknowledge interruptions before changing ACP selection.")
         status = 409
     elif not revision.is_valid():
         form.add_error(None, "Invalid task revision. Reload before changing ACP selection.")

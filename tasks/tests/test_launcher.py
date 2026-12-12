@@ -8,10 +8,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from django.test import SimpleTestCase
 from pathlib import Path
 from unittest.mock import patch
-
-from django.test import SimpleTestCase
 
 from flamethrower.launcher import prepare_storage, runtime_record
 

@@ -1,5 +1,4 @@
 import json
-
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import F
@@ -15,9 +14,9 @@ from ..recommendations import final_agent_report
 def current_breakdown(task):
     run = task.runs.first()
     if not (
-        task.kind == Task.Kind.EPIC and task.stage == Task.Stage.BREAKDOWN
-        and run and run.stage == Task.Stage.BREAKDOWN and run.status == AgentRun.Status.COMPLETED
-        and run.task_version == task.version and run.work_cycle == task.work_cycle
+            task.kind == Task.Kind.EPIC and task.stage == Task.Stage.BREAKDOWN
+            and run and run.stage == Task.Stage.BREAKDOWN and run.status == AgentRun.Status.COMPLETED
+            and run.task_version == task.version and run.work_cycle == task.work_cycle
     ):
         return None
     data, error = parse_breakdown(final_agent_report(list(run.events.all()))["text"])
@@ -42,8 +41,8 @@ def submitted_breakdown(request, task):
     """Return the current proposal if the form was rendered for it, otherwise None."""
     proposal = current_breakdown(task)
     if (
-        not proposal or request.POST.get("run_id") != str(proposal["run"].pk)
-        or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
+            not proposal or request.POST.get("run_id") != str(proposal["run"].pk)
+            or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
     ):
         return None
     return proposal
@@ -115,12 +114,12 @@ def reconcile_breakdown(request, task_id):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
         if (
-            task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
-            or task.stage not in (Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
-            or task.status != Task.Status.READY or task.finished
-            or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
-            or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
-            or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
+                or task.stage not in (Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
+                or task.status != Task.Status.READY or task.finished
+                or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
+                or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
         ):
             return render(request, "tasks/error.html", {"message": "Stop and resolve epic and child runs, then reload before reconciling."}, status=409)
         task.stage = Task.Stage.BREAKDOWN
@@ -153,12 +152,12 @@ def revise_plan(request, task_id):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
         if (
-            task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
-            or task.stage not in (Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
-            or task.status != Task.Status.READY or task.finished
-            or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
-            or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
-            or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                task.kind != Task.Kind.EPIC or task.approval_state != Task.ApprovalState.PLAN_APPROVED
+                or task.stage not in (Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION, Task.Stage.TESTING, Task.Stage.REVIEW)
+                or task.status != Task.Status.READY or task.finished
+                or task.is_stale(request.POST.get("version"), request.POST.get("stage_version"))
+                or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+                or task.children.filter(runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
         ):
             return render(request, "tasks/error.html", {"message": "Stop and resolve epic and child runs, then reload before revising the plan."}, status=409)
         task.approval_state = Task.ApprovalState.SCOPE_APPROVED
@@ -176,7 +175,7 @@ def revise_plan(request, task_id):
             automatic_pause_reason=EPIC_CHILD_REVISION_PAUSE,
         )
         Approval.objects.create(task=task, kind=Approval.Kind.STAGE, content=(
-            "Human reopened the approved plan for revision." + (f"\n\n{feedback}" if feedback else "")
+                "Human reopened the approved plan for revision." + (f"\n\n{feedback}" if feedback else "")
         ))
         run = None
         if feedback:

@@ -1,22 +1,21 @@
 import asyncio
 import json
 import socketserver
-from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, Thread, get_ident
-from unittest.mock import patch
-
+from datetime import timedelta
 from django.db import IntegrityError, OperationalError, close_old_connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
+from threading import Barrier, Thread, get_ident
+from unittest.mock import patch
 
+from .fake_worker import open_test_worker, register_test_presence
 from ..acp import AcpUnavailable, create_run, endpoint_status
 from ..agent import run_agent
 from ..agent_scheduler import claim_next_run
 from ..forms import AcpEndpointForm
 from ..models import AcpEndpoint, AgentRun, Task
-from .fake_worker import open_test_worker, register_test_presence
 
 
 class AcpCapacityTests(TestCase):

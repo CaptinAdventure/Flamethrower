@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0014_linktype_is_dependency_alter_agentrun_stage_and_more'),
     ]

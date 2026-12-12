@@ -8,19 +8,19 @@ import sys
 import tempfile
 import time
 import urllib.request
-from pathlib import Path
-from unittest.mock import Mock, patch
-
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from flamethrower import mcp_stdio
 from flamethrower.api_routes import RESOURCES, operation_request
 from ..forms import TaskForm
-from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, DeferredTask, GateDecision, LinkType, PermissionRequest, RunEvent, Task, TaskLink, TaskLinkEvent
 from ..mcp_tasks import OPERATIONS
+from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, DeferredTask, GateDecision, LinkType, \
+    PermissionRequest, RunEvent, Task, TaskLink, TaskLinkEvent
 
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 EXPECTED_TOOLS = {
@@ -134,9 +134,9 @@ class McpApiTests(TestCase):
         url = reverse("api_deferred_tasks")
         headers = {"HTTP_AUTHORIZATION": f"Bearer {TOKEN}"}
         for payload in (
-            {"title": "", "request": "r"}, {"title": "t", "request": " "},
-            {"title": "t", "request": "r", "source_task_id": True},
-            {"title": "t", "request": "r", "extra": 1},
+                {"title": "", "request": "r"}, {"title": "t", "request": " "},
+                {"title": "t", "request": "r", "source_task_id": True},
+                {"title": "t", "request": "r", "extra": 1},
         ):
             with self.subTest(payload=payload):
                 self.assertEqual(self.post_json(url, payload, **headers).status_code, 400)
@@ -155,7 +155,7 @@ class McpApiTests(TestCase):
         self.assertFalse(second["has_more"])
         self.assertEqual(len({first["results"][0]["id"], second["results"][0]["id"]}), 2)
         self.assertEqual(self.client.get(url, {"query": ""}, **headers).status_code, 400)
-        self.assertEqual(self.client.get(url, {"query": "export", "offset": 10**50}, **headers).status_code, 400)
+        self.assertEqual(self.client.get(url, {"query": "export", "offset": 10 ** 50}, **headers).status_code, 400)
 
     def operation(self, name, **data):
         method, url, payload = operation_request(name, data)
@@ -173,7 +173,8 @@ class McpApiTests(TestCase):
         )
         for action in ("resolve_permission", "approve_permission", "set_safe_operations", "set_command_prefixes", "set_mcp_rules", "remove_mcp_rule", "start_run"):
             with self.subTest(action=action):
-                self.assertEqual(self.post_json(f"/api/{action}/", {"permission_id": permission.pk, "option": "allow"}, HTTP_AUTHORIZATION=f"Bearer {TOKEN}").status_code, 404)
+                self.assertEqual(self.post_json(f"/api/{action}/", {"permission_id": permission.pk, "option": "allow"}, HTTP_AUTHORIZATION=f"Bearer {TOKEN}").status_code,
+                                 404)
         permission.refresh_from_db()
         self.assertFalse(permission.resolved)
 
@@ -229,7 +230,7 @@ class McpApiTests(TestCase):
 
         def validate_and_select(form):
             valid = original_is_valid(form)
-            Task.objects.filter(pk=self.source.pk).update( selected_acp_endpoint=endpoint)
+            Task.objects.filter(pk=self.source.pk).update(selected_acp_endpoint=endpoint)
             return valid
 
         with patch.object(TaskForm, "is_valid", validate_and_select):
@@ -315,9 +316,9 @@ class McpApiTests(TestCase):
         self.assertEqual((investigations[0]["run_id"], investigations[0]["status"]), (analyst.pk, "completed"))
         self.assertTrue(investigations[0]["direction_truncated"])
         for field, extra, expected in (
-            ("question", {}, "q"), ("decision_note", {"decision_id": decision.pk}, "n"),
-            ("investigation_direction", {"run_id": analyst.pk}, "d"),
-            ("investigation_answer", {"run_id": analyst.pk}, "a"),
+                ("question", {}, "q"), ("decision_note", {"decision_id": decision.pk}, "n"),
+                ("investigation_direction", {"run_id": analyst.pk}, "d"),
+                ("investigation_answer", {"run_id": analyst.pk}, "a"),
         ):
             result = self.operation("get_architect_check_text", **values, field=field, offset=1000, **extra).json()
             self.assertEqual((result["content"], result["has_more"]), (expected * 500, False))
@@ -332,17 +333,18 @@ class McpApiTests(TestCase):
         self.assertEqual(self.operation("get_run_error", task_id=self.source.pk, run_id=analyst.pk, offset=1000).json()["content"], "e" * 500)
         other = Task.objects.create(title="Other task", request="r")
         for operation, extra in (
-            ("list_architect_checks", {"run_id": architect.pk}),
-            ("get_architect_check", {"check_id": check.pk}),
-            ("list_architect_check_decisions", {"check_id": check.pk}),
-            ("list_architect_check_investigations", {"check_id": check.pk}),
-            ("get_architect_check_text", {"check_id": check.pk, "field": "question"}),
-            ("get_run", {"run_id": analyst.pk}), ("get_run_error", {"run_id": analyst.pk}),
-            ("get_run_event", {"run_id": analyst.pk, "event_id": human.pk}),
+                ("list_architect_checks", {"run_id": architect.pk}),
+                ("get_architect_check", {"check_id": check.pk}),
+                ("list_architect_check_decisions", {"check_id": check.pk}),
+                ("list_architect_check_investigations", {"check_id": check.pk}),
+                ("get_architect_check_text", {"check_id": check.pk, "field": "question"}),
+                ("get_run", {"run_id": analyst.pk}), ("get_run_error", {"run_id": analyst.pk}),
+                ("get_run_event", {"run_id": analyst.pk, "event_id": human.pk}),
         ):
             with self.subTest(operation=operation):
                 self.assertEqual(self.operation(operation, task_id=other.pk, **extra).status_code, 404)
-        self.assertEqual(self.operation("get_architect_check_text", task_id=self.source.pk, check_id=second.pk, field="investigation_answer", run_id=analyst.pk).status_code, 404)
+        self.assertEqual(
+            self.operation("get_architect_check_text", task_id=self.source.pk, check_id=second.pk, field="investigation_answer", run_id=analyst.pk).status_code, 404)
 
     def test_task_approval_history_exposes_recorded_content_without_inferred_actor(self):
         decision = Approval.objects.create(task=self.source, kind=Approval.Kind.PLAN, content="MCP agent approved " + "x" * 1500)
@@ -414,9 +416,9 @@ class McpApiTests(TestCase):
         ])
         Approval.objects.bulk_create([Approval(task=self.source, kind=Approval.Kind.STAGE, content="\U0001f600" * 1500) for _ in range(100)])
         for operation, extra in (
-            ("list_architect_checks", {}),
-            ("list_architect_check_decisions", {"check_id": check.pk}),
-            ("list_task_decisions", {}),
+                ("list_architect_checks", {}),
+                ("list_architect_check_decisions", {"check_id": check.pk}),
+                ("list_task_decisions", {}),
         ):
             response = self.operation(operation, task_id=self.source.pk, limit=100, **extra)
             self.assertEqual(response.status_code, 200)

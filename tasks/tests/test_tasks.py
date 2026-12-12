@@ -1,14 +1,15 @@
 import json
 import tempfile
-from pathlib import Path
-from unittest.mock import patch
-
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import reverse
+from pathlib import Path
+from unittest.mock import patch
 
 from flamethrower.launcher import prepare_storage
 from ..models import AgentQuestion, AgentRun, GateDecision, LinkType, PermissionRequest, RunEvent, Task, TaskLink, TaskLinkEvent
+
+
 class TaskSearchTests(TestCase):
 
     def test_search_filters_title_request_and_plan_across_stages(self):
@@ -136,7 +137,6 @@ class TaskLinkTests(TestCase):
         self.assertEqual(self.client.post(reverse("remove_task_link", args=[self.second.pk, link.pk])).status_code, 302)
         self.assertFalse(TaskLink.objects.filter(pk=link.pk).exists())
 
-
     def test_unlink_can_return_to_the_detail_page(self):
         link = TaskLink.objects.create(
             link_type=LinkType.objects.get(name="Relates"), source=self.first, target=self.second,
@@ -214,9 +214,9 @@ class TaskLinkTests(TestCase):
         link = TaskLink.objects.get()
         client = Client(enforce_csrf_checks=True)
         for url in (
-            reverse("add_task_link", args=[self.first.pk]),
-            reverse("create_linked_task", args=[self.first.pk]),
-            reverse("remove_task_link", args=[self.first.pk, link.pk]),
+                reverse("add_task_link", args=[self.first.pk]),
+                reverse("create_linked_task", args=[self.first.pk]),
+                reverse("remove_task_link", args=[self.first.pk, link.pk]),
         ):
             self.assertEqual(client.post(url, {}).status_code, 403)
         self.assertEqual(TaskLinkEvent.objects.count(), 1)
@@ -232,12 +232,13 @@ class TaskLinkTests(TestCase):
         manager = self.client.get(reverse("task_links", args=[self.first.pk]))
         self.assertEqual(manager["X-Frame-Options"], "SAMEORIGIN")
         for name, data in (
-            ("add_task_link", {"relation": "invalid", "target": self.second.pk}),
-            ("create_linked_task", {"relation": "invalid", "title": "", "request": ""}),
+                ("add_task_link", {"relation": "invalid", "target": self.second.pk}),
+                ("create_linked_task", {"relation": "invalid", "title": "", "request": ""}),
         ):
             response = self.client.post(reverse(name, args=[self.first.pk]), data)
             self.assertEqual(response.status_code, 400)
             self.assertEqual(response["X-Frame-Options"], "SAMEORIGIN")
+
 
 class AdminSiteTests(TestCase):
     def test_admin_requires_authentication(self):
@@ -257,6 +258,7 @@ class AdminSiteTests(TestCase):
         response = self.client.get(reverse("admin:tasks_task_changelist"))
 
         self.assertEqual(response.status_code, 200)
+
 
 class TaskIndexTests(TestCase):
     def test_top_level_tasks_show_direct_child_status_counts(self):
@@ -380,6 +382,7 @@ class TaskIndexTests(TestCase):
         page = self.client.get(reverse("task_list"))
         self.assertContains(page, f'<a href="{reverse("task_detail", args=[child.pk])}">#{child.pk}</a>: Blocked (and 1 more)')
 
+
 class GateRecommendationTests(TestCase):
     def setUp(self):
         self.task = Task.objects.create(
@@ -501,7 +504,6 @@ class GateRecommendationTests(TestCase):
         self.assertIn("34 tests passed", page.context["gate_form"].initial["evidence"])
         self.assertEqual(self.client.post(reverse("accept_recommendation", args=[self.task.pk]), values).status_code, 409)
 
-
     def test_failed_rework_recommendation_returns_to_developer(self):
         run = self.run_with_report(self.recommendation(result="failed", action="rework"))
         from ..automation import continue_automatic_run
@@ -549,6 +551,7 @@ class GateRecommendationTests(TestCase):
         self.run_with_report(self.recommendation())
         self.assertEqual(self.client.post(reverse("accept_recommendation", args=[self.task.pk]), values).status_code, 409)
         self.assertFalse(self.task.gate_decisions.exists())
+
 
 class StorageTests(TestCase):
     def test_creates_ignore_without_changing_existing_records(self):

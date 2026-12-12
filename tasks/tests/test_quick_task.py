@@ -1,7 +1,6 @@
-from unittest.mock import Mock, patch
-
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
+from unittest.mock import Mock, patch
 
 from ..models import Task
 from ..title_generation import UnusableTitleError, generate_title

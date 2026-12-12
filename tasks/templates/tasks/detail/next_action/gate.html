@@ -1,5 +1,20 @@
 {% load markdown_rendering %}
 
+{% if task.kind == "epic" and task.stage == "testing" %}
+    <section class="card">
+        <h2>Epic Testing has been removed</h2>
+        <p>Existing testing history is retained. Resolve any active or interrupted run, then continue to Review without another Testing run.</p>
+        {% if not workflow_continue_block_reason %}
+            <form method="post" action="{% url 'continue_task' task.pk %}">
+                {% csrf_token %}{{ stage_form }}
+                <button type="submit">Continue to Review</button>
+            </form>
+        {% else %}
+            <p role="status">{{ workflow_continue_block_reason }}</p>
+        {% endif %}
+    </section>
+{% endif %}
+
 {% if latest_decision and not latest_decision.automatic or latest_decision and latest_decision.source_run_id != current_report.run.id %}
     <section class="card">
         <h2>Recorded evidence</h2>
@@ -187,7 +202,7 @@
         {% else %}
             <div class="actions">
                 {% if task.kind != "epic" %}<a class="button secondary{% if current_report.recommendation.recommendation == 'rework' %} button-recommended{% endif %}"
-                   href="?next_action=rework#next-action">
+                                               href="?next_action=rework#next-action">
                     Return to Developer
                     {% if current_report.recommendation.recommendation == 'rework' %} (Agent recommended){% endif %}
                 </a>{% endif %}

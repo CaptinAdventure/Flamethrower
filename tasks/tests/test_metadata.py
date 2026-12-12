@@ -1,11 +1,10 @@
-from importlib import import_module
-from types import SimpleNamespace
-from unittest.mock import patch
-
 from django.apps import apps
 from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
+from importlib import import_module
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from ..automation import continue_automatic_task
 from ..models import AcpEndpoint, AgentRun, Task
@@ -34,7 +33,6 @@ class TaskMetadataTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual(self.task.severity, Task.Severity.BLOCKER)
 
-
     def test_severity_levels_save(self):
         for severity in Task.Severity.values:
             with self.subTest(severity=severity):
@@ -50,7 +48,6 @@ class TaskMetadataTests(TestCase):
                 self.task.refresh_from_db()
                 self.assertEqual(self.task.severity, Task.Severity.MAJOR)
 
-
     def test_nonaccepted_requires_explicit_acceptance_before_advancing(self):
         Task.objects.filter(pk=self.task.pk).update(status=Task.Status.NON_ACCEPTED)
         advance = reverse("advance_stage", args=[self.task.pk])
@@ -60,7 +57,6 @@ class TaskMetadataTests(TestCase):
         self.assertEqual(self.client.post(advance, {"version": self.task.version, "stage_version": self.task.stage_version}).status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual(self.task.stage, Task.Stage.ARCHITECT)
-
 
     def test_blocked_needs_reason_and_blocks_advancement_and_runs(self):
         response = self.metadata(status="blocked", blocked_reason="")

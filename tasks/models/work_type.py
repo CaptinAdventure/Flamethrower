@@ -1,7 +1,6 @@
 from django.core.validators import FileExtensionValidator
 from django.db import models
 
-
 DEFAULT_WORK_TYPES = (
     ("Bug", "bug", "A defect or unexpected behavior that needs fixing."),
     ("Enabler", "enabler", "Technical work that supports future delivery."),

@@ -1,5 +1,4 @@
 from datetime import timedelta
-
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone

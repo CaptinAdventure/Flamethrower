@@ -12,11 +12,15 @@
     {% endif %}
     <p class="muted">Suggestions compare titles and requests locally; they are not confirmed relationships.</p>
     {% if suggestions %}
-        <div class="summary-task-list-scroll"><table class="summary-task-list" aria-label="Similar tasks">{% include "tasks/components/task_row_header.html" with show_similarity=True only %}<tbody>
-            {% for item in suggestions %}
-                {% include "tasks/components/task_row.html" with task=item.task actions=item.actions show_similarity=True similarity=item.score csrf_token=csrf_token only %}
-            {% endfor %}
-        </tbody></table></div>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list" aria-label="Similar tasks">{% include "tasks/components/task_row_header.html" with show_similarity=True only %}
+                <tbody>
+                {% for item in suggestions %}
+                    {% include "tasks/components/task_row.html" with task=item.task actions=item.actions show_similarity=True similarity=item.score csrf_token=csrf_token only %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
     {% else %}
         <p>No suggestions currently available.</p>
     {% endif %}

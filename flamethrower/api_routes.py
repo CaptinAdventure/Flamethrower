@@ -1,7 +1,6 @@
 from string import Formatter
 from urllib.parse import urlencode
 
-
 RESOURCES = (
     ("task_search", "tasks/search/", {"GET": "search_task"}),
     ("deferred_tasks", "tasks/deferred/", {"POST": "create_deferred_task"}),

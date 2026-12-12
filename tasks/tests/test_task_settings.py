@@ -1,7 +1,6 @@
-from unittest.mock import patch
-
 from django.test import Client, TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..breakdown import EPIC_CHILD_REVISION_PAUSE
 from ..models import AcpEndpoint, AgentRun, Approval, Task, WorkType

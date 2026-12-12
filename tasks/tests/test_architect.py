@@ -3,18 +3,16 @@ import json
 import re
 import threading
 import time
-from unittest.mock import AsyncMock, MagicMock, call, patch
-from types import SimpleNamespace
-
 from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync
-
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from ..models import AcpEndpoint, AgentRun, Approval, DeferredTask, PermissionRequest, RunEvent, Task
-from .test_agent import FakeACPServer
 from .fake_worker import open_test_worker, register_test_presence
+from .test_agent import FakeACPServer
+from ..models import AcpEndpoint, AgentRun, Approval, DeferredTask, PermissionRequest, RunEvent, Task
 
 
 class ArchitectWorkflowTests(TestCase):
@@ -176,7 +174,6 @@ class ArchitectWorkflowTests(TestCase):
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
         return run, page.context["architect_form"].initial
 
-
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_accepting_proposal_starts_developer_automatically(self, worker):
         run, values = self.proposal()
@@ -236,8 +233,8 @@ class ArchitectWorkflowTests(TestCase):
         run, values = self.proposal()
         for action in ("use_architect_plan", "refine_architect_plan", "abandon_architect_plan"):
             for changes in (
-                {"run_id": run.pk + 1}, {"report_hash": "0" * 64},
-                {"version": self.task.version + 1}, {"stage_version": self.task.stage_version + 1},
+                    {"run_id": run.pk + 1}, {"report_hash": "0" * 64},
+                    {"version": self.task.version + 1}, {"stage_version": self.task.stage_version + 1},
             ):
                 with self.subTest(action=action, changes=changes):
                     self.assertEqual(self.post(action, **{**values, **changes, "feedback": "Change it."}).status_code, 409)
@@ -353,8 +350,8 @@ class StructuredArchitectTests(TestCase):
         body = json.dumps(self.data)
         start, end = "FLAMETHROWER_ARCHITECT_PLAN_JSON", "END_FLAMETHROWER_ARCHITECT_PLAN_JSON"
         for text in (
-            f"Done.\n{start}\n{body}{end}",
-            f"{start}\n```json\n{body}\n```\n{end}\n",
+                f"Done.\n{start}\n{body}{end}",
+                f"{start}\n```json\n{body}\n```\n{end}\n",
         ):
             self.assertEqual(parse_architect_plan(text), (self.data, ""))
         self.assertEqual(parse_architect_plan("No plan here."), (None, ""))
@@ -500,7 +497,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
             "unverified": [{"title": "Check", "question": "Does it work?", "context": "Unknown"}],
         }
         RunEvent.objects.create(run=architect, kind="message", content=(
-            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+                "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
         ))
         complete_run(architect.pk, "end_turn")
         check = architect.architect_checks.get()
@@ -524,7 +521,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
         with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
-            patch("tasks.agent.connect_worker", return_value=connection):
+                patch("tasks.agent.connect_worker", return_value=connection):
             async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
         run.refresh_from_db()
         check.refresh_from_db()
@@ -570,7 +567,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         writer = MagicMock()
         writer.wait_closed = AsyncMock()
         with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
-            patch("tasks.agent.connect_worker", return_value=connection):
+                patch("tasks.agent.connect_worker", return_value=connection):
             async_to_sync(run_agent)(run.pk, "Design it", endpoint.pk, run.stage)
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
@@ -598,7 +595,7 @@ class ArchitectInvestigationSchedulingTests(TransactionTestCase):
             "unverified": [{"title": "Check", "question": "Does it work?", "context": "Unknown"}],
         }
         RunEvent.objects.create(run=architect, kind="message", content=(
-            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
+                "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON"
         ))
         complete_run(architect.pk, "end_turn")
         check = architect.architect_checks.get()
@@ -623,11 +620,13 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         stop, thread = start_scheduler()
+
         def stop_scheduler():
             stop.set()
             wake_scheduler()
             thread.join(timeout=10)
             self.assertFalse(thread.is_alive())
+
         self.addCleanup(stop_scheduler)
 
     def wait_for_worker(self, run):

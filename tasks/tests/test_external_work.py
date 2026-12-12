@@ -1,8 +1,7 @@
 import json
-from unittest.mock import patch
-
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..external_work import ExternalWorkConflict, decide_external_work, propose_external_work
 from ..models import AgentRun, Approval, ArchitectCheck, ArchitectInvestigation, ExternalWorkRecord, GateDecision, Task

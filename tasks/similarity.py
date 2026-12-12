@@ -3,7 +3,6 @@ import json
 import logging
 import math
 import threading
-
 from django.db import close_old_connections
 from django.db.models import F
 
@@ -22,9 +21,9 @@ def settings_instance():
 
 def valid_embedding(vector):
     return (
-        isinstance(vector, list) and len(vector) == 384
-        and all(isinstance(value, (int, float)) and math.isfinite(value) for value in vector)
-        and any(vector)
+            isinstance(vector, list) and len(vector) == 384
+            and all(isinstance(value, (int, float)) and math.isfinite(value) for value in vector)
+            and any(vector)
     )
 
 
@@ -104,8 +103,8 @@ def suggestions(task, config):
     results = []
     for candidate in Task.objects.filter(relates_indexing=Task.IndexingStatus.DONE).select_related("work_type").exclude(pk=task.pk):
         if (
-            candidate.pk in linked_ids or dismissed.get(candidate.pk) == candidate.indexing_revision
-            or candidate.pk == task.parent_id or candidate.parent_id == task.pk
+                candidate.pk in linked_ids or dismissed.get(candidate.pk) == candidate.indexing_revision
+                or candidate.pk == task.parent_id or candidate.parent_id == task.pk
         ):
             continue
         if not candidate.embedding or len(candidate.embedding) != len(task.embedding):

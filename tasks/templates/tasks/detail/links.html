@@ -8,11 +8,15 @@
 
     {% for description, items in linked_task_groups.items %}
         <h3>{{ description }}</h3>
-        <div class="summary-task-list-scroll"><table class="summary-task-list" aria-label="{{ description }}">{% include "tasks/components/task_row_header.html" %}<tbody>
-            {% for item in items %}
-                {% include "tasks/components/task_row.html" with task=item.other actions=item.actions csrf_token=csrf_token only %}
-            {% endfor %}
-        </tbody></table></div>
+        <div class="summary-task-list-scroll">
+            <table class="summary-task-list" aria-label="{{ description }}">{% include "tasks/components/task_row_header.html" %}
+                <tbody>
+                {% for item in items %}
+                    {% include "tasks/components/task_row.html" with task=item.other actions=item.actions csrf_token=csrf_token only %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
     {% empty %}
         <p>No linked tasks.</p>
     {% endfor %}

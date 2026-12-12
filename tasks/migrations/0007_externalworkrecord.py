@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0006_architectcheck_architectcheckdecision_and_more'),
     ]
@@ -23,7 +22,8 @@ class Migration(migrations.Migration):
                 ('source_status', models.CharField(max_length=16)),
                 ('submitted_by', models.CharField(max_length=16)),
                 ('payload', models.JSONField()),
-                ('outcome', models.CharField(choices=[('pending', 'Pending human confirmation'), ('accepted', 'Confirmed'), ('rejected', 'Rejected')], default='pending', max_length=16)),
+                ('outcome', models.CharField(choices=[('pending', 'Pending human confirmation'), ('accepted', 'Confirmed'), ('rejected', 'Rejected')], default='pending',
+                                             max_length=16)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('decided_at', models.DateTimeField(blank=True, null=True)),
                 ('task', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='external_work_records', to='tasks.task')),

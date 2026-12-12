@@ -31,8 +31,8 @@ def execution_block_reason(task):
     if task.parent_id:
         parent = Task.objects.get(pk=task.parent_id)
         if parent.kind == Task.Kind.EPIC and (
-            parent.approval_state != Task.ApprovalState.PLAN_APPROVED or parent.stage != Task.Stage.IMPLEMENTATION
-            or parent.status != Task.Status.READY or parent.automatic_pause_reason
+                parent.approval_state != Task.ApprovalState.PLAN_APPROVED or parent.stage != Task.Stage.IMPLEMENTATION
+                or parent.status != Task.Status.READY or parent.automatic_pause_reason
         ):
             return f"Epic #{parent.pk} is not ready for child work."
         if parent.kind == Task.Kind.EPIC:

@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0002_remove_agentrun_one_active_run_per_acp_and_more'),
     ]
@@ -18,6 +17,9 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='agentrun',
             name='status',
-            field=models.CharField(choices=[('pending', 'Pending'), ('starting', 'Connecting'), ('running', 'Running'), ('waiting', 'Waiting for permission'), ('waiting_answer', 'Waiting for human answer'), ('completed', 'Agent turn complete'), ('interrupted', 'Interrupted — outcome unverified'), ('acknowledged', 'Interruption acknowledged'), ('cancelled', 'Cancelled before dispatch')], default='pending', max_length=32),
+            field=models.CharField(choices=[('pending', 'Pending'), ('starting', 'Connecting'), ('running', 'Running'), ('waiting', 'Waiting for permission'),
+                                            ('waiting_answer', 'Waiting for human answer'), ('completed', 'Agent turn complete'),
+                                            ('interrupted', 'Interrupted — outcome unverified'), ('acknowledged', 'Interruption acknowledged'),
+                                            ('cancelled', 'Cancelled before dispatch')], default='pending', max_length=32),
         ),
     ]

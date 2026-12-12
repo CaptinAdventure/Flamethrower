@@ -30,11 +30,13 @@
         <div class="actions">
             {% if not stale and not run_needs_attention and not status_needs_attention %}
                 <form method="post" action="{% url 'decide_external_work' task.id record.id %}">
-                    {% csrf_token %}<button type="submit" name="action" value="accept">Confirm and finish</button>
+                    {% csrf_token %}
+                    <button type="submit" name="action" value="accept">Confirm and finish</button>
                 </form>
             {% endif %}
             <form method="post" action="{% url 'decide_external_work' task.id record.id %}">
-                {% csrf_token %}<button type="submit" name="action" value="reject" class="secondary">Reject proposal</button>
+                {% csrf_token %}
+                <button type="submit" name="action" value="reject" class="secondary">Reject proposal</button>
             </form>
             <a class="button secondary" href="{% url 'create_external_work' task.id %}?copy={{ record.id }}">Create editable copy</a>
         </div>

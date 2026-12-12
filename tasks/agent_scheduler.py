@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import threading
-
 from django.db import close_old_connections, connection, transaction
 from django.db.models import F, Q
 from django.utils import timezone
@@ -55,9 +54,19 @@ def claim_next_run():
         now = timezone.now()
         discovery = discovery_available()
         for run in AgentRun.objects.select_for_update().filter(
-            status=AgentRun.Status.PENDING, cancel_requested=False,
+                status=AgentRun.Status.PENDING, cancel_requested=False,
         ).filter(Q(dispatch_after__isnull=True) | Q(dispatch_after__lte=now)).select_related("task").order_by("id"):
             task = run.task
+            if task is not None and task.kind == Task.Kind.EPIC and run.stage == Task.Stage.TESTING:
+                run.status = AgentRun.Status.CANCELLED
+                run.error = "Epic Testing was removed; continuing to Review instead."
+                run.finished_at = now
+                run.save(update_fields=["status", "error", "finished_at"])
+                RunEvent.objects.create(run=run, kind="status", content=run.error)
+                from .automation import continue_automatic_task
+
+                transaction.on_commit(lambda task_id=task.pk: continue_automatic_task(task_id))
+                continue
             if task is None and run.stage == AgentRun.PROJECT and not investigation_is_current(run):
                 run.status = AgentRun.Status.CANCELLED
                 run.error = "Pending investigation was not dispatched because its Architect proposal is no longer current."
@@ -72,17 +81,17 @@ def claim_next_run():
 
                 if execution_block_reason(task):
                     continue
-            if task is not None and task.kind == Task.Kind.EPIC and run.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+            if task is not None and task.kind == Task.Kind.EPIC and run.stage == Task.Stage.REVIEW:
                 from .dependencies import epic_gate_ready
 
                 if not epic_gate_ready(task):
                     continue
             if (
-                run.initial_prompt is None or (task is None and run.stage != AgentRun.PROJECT)
-                or (task is not None and (
+                    run.initial_prompt is None or (task is None and run.stage != AgentRun.PROJECT)
+                    or (task is not None and (
                     task.finished or task.status != Task.Status.READY or task.stage != run.stage
                     or task.version != run.task_version or task.work_cycle != run.work_cycle
-                ))
+            ))
             ):
                 run.status = AgentRun.Status.CANCELLED
                 run.error = "Pending run was not dispatched because its prompt or task state is no longer valid."
@@ -140,6 +149,7 @@ def execute_run(run):
                 )
         finally:
             close_old_connections()
+
     thread = threading.Thread(target=work, name=f"agent-run-{run.pk}", daemon=True)
     thread.start()
     return thread

@@ -1,6 +1,5 @@
-from decimal import Decimal
-
 from asgiref.sync import async_to_sync
+from decimal import Decimal
 from django.test import TestCase
 
 from ..agent import RunClient

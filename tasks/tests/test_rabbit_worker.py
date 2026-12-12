@@ -5,9 +5,9 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 
@@ -91,8 +91,8 @@ class RabbitWorkerProtocolTests(TestCase):
         custom = ["/programs/junie.exe", "--acp", "true", "--skip-update-check"]
         self.assertEqual(parse_args([*common, "--command", *custom]).command, custom)
         for arguments in (
-            ["--agent", "unknown"], ["--command"],
-            ["--agent", "junie", "--command", "other"],
+                ["--agent", "unknown"], ["--command"],
+                ["--agent", "junie", "--command", "other"],
         ):
             with self.subTest(arguments=arguments), patch("sys.stderr"), self.assertRaises(SystemExit):
                 parse_args([*common, *arguments])
@@ -233,4 +233,3 @@ class RabbitWorkerGatewayTests(IsolatedAsyncioTestCase):
         await gateway._handle_connection(reader, writer)
         self.assertTrue(writer.output.startswith(b"HTTP/1.1 413 Payload Too Large\r\n"))
         self.assertTrue(writer.closed)
-

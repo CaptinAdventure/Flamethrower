@@ -5,9 +5,11 @@
     <section class="card">
         <h1>Edit {{ field }}</h1>
         {% if field == "request" %}
-            <p>Submitting approves the revised request and starts a new Architect run. The old plan is superseded, and the new plan must be approved before work resumes.</p>
+            <p>Submitting approves the revised request and starts a new Architect run. The old plan is superseded, and the new plan must be approved before work
+                resumes.</p>
         {% else %}
-            <p>Submitting approves this plan and resumes {% if task.kind == "epic" %}Epic breakdown for review{% else %}development{% endif %}. It does not send the task back to the Architect.</p>
+            <p>Submitting approves this plan and resumes {% if task.kind == "epic" %}Epic breakdown for review{% else %}development{% endif %}. It does not send the task
+                back to the Architect.</p>
         {% endif %}
         {% if task.kind == "epic" %}<p>Unfinished child tasks are paused until the revised Epic breakdown is approved.</p>{% endif %}
         {% if block_reason %}<p role="alert">{{ block_reason }}</p>{% endif %}
@@ -18,7 +20,8 @@
             {% for form_field in form %}
                 <div class="field">{{ form_field.label_tag }} {{ form_field }} {{ form_field.errors }}</div>
             {% endfor %}
-            <button type="submit"{% if block_reason %} disabled{% endif %}>{% if field == "request" %}Send back to architect{% else %}Approve plan and resume{% endif %}</button>
+            <button type="submit"{% if block_reason %} disabled{% endif %}>{% if field == "request" %}Send back to architect{% else %}Approve plan and
+                resume{% endif %}</button>
         </form>
     </section>
 {% endblock %}

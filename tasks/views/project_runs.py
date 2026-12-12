@@ -1,21 +1,19 @@
 import json
-
-from django.core.exceptions import ValidationError
-
 from django import forms
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import F
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods, require_POST
 
+from .activity import format_activity
+from .detail import run_attention_context
+from .usage import format_cost_amount
 from ..acp import AcpUnavailable, create_project_run, pending_capacity
 from ..agent_scheduler import wake_scheduler
 from ..models import AcpEndpoint, AgentLinkProposal, AgentRun, LinkType, RunEvent, Task, TaskLink
 from ..recommendations import final_agent_report, project_answer
-from .activity import format_activity
-from .detail import run_attention_context
-from .usage import format_cost_amount
 
 
 class ProjectQuestionForm(forms.Form):
@@ -130,10 +128,10 @@ def decide_project_link(request, proposal_id):
             )}
             link_type = LinkType.objects.select_for_update().get(pk=proposal.link_type_id)
             if (
-                tasks[proposal.source_id].version != proposal.source_version
-                or tasks[proposal.target_id].version != proposal.target_version
-                or link_type.outward_description != proposal.outward_description
-                or link_type.inward_description != proposal.inward_description
+                    tasks[proposal.source_id].version != proposal.source_version
+                    or tasks[proposal.target_id].version != proposal.target_version
+                    or link_type.outward_description != proposal.outward_description
+                    or link_type.inward_description != proposal.inward_description
             ):
                 return render(request, "tasks/error.html", {
                     "message": "The tasks or relationship changed since this proposal. Review and request a new proposal.",

@@ -1,16 +1,18 @@
 <thead{% if not show_child_counts %} class="sr-only"{% endif %}>
-    <tr>
-        <th scope="col">ID</th>
-        <th scope="col">Title</th>
-        {% if show_kind %}<th scope="col">Kind</th>{% endif %}
-        <th scope="col">Stage</th>
-        <th scope="col">Status</th>
-        {% if show_child_counts %}
-            <th scope="col">Pending</th>
-            <th scope="col">Ready</th>
-            <th scope="col">Finished</th>
-        {% endif %}
-        {% if show_similarity %}<th scope="col">Similarity</th>{% endif %}
-        <th scope="col" class="table-actions">Actions</th>
-    </tr>
+<tr>
+    <th scope="col">ID</th>
+    <th scope="col">Title</th>
+    {% if show_kind %}
+        <th scope="col">Kind</th>{% endif %}
+    <th scope="col">Stage</th>
+    <th scope="col">Status</th>
+    {% if show_child_counts %}
+        <th scope="col">Pending</th>
+        <th scope="col">Ready</th>
+        <th scope="col">Finished</th>
+    {% endif %}
+    {% if show_similarity %}
+        <th scope="col">Similarity</th>{% endif %}
+    <th scope="col" class="table-actions">Actions</th>
+</tr>
 </thead>

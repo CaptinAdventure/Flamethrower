@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0004_agentrun_recovery_pending'),
     ]
@@ -28,7 +27,8 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='agentrun',
             name='stage',
-            field=models.CharField(choices=[('draft', 'Draft'), ('architect', 'Architect'), ('developer', 'Developer'), ('testing', 'Testing'), ('review', 'Review'), ('finished', 'Finished'), ('project', 'Project')], default='developer', max_length=16),
+            field=models.CharField(choices=[('draft', 'Draft'), ('architect', 'Architect'), ('developer', 'Developer'), ('testing', 'Testing'), ('review', 'Review'),
+                                            ('finished', 'Finished'), ('project', 'Project')], default='developer', max_length=16),
         ),
         migrations.AlterField(
             model_name='agentrun',
@@ -37,7 +37,9 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='agentrun',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('stage', 'project'), ('task__isnull', True)), models.Q(('task__isnull', False), models.Q(('stage', 'project'), _negated=True)), _connector='OR'), name='run_project_task_consistent'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('stage', 'project'), ('task__isnull', True)),
+                                                                 models.Q(('task__isnull', False), models.Q(('stage', 'project'), _negated=True)), _connector='OR'),
+                                              name='run_project_task_consistent'),
         ),
         migrations.AddField(
             model_name='agentlinkproposal',

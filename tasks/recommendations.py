@@ -1,7 +1,6 @@
 import json
 import re
 
-
 _BLOCK = re.compile(
     r"(?<![A-Za-z0-9_])FLAMETHROWER_GATE_RECOMMENDATION\s*(?=\{)"
     r"(.*?)\s*(?:END_FLAMETHROWER_GATE_RECOMMENDATION)?\s*\Z",
@@ -42,9 +41,9 @@ def question_text(text):
 def developer_complete(text):
     normalized = text.replace("\r\n", "\n").strip()
     return (
-        normalized.endswith(_DEVELOPER_COMPLETE)
-        and unique_marker_lines(normalized, "FLAMETHROWER_DEVELOPER_COMPLETE", "END_FLAMETHROWER_DEVELOPER_COMPLETE")
-        and (normalized == _DEVELOPER_COMPLETE or normalized[-len(_DEVELOPER_COMPLETE) - 1] == "\n")
+            normalized.endswith(_DEVELOPER_COMPLETE)
+            and unique_marker_lines(normalized, "FLAMETHROWER_DEVELOPER_COMPLETE", "END_FLAMETHROWER_DEVELOPER_COMPLETE")
+            and (normalized == _DEVELOPER_COMPLETE or normalized[-len(_DEVELOPER_COMPLETE) - 1] == "\n")
     )
 
 
@@ -54,7 +53,7 @@ def architect_plan(text):
         return format_architect_plan(proposal)
     match = _ARCHITECT_BLOCK.search(text)
     if (
-        not match or not unique_marker_lines(text, "FLAMETHROWER_ARCHITECT_PLAN", "END_FLAMETHROWER_ARCHITECT_PLAN")
+            not match or not unique_marker_lines(text, "FLAMETHROWER_ARCHITECT_PLAN", "END_FLAMETHROWER_ARCHITECT_PLAN")
     ):
         return ""
     return match.group(1).strip()
@@ -164,8 +163,8 @@ def final_agent_report(events):
     work_summary = None
     narrative = ""
     if match and not any(
-        line in ("FLAMETHROWER_GATE_RECOMMENDATION", "END_FLAMETHROWER_GATE_RECOMMENDATION")
-        for line in text[:match.start()].splitlines()
+            line in ("FLAMETHROWER_GATE_RECOMMENDATION", "END_FLAMETHROWER_GATE_RECOMMENDATION")
+            for line in text[:match.start()].splitlines()
     ):
         try:
             data = json.loads(match.group(1))
@@ -194,14 +193,14 @@ def parse_work_summary(data):
         return None
     highlights = data["highlights"]
     if (
-        not valid_text(data["overview"]) or not valid_text(data["limitations"])
-        or not isinstance(highlights, list) or len(highlights) > 6
+            not valid_text(data["overview"]) or not valid_text(data["limitations"])
+            or not isinstance(highlights, list) or len(highlights) > 6
     ):
         return None
     fields = ("title", "detail", "evidence", "how_to_see")
     if not all(
-        isinstance(item, dict) and set(item) == set(fields) and all(valid_text(item[key]) for key in fields)
-        for item in highlights
+            isinstance(item, dict) and set(item) == set(fields) and all(valid_text(item[key]) for key in fields)
+            for item in highlights
     ):
         return None
     return {

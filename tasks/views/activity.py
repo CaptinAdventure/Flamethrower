@@ -99,6 +99,7 @@ def tool_call_summary(tool_call):
                     summary["output"].append(text)
     return summary
 
+
 def format_activity(events):
     formatted = []
     tool_calls = {}
@@ -128,7 +129,7 @@ def format_activity(events):
                         if item["automatic"] else option.get("name", "")
                     )
             elif event.kind == "tool" and isinstance(data, dict) and any(
-                key in data for key in ("toolCallId", "title", "kind", "status", "rawInput", "rawOutput", "content", "locations")
+                    key in data for key in ("toolCallId", "title", "kind", "status", "rawInput", "rawOutput", "content", "locations")
             ):
                 tool_id = data.get("toolCallId")
                 if isinstance(tool_id, str) and tool_id:

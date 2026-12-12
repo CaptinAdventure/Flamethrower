@@ -1,7 +1,6 @@
 import re
 import shlex
 
-
 _COMMAND = re.compile(r"[A-Za-z0-9_./,:=@+\-]+(?:[ \t]+[A-Za-z0-9_./,:=@+\-]+)*", re.ASCII)
 
 
@@ -28,7 +27,7 @@ def _shell_commands(command):
                 quote = None
         elif quote == '"':
             if command[index:index + 4] == "$PWD" and (
-                index + 4 == len(command) or not re.match(r"[A-Za-z0-9_]", command[index + 4], re.ASCII)
+                    index + 4 == len(command) or not re.match(r"[A-Za-z0-9_]", command[index + 4], re.ASCII)
             ):
                 index += 3
             elif char in "$`":
@@ -89,12 +88,12 @@ def reported_command_path_commands(tool_call):
     raw = tool_call.get("rawInput")
     locations = tool_call.get("locations")
     if (
-        tool_call.get("kind") != "read" or not isinstance(origin, dict)
-        or origin.get("kind") != "execute" or "nonReadKind" in origin
-        or not isinstance(origin.get("rawInput"), dict)
-        or not isinstance(raw, dict) or not isinstance(raw.get("path"), str) or not raw["path"]
-        or locations != [{"path": raw["path"]}]
-        or origin.get("title") != origin["rawInput"].get("command")
+            tool_call.get("kind") != "read" or not isinstance(origin, dict)
+            or origin.get("kind") != "execute" or "nonReadKind" in origin
+            or not isinstance(origin.get("rawInput"), dict)
+            or not isinstance(raw, dict) or not isinstance(raw.get("path"), str) or not raw["path"]
+            or locations != [{"path": raw["path"]}]
+            or origin.get("title") != origin["rawInput"].get("command")
     ):
         return None
     return reported_commands(origin)

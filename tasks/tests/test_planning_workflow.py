@@ -1,7 +1,6 @@
-from unittest.mock import patch
-
 from django.test import TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..models import AcpEndpoint, AgentRun, Approval, GateDecision, Task
 
@@ -40,7 +39,6 @@ class PlanningWorkflowTests(TestCase):
         self.assertEqual(list(task.approvals.order_by("id").values_list("kind", flat=True)), ["scope", "plan"])
         self.assertIn("Fix the problem", task.approvals.get(kind="scope").content)
         self.assertIn("Add a check", task.approvals.get(kind="plan").content)
-
 
     def test_plan_edit_requires_reapproval_and_keeps_history(self):
         self.approve(0)

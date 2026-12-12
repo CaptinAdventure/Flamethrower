@@ -1,6 +1,7 @@
 <section class="card" id="edit-request-plan">
     <h2>Revise request or plan</h2>
-    <p>Revising the request starts a new Architect plan. Editing the plan lets you approve it directly and resume {% if task.kind == "epic" %}Epic breakdown{% else %}development{% endif %}.</p>
+    <p>Revising the request starts a new Architect plan. Editing the plan lets you approve it directly and resume {% if task.kind == "epic" %}Epic breakdown{% else %}
+        development{% endif %}.</p>
     {% if current_run_active %}<p>Finish or cancel the active run before revising.</p>{% endif %}
     <div class="actions">
         <a class="button secondary" href="{% url 'edit_task_request' task.id %}">Edit request</a>

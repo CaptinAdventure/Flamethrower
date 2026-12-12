@@ -1,5 +1,4 @@
 import json
-
 from django.contrib import messages
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -8,15 +7,15 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from .activity import format_activity
+from .usage import format_cost_amount
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display, proposal_checks
 from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
-from ..network_permissions import reported_fetch_domain
 from ..models import AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
+from ..network_permissions import reported_fetch_domain
 from ..questions import QUESTION_PAUSE, QuestionForm, answer_question, refresh_wait_state
-from .activity import format_activity
-from .usage import format_cost_amount
 
 
 def run_redirect(run):
@@ -66,6 +65,7 @@ def cancel_run(request, run_id):
         elif not AgentRun.objects.filter(pk=run_id, status__in=AgentRun.EXECUTING).update(cancel_requested=True):
             return render(request, "tasks/error.html", {"message": "This run is no longer active."}, status=409)
     return run_redirect(run)
+
 
 @require_POST
 def acknowledge_run(request, run_id):
@@ -133,7 +133,7 @@ def resolve_permission(request, permission_id):
                 return render(request, "tasks/error.html", {"message": "Repository settings are unavailable."}, status=409)
             repository_settings = RepositorySettings.objects.get(pk=1)
             if fetch_domain is not None and (
-                not fetch_domain or fetch_domain != reported_fetch_domain(permission.tool_call)
+                    not fetch_domain or fetch_domain != reported_fetch_domain(permission.tool_call)
             ):
                 return render(request, "tasks/error.html", {"message": "The domain is invalid or the permission changed. Reload it first."}, status=400)
             if directory is not None and directory not in protected_read_directories(permission.tool_call, repository_settings.safe_read_paths):
@@ -206,7 +206,7 @@ def resolve_permission(request, permission_id):
                 "origin": "manual_command_path_allowlist" if command_path_access else "manual_command_allowlist",
                 "allowedCommandPrefixes": command_prefixes,
                 "reason": "The request was allowed once and command prefixes were saved for future command and path-access approvals."
-                          if command_path_access else "The request was allowed once and command prefixes were saved for future approvals.",
+                if command_path_access else "The request was allowed once and command prefixes were saved for future approvals.",
             })
             if len(command_prefixes) == 1:
                 decision["allowedCommandPrefix"] = command_prefixes[0]

@@ -6,14 +6,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+from django.test import SimpleTestCase
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from django.test import SimpleTestCase
-
-from flamethrower.skill_installer import SKILLS, install
 from flamethrower.api_routes import RESOURCES
-
+from flamethrower.skill_installer import SKILLS, install
 
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 

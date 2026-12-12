@@ -3,7 +3,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from .acp import AcpUnavailable, create_run
-from .models import AgentRun, Approval, GateDecision, Task
+from .models import AgentRun, Approval, GateDecision, RunEvent, Task
 from .recommendations import developer_complete, final_agent_report, recommendation_evidence
 
 
@@ -25,9 +25,9 @@ def workflow_continue_block_reason(task, current_run):
             return "Inspect and acknowledge the interrupted run before continuing the workflow."
         if current_run.status in AgentRun.ACTIVE:
             if (
-                current_run.status in (AgentRun.Status.WAITING, AgentRun.Status.WAITING_ANSWER)
-                or current_run.permissions.filter(resolved=False).exists()
-                or task.automatic_pause_reason
+                    current_run.status in (AgentRun.Status.WAITING, AgentRun.Status.WAITING_ANSWER)
+                    or current_run.permissions.filter(resolved=False).exists()
+                    or task.automatic_pause_reason
             ):
                 return "Resolve the current run before continuing the workflow."
             return "A run is already active."
@@ -44,6 +44,8 @@ def workflow_continue_block_reason(task, current_run):
         return ""
     if task.approval_state != Task.ApprovalState.PLAN_APPROVED:
         return "Approve the request and plan before continuing the workflow."
+    if task.kind == Task.Kind.EPIC and task.stage == Task.Stage.TESTING:
+        return ""
     if task.kind == Task.Kind.TASK and task.stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
         from .dependencies import execution_block_reason
 
@@ -75,10 +77,40 @@ def _pause(task_id, reason):
     ).update(automatic_pause_reason=reason, updated_at=timezone.now())
 
 
+def retire_epic_testing(task):
+    """Caller holds the task lock; preserve executing or unacknowledged runs."""
+    if task.kind != Task.Kind.EPIC or task.stage != Task.Stage.TESTING:
+        return False
+    if connection.vendor == "sqlite":
+        Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+    now = timezone.now()
+    pending = task.runs.select_for_update().filter(stage=Task.Stage.TESTING, status=AgentRun.Status.PENDING)
+    ids = list(pending.values_list("pk", flat=True))
+    pending.filter(pk__in=ids).update(
+        status=AgentRun.Status.CANCELLED, finished_at=now,
+        error="Epic Testing was removed; continuing to Review instead.",
+    )
+    RunEvent.objects.bulk_create([
+        RunEvent(run_id=pk, kind="status", content="Epic Testing was removed; continuing to Review instead.")
+        for pk in ids
+    ])
+    if task.runs.filter(status__in=(*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)).exists():
+        return False
+    Task.objects.filter(pk=task.pk).update(
+        stage=Task.Stage.REVIEW, stage_version=F("stage_version") + 1, updated_at=now,
+    )
+    Approval.objects.create(
+        task=task, kind=Approval.Kind.STAGE,
+        content="Epic Testing was removed. Continuing to Review; existing testing history is retained.",
+    )
+    task.refresh_from_db()
+    return True
+
+
 def _run_context(task):
     if task.stage == Task.Stage.DEVELOPER:
         return task.rework_note
-    if task.stage == Task.Stage.REVIEW:
+    if task.kind == Task.Kind.TASK and task.stage == Task.Stage.REVIEW:
         decision = task.gate_decisions.filter(
             stage=Task.Stage.TESTING, task_version=task.version, work_cycle=task.work_cycle,
         ).first()
@@ -115,16 +147,17 @@ def continue_automatic_task(task_id):
     run_to_launch = None
     with transaction.atomic():
         task = Task.objects.select_for_update().get(pk=task_id)
+        retire_epic_testing(task)
         if (
-            task.automatic_pause_reason or task.finished
-            or task.status != Task.Status.READY
-            or not (
+                task.automatic_pause_reason or task.finished
+                or task.status != Task.Status.READY
+                or not (
                 (task.approval_state == Task.ApprovalState.SCOPE_APPROVED and task.stage == Task.Stage.ARCHITECT)
                 or (task.approval_state == Task.ApprovalState.PLAN_APPROVED and task.stage in (
-                    Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION,
-                    Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
-                ))
-            )
+                Task.Stage.BREAKDOWN, Task.Stage.IMPLEMENTATION,
+                Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
+        ))
+        )
         ):
             return
         if task.stage == Task.Stage.IMPLEMENTATION:
@@ -136,7 +169,7 @@ def continue_automatic_task(task_id):
             if task.kind != Task.Kind.EPIC or not epic_gate_ready(task):
                 return
             Task.objects.filter(pk=task.pk).update(
-                stage=Task.Stage.TESTING,
+                stage=Task.Stage.REVIEW,
                 stage_version=F("stage_version") + 1, updated_at=timezone.now(),
             )
             task.refresh_from_db()
@@ -165,9 +198,9 @@ def continue_automatic_task(task_id):
             return
         if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
             if (
-                current_run and current_run.status == AgentRun.Status.COMPLETED
-                and current_run.stage == task.stage and current_run.task_version == task.version
-                and current_run.work_cycle == task.work_cycle
+                    current_run and current_run.status == AgentRun.Status.COMPLETED
+                    and current_run.stage == task.stage and current_run.task_version == task.version
+                    and current_run.work_cycle == task.work_cycle
             ):
                 return
             run_values = {
@@ -181,16 +214,16 @@ def continue_automatic_task(task_id):
                 return
         else:
             gate_already_recorded = (
-                task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
-                and task.gate_decisions.filter(
-                    stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
-                ).exists()
+                    task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
+                    and task.gate_decisions.filter(
+                stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
+            ).exists()
             )
             if (
-                current_run and current_run.status == AgentRun.Status.COMPLETED
-                and current_run.stage == task.stage and current_run.task_version == task.version
-                and current_run.work_cycle == task.work_cycle
-                and not gate_already_recorded
+                    current_run and current_run.status == AgentRun.Status.COMPLETED
+                    and current_run.stage == task.stage and current_run.task_version == task.version
+                    and current_run.work_cycle == task.work_cycle
+                    and not gate_already_recorded
             ):
                 run_to_process = current_run.pk
             else:
@@ -316,8 +349,8 @@ def continue_automatic_run(run_id):
             _pause(task.pk, reason)
             return
         if (
-            run.stage != task.stage or run.task_version != task.version
-            or run.work_cycle != task.work_cycle
+                run.stage != task.stage or run.task_version != task.version
+                or run.work_cycle != task.work_cycle
         ):
             _pause(task.pk, "The completed run no longer matches the task's current stage or approved plan.")
             return
@@ -338,7 +371,9 @@ def continue_automatic_run(run_id):
         if not processed:
             return
 
-        if task.stage == Task.Stage.DEVELOPER:
+        if task.kind == Task.Kind.EPIC and task.stage == Task.Stage.TESTING:
+            should_continue = retire_epic_testing(task)
+        elif task.stage == Task.Stage.DEVELOPER:
             if not developer_complete(final_agent_report(list(run.events.all()))["text"]):
                 _pause(task.pk, "The Developer run has no explicit completion signal. Inspect it before continuing.")
                 return

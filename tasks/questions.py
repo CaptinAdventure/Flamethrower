@@ -1,5 +1,4 @@
 import json
-
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -53,7 +52,7 @@ def validate_question_schema(schema):
             if choice_key == "enum" and any(not isinstance(item, str) for item in choices):
                 raise ValueError(f"Invalid choices for {key}.")
             if choice_key == "oneOf" and any(
-                not isinstance(item, dict) or not isinstance(item.get("const"), str) for item in choices
+                    not isinstance(item, dict) or not isinstance(item.get("const"), str) for item in choices
             ):
                 raise ValueError(f"Invalid choices for {key}.")
         if spec["type"] == "array":

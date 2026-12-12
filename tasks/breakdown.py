@@ -1,7 +1,6 @@
 import json
 import re
 from collections import deque
-
 from django.db import connection, transaction
 from django.db.models import F
 from django.utils import timezone
@@ -12,7 +11,6 @@ from .recommendations import unique_marker_lines
 START = "FLAMETHROWER_BREAKDOWN"
 END = "END_FLAMETHROWER_BREAKDOWN"
 BLOCK = re.compile(r"(?:\A|\n)FLAMETHROWER_BREAKDOWN\r?\n(.*?)\r?\nEND_FLAMETHROWER_BREAKDOWN\s*\Z", re.DOTALL)
-
 
 EPIC_CHILD_REVISION_PAUSE = "Epic plan changed. Review and reconcile this task after reapproval."
 
@@ -66,7 +64,7 @@ def validate_breakdown(data):
         if not isinstance(source, str) or not isinstance(target, str) or source == target:
             return None, "Link endpoints must be distinct task keys or existing IDs prefixed with #."
         if any(value not in keys and (
-            not re.fullmatch(r"#[1-9][0-9]{0,18}", value) or int(value[1:]) > 9223372036854775807
+                not re.fullmatch(r"#[1-9][0-9]{0,18}", value) or int(value[1:]) > 9223372036854775807
         ) for value in (source, target)):
             return None, "A link references an unknown task key or invalid existing ID."
         if link["type"] not in ("blocks", "relates"):
@@ -116,11 +114,11 @@ def accept_breakdown(epic, data, run):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=epic.pk).update(stage_version=F("stage_version"))
         if (
-            epic.kind != Task.Kind.EPIC or epic.stage != Task.Stage.BREAKDOWN
-            or epic.approval_state != Task.ApprovalState.PLAN_APPROVED or epic.status != Task.Status.READY
-            or epic.version != run.task_version or epic.work_cycle != run.work_cycle
-            or run.stage != Task.Stage.BREAKDOWN or run.task_id != epic.pk
-            or epic.runs.first().pk != run.pk or run.status != run.Status.COMPLETED
+                epic.kind != Task.Kind.EPIC or epic.stage != Task.Stage.BREAKDOWN
+                or epic.approval_state != Task.ApprovalState.PLAN_APPROVED or epic.status != Task.Status.READY
+                or epic.version != run.task_version or epic.work_cycle != run.work_cycle
+                or run.stage != Task.Stage.BREAKDOWN or run.task_id != epic.pk
+                or epic.runs.first().pk != run.pk or run.status != run.Status.COMPLETED
         ):
             raise ValueError("The breakdown is stale.")
         if epic.children.filter(runs__status__in=(*run.ACTIVE, run.Status.INTERRUPTED)).exists():
@@ -205,8 +203,8 @@ def accept_breakdown(epic, data, run):
 
             source, target = resolve(item["source"]), resolve(item["target"])
             if (
-                item["source"] not in created and item["target"] not in created
-                and source.pk != epic.pk and target.pk != epic.pk
+                    item["source"] not in created and item["target"] not in created
+                    and source.pk != epic.pk and target.pk != epic.pk
             ):
                 raise ValueError("Each link must include the epic or a proposed task.")
             if source.pk == target.pk:

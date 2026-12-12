@@ -18,7 +18,8 @@
         <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>{{ task.title }}</a>
         {% if children_needing_attention %}
             {% with child=children_needing_attention.0 %}
-                <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>: {{ child.reason }}{% if children_needing_attention|length > 1 %} (and {{ children_needing_attention|length|add:"-1" }} more){% endif %}</div>
+                <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>:
+                    {{ child.reason }}{% if children_needing_attention|length > 1 %} (and {{ children_needing_attention|length|add:"-1" }} more){% endif %}</div>
             {% endwith %}
         {% endif %}
         {% if task.dependency_reason %}

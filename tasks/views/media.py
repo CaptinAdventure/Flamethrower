@@ -1,8 +1,7 @@
-from pathlib import Path
-
 from django.conf import settings
 from django.views.decorators.http import require_safe
 from django.views.static import serve
+from pathlib import Path
 
 
 @require_safe

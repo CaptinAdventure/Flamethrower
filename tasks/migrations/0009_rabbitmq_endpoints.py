@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0008_conversationparticipant_taskcomment_commentreceipt_and_more'),
     ]

@@ -3,35 +3,33 @@ import copy
 import json
 import logging
 import re
-from decimal import Decimal, InvalidOperation
-from datetime import timedelta
-from pathlib import Path
-
-import acp
-from acp.interfaces import Client
 from acp.exceptions import RequestError
+from acp.interfaces import Client
 from acp.schema import (
     AcceptElicitationResponse, AllowedOutcome, CancelElicitationResponse, ClientCapabilities,
     DeniedOutcome, ElicitationCapabilities, ElicitationFormCapabilities,
     ElicitationFormRequestMode, ElicitationFormSessionMode, RequestPermissionResponse, TextContentBlock,
 )
 from asgiref.sync import sync_to_async
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
+from pathlib import Path
 
+import acp
 from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
-
-from .deferred import complete_run, handle_deferred_block
 from .acp import dispatch_preflight, mark_endpoint_checked
 from .architect_tasks import handle_task_block
 from .breakdown import parse_breakdown
 from .command_permissions import matching_command_path_prefixes, matching_command_prefixes
+from .deferred import complete_run, handle_deferred_block
 from .mcp_permissions import matching_mcp_rule, reported_mcp_kind_mismatch, reported_mcp_tool
-from .network_permissions import matching_fetch_domain
-from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
 from .model_selection import configure_run_model
+from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
+from .network_permissions import matching_fetch_domain
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
 from .recommendations import (
     architect_plan, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
@@ -79,9 +77,9 @@ def _validated_usage_update(data):
                 return None
             integer_digits = max(0, len(amount.as_tuple().digits) + amount.as_tuple().exponent)
             if (
-                integer_digits > 18 or len(amount.as_tuple().digits) > 30
-                or max(0, -amount.as_tuple().exponent) > 12
-                or not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
+                    integer_digits > 18 or len(amount.as_tuple().digits) > 30
+                    or max(0, -amount.as_tuple().exponent) > 12
+                    or not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency)
             ):
                 return None
             values.update(cost_amount=amount, cost_currency=currency, cost_reported_at=timezone.now())
@@ -222,8 +220,8 @@ def _safe_read_locations(tool_call, allowed_paths=()):
                 allowed_locations.append((allowed, directory))
         for resolved in resolved_locations:
             if not any(
-                resolved.is_relative_to(allowed) if directory else resolved == allowed
-                for allowed, directory in allowed_locations
+                    resolved.is_relative_to(allowed) if directory else resolved == allowed
+                    for allowed, directory in allowed_locations
             ):
                 return False
     except (OSError, RuntimeError, ValueError):
@@ -275,7 +273,7 @@ def auto_approve_brave_operation(run_id, tool_call, options, option, permission_
             )
         else:
             if not PermissionRequest.objects.filter(pk=permission_id, run=run, resolved=False).update(
-                selected_option=option["optionId"], resolved=True,
+                    selected_option=option["optionId"], resolved=True,
             ):
                 return None
             refresh_wait_state(run_id)
@@ -316,13 +314,13 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
         )
         origin = tool_call.get("originToolCall")
         safe_read = (
-            not worker_run and not mcp_mismatch and repository_settings.allow_safe_operations
-            and tool_call.get("kind") in ("read", "search")
-            and (
-                "originToolCall" not in tool_call
-                or isinstance(origin, dict) and origin.get("kind") in ("read", "search") and "nonReadKind" not in origin
-            )
-            and _safe_read_locations(tool_call, repository_settings.safe_read_paths)
+                not worker_run and not mcp_mismatch and repository_settings.allow_safe_operations
+                and tool_call.get("kind") in ("read", "search")
+                and (
+                        "originToolCall" not in tool_call
+                        or isinstance(origin, dict) and origin.get("kind") in ("read", "search") and "nonReadKind" not in origin
+                )
+                and _safe_read_locations(tool_call, repository_settings.safe_read_paths)
         )
         if not prefixes and not path_prefixes and not safe_read and not mcp_rule and not fetch_domain:
             return None
@@ -339,11 +337,11 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
                 "automatic": True,
                 "origin": "repository_fetch_policy" if fetch_domain else "repository_mcp_policy" if mcp_rule else "repository_command_path_policy" if path_prefixes else "repository_command_policy" if prefixes else "repository_safe_read_policy",
                 "reason": "The reported fetch URL matched an exact saved domain." if fetch_domain else
-                          "The reported MCP tool matched a saved rule." if mcp_rule else
-                          "Every reported originating command matched a saved path-access prefix." if path_prefixes else
-                          "Every reported command matched a saved prefix." if prefixes else
-                          "Every reported location resolved within the configured project directory "
-                          "or matched an explicitly allowed file or directory.",
+                "The reported MCP tool matched a saved rule." if mcp_rule else
+                "Every reported originating command matched a saved path-access prefix." if path_prefixes else
+                "Every reported command matched a saved prefix." if prefixes else
+                "Every reported location resolved within the configured project directory "
+                "or matched an explicitly allowed file or directory.",
                 **({"allowedMcpRule": mcp_rule} if mcp_rule else {}),
                 **({"allowedFetchDomain": fetch_domain} if fetch_domain else {}),
                 **({"allowedCommandPrefixes": prefixes} if prefixes else {}),
@@ -357,10 +355,10 @@ def auto_approve_safe_operation(run_id, tool_call, options, option):
 @sync_to_async(thread_sensitive=True)
 def permission_judge_enabled(run_id):
     return (
-        settings.PERMISSION_JUDGE_ENABLED
-        and AgentRun.objects.filter(
-            pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
-        ).exists()
+            settings.PERMISSION_JUDGE_ENABLED
+            and AgentRun.objects.filter(
+        pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
+    ).exists()
     )
 
 
@@ -374,7 +372,7 @@ def record_judge_approval(run_id, details, choices, option, decision):
         if not settings.PERMISSION_JUDGE_ENABLED:
             return None
         if not AgentRun.objects.filter(
-            pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
+                pk=run_id, status__in=AgentRun.ACTIVE, cancel_requested=False, acp_endpoint__isnull=False,
         ).update(cancel_requested=F("cancel_requested")):
             return None
         PermissionRequest.objects.create(
@@ -480,7 +478,7 @@ class RunClient(Client):
                         key: details[key] for key in ("kind", "title", "rawInput") if key in details
                     }
                 elif tool_call_id in self.tool_origins and details.get("kind") not in (
-                    None, "read", "search", self.tool_origins[tool_call_id].get("kind"),
+                        None, "read", "search", self.tool_origins[tool_call_id].get("kind"),
                 ):
                     self.tool_origins[tool_call_id]["nonReadKind"] = details["kind"]
                 self.tool_calls.setdefault(tool_call_id, {}).update(details)
@@ -527,8 +525,8 @@ class RunClient(Client):
             (
                 option for option in choices
                 if option.get("kind") == "allow_once"
-                and isinstance(option.get("optionId"), str)
-                and option["optionId"]
+                   and isinstance(option.get("optionId"), str)
+                   and option["optionId"]
             ),
             None,
         )
@@ -539,8 +537,8 @@ class RunClient(Client):
             if await is_cancelled(self.run_id):
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         if (
-            allow_once
-            and (details.get("kind") in ("read", "search", "execute", "fetch") or reported_mcp_tool(details))
+                allow_once
+                and (details.get("kind") in ("read", "search", "execute", "fetch") or reported_mcp_tool(details))
         ):
             selected = await auto_approve_safe_operation(self.run_id, details, choices, allow_once)
             if selected is not None:
@@ -554,9 +552,9 @@ class RunClient(Client):
 
             decision = await ask_worker(details)
             if (
-                decision
-                and self.tool_calls.get(tool_call.tool_call_id, {}) == original_call
-                and self.tool_origins.get(tool_call.tool_call_id, {}) == original_origin
+                    decision
+                    and self.tool_calls.get(tool_call.tool_call_id, {}) == original_call
+                    and self.tool_origins.get(tool_call.tool_call_id, {}) == original_origin
             ):
                 selected = await record_judge_approval(self.run_id, details, choices, allow_once, decision)
                 if selected is not None:
@@ -731,10 +729,10 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 )
                 continue
             message = question or approval_question or (
-                "The agent did not provide a recognized completion or question. "
-                + (f"Its {'breakdown' if stage == Task.Stage.BREAKDOWN else 'architect plan'} block was rejected: {plan_error} " if plan_error else "")
-                + "Its latest response is shown below when available. Review the run activity and provide guidance "
-                "or ask the agent to clarify its blocker before it continues."
+                    "The agent did not provide a recognized completion or question. "
+                    + (f"Its {'breakdown' if stage == Task.Stage.BREAKDOWN else 'architect plan'} block was rejected: {plan_error} " if plan_error else "")
+                    + "Its latest response is shown below when available. Review the run activity and provide guidance "
+                      "or ask the agent to clarify its blocker before it continues."
             )
             question_id = await sync_to_async(create_question, thread_sensitive=True)(
                 run_id, message, TEXT_SCHEMA, "turn" if question else "fallback",

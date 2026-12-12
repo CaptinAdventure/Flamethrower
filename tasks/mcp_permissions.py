@@ -1,6 +1,5 @@
 import re
 
-
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}", re.ASCII)
 
 
@@ -34,12 +33,12 @@ def reported_mcp_tool(tool_call):
     qualified = origin.get("title")
     raw = tool_call.get("rawInput")
     if (
-        not isinstance(title, str) or not _NAME.fullmatch(title)
-        or not isinstance(qualified, str) or not isinstance(raw, dict)
-        or origin.get("rawInput") != raw or not qualified.endswith("-" + title)
-        or not valid_mcp_kind(origin.get("kind")) or not valid_mcp_kind(tool_call.get("kind"))
-        or (origin["kind"] != tool_call.get("kind") and not reported_mcp_kind_mismatch(tool_call))
-        or ("nonReadKind" in origin and not reported_mcp_kind_mismatch(tool_call))
+            not isinstance(title, str) or not _NAME.fullmatch(title)
+            or not isinstance(qualified, str) or not isinstance(raw, dict)
+            or origin.get("rawInput") != raw or not qualified.endswith("-" + title)
+            or not valid_mcp_kind(origin.get("kind")) or not valid_mcp_kind(tool_call.get("kind"))
+            or (origin["kind"] != tool_call.get("kind") and not reported_mcp_kind_mismatch(tool_call))
+            or ("nonReadKind" in origin and not reported_mcp_kind_mismatch(tool_call))
     ):
         return None
     server = qualified[:-(len(title) + 1)]
@@ -55,9 +54,9 @@ def matching_mcp_rule(tool_call, rules):
     mismatch = reported_mcp_kind_mismatch(tool_call)
     for rule in rules:
         if (
-            isinstance(rule, dict) and rule.get("server") == identity["server"]
-            and rule.get("kindMismatch") == mismatch
-            and (rule.get("tool") == identity["tool"] or ("tool" in rule and rule["tool"] is None))
+                isinstance(rule, dict) and rule.get("server") == identity["server"]
+                and rule.get("kindMismatch") == mismatch
+                and (rule.get("tool") == identity["tool"] or ("tool" in rule and rule["tool"] is None))
         ):
             return rule
     return None

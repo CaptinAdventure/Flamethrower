@@ -93,10 +93,10 @@ class InlineTaskTitleTests(TestCase):
 
     def test_invalid_title_or_versions_return_json_validation_errors(self):
         for values in (
-            {"title": ""},
-            {"title": " "},
-            {"title": "x" * 201},
-            {"title": "Changed", "version": "bad"},
+                {"title": ""},
+                {"title": " "},
+                {"title": "x" * 201},
+                {"title": "Changed", "version": "bad"},
         ):
             with self.subTest(values=values):
                 response = self.client.post(self.url, {

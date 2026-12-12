@@ -1,9 +1,8 @@
 import json
-from unittest.mock import Mock, patch
-
 from asgiref.sync import async_to_sync
 from django.test import Client, SimpleTestCase, TransactionTestCase
 from django.urls import reverse
+from unittest.mock import Mock, patch
 
 from ..agent import RunClient, auto_approve_safe_operation
 from ..models import AcpEndpoint, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
@@ -21,39 +20,39 @@ def fetch_call(url="https://agentclientprotocol.com/overview/agents"):
 class FetchDomainTests(SimpleTestCase):
     def test_domains_are_normalized_and_match_exact_hosts_only(self):
         for url, domain in (
-            ("https://AgentClientProtocol.COM:8443/path?q=test", "agentclientprotocol.com"),
-            ("http://agentclientprotocol.com./other", "agentclientprotocol.com"),
-            ("https://b\u00fccher.example/path", "xn--bcher-kva.example"),
-            ("http://127.0.0.1:8080/", "127.0.0.1"),
-            ("http://[::1]:8080/", "::1"),
+                ("https://AgentClientProtocol.COM:8443/path?q=test", "agentclientprotocol.com"),
+                ("http://agentclientprotocol.com./other", "agentclientprotocol.com"),
+                ("https://b\u00fccher.example/path", "xn--bcher-kva.example"),
+                ("http://127.0.0.1:8080/", "127.0.0.1"),
+                ("http://[::1]:8080/", "::1"),
         ):
             with self.subTest(url=url):
                 self.assertEqual(reported_fetch_domain(fetch_call(url)), domain)
                 self.assertEqual(matching_fetch_domain(fetch_call(url), [domain]), domain)
         for url in (
-            "https://sub.agentclientprotocol.com/",
-            "https://agentclientprotocol.com.evil.example/",
-            "https://other.example/?url=https://agentclientprotocol.com",
+                "https://sub.agentclientprotocol.com/",
+                "https://agentclientprotocol.com.evil.example/",
+                "https://other.example/?url=https://agentclientprotocol.com",
         ):
             self.assertIsNone(matching_fetch_domain(fetch_call(url), ["agentclientprotocol.com"]))
 
     def test_malformed_urls_and_changed_or_shell_origins_are_not_eligible(self):
         for url in (
-            "", "agentclientprotocol.com", "file:///etc/passwd",
-            "https://user:password@agentclientprotocol.com/", "https://example.com@evil.example/",
-            "https://example.com:invalid/", "https://example.com:99999/", "http://example.com:0/",
-            "https://example.com\\@evil.example/", "https://exa mple.com/", "https://example.com/\npath",
-            "https://example..com/", "https://-example.com/", "https://[broken/", None,
+                "", "agentclientprotocol.com", "file:///etc/passwd",
+                "https://user:password@agentclientprotocol.com/", "https://example.com@evil.example/",
+                "https://example.com:invalid/", "https://example.com:99999/", "http://example.com:0/",
+                "https://example.com\\@evil.example/", "https://exa mple.com/", "https://example.com/\npath",
+                "https://example..com/", "https://-example.com/", "https://[broken/", None,
         ):
             with self.subTest(url=url):
                 self.assertIsNone(reported_fetch_domain(fetch_call(url)))
         call = fetch_call()
         for invalid in (
-            {**call, "kind": "execute"},
-            {**call, "rawInput": {"url": "https://other.example"}},
-            {**call, "originToolCall": {}},
-            {**call, "originToolCall": {**call["originToolCall"], "kind": "execute"}},
-            {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": "execute"}},
+                {**call, "kind": "execute"},
+                {**call, "rawInput": {"url": "https://other.example"}},
+                {**call, "originToolCall": {}},
+                {**call, "originToolCall": {**call["originToolCall"], "kind": "execute"}},
+                {**call, "originToolCall": {**call["originToolCall"], "nonReadKind": "execute"}},
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(reported_fetch_domain(invalid))
@@ -120,11 +119,11 @@ class FetchPermissionTests(TransactionTestCase):
 
     def test_rules_cannot_be_forged_denied_mixed_or_saved_for_resolved_requests(self):
         for data in (
-            {"option": "deny", "fetch_domain": "agentclientprotocol.com"},
-            {"option": self.option["optionId"], "fetch_domain": "other.example"},
-            {"option": self.option["optionId"], "fetch_domain": ""},
-            {"option": self.option["optionId"], "fetch_domain": "agentclientprotocol.com", "mcp_scope": "tool"},
-            {"option": "unadvertised", "fetch_domain": "agentclientprotocol.com"},
+                {"option": "deny", "fetch_domain": "agentclientprotocol.com"},
+                {"option": self.option["optionId"], "fetch_domain": "other.example"},
+                {"option": self.option["optionId"], "fetch_domain": ""},
+                {"option": self.option["optionId"], "fetch_domain": "agentclientprotocol.com", "mcp_scope": "tool"},
+                {"option": "unadvertised", "fetch_domain": "agentclientprotocol.com"},
         ):
             with self.subTest(data=data):
                 self.assertEqual(self.client.post(self.resolve_url, data).status_code, 400)
@@ -168,10 +167,10 @@ class FetchPermissionTests(TransactionTestCase):
         self.settings.save(update_fields=["allowed_fetch_domains", "allowed_command_prefixes"])
         approve = async_to_sync(auto_approve_safe_operation)
         for call in (
-            fetch_call("https://sub.agentclientprotocol.com/"),
-            fetch_call("https://agentclientprotocol.com.evil.example/"),
-            {"kind": "execute", "rawInput": {"command": "curl https://agentclientprotocol.com"}},
-            {**fetch_call(), "originToolCall": {"kind": "execute", "rawInput": fetch_call()["rawInput"]}},
+                fetch_call("https://sub.agentclientprotocol.com/"),
+                fetch_call("https://agentclientprotocol.com.evil.example/"),
+                {"kind": "execute", "rawInput": {"command": "curl https://agentclientprotocol.com"}},
+                {**fetch_call(), "originToolCall": {"kind": "execute", "rawInput": fetch_call()["rawInput"]}},
         ):
             with self.subTest(call=call):
                 self.assertIsNone(approve(self.run.pk, call, [self.option], self.option))

@@ -1,13 +1,15 @@
-from .acps import acp_add_discovered, acp_check, acp_create, acp_delete, acp_detail, acp_edit, acp_list, acp_pending_status, agent_mcp_configuration, credit_reporting, permission_settings, remove_command_prefix, remove_fetch_domain, remove_mcp_rule, remove_safe_read_path, set_safe_operations, set_safe_read_paths
-from .database import database_maintenance, database_settings
+from .acps import acp_add_discovered, acp_check, acp_create, acp_delete, acp_detail, acp_edit, acp_list, acp_pending_status, agent_mcp_configuration, credit_reporting, \
+    permission_settings, remove_command_prefix, remove_fetch_domain, remove_mcp_rule, remove_safe_read_path, set_safe_operations, set_safe_read_paths
 from .board import reorder_task, task_list
-from .detail import task_detail
 from .conversations import task_conversation
+from .database import database_maintenance, database_settings
+from .detail import task_detail
 from .editing import edit_task_content, quick_task, set_task_metadata, task_create, task_edit, update_task_request, update_task_title
 from .external_work import create_external_work, decide_external_work_view, external_work_detail
 from .links import add_task_link, create_linked_task, remove_task_link, retry_indexing, retry_work_type_suggestion, review_suggestion, task_links
 from .media import work_type_image
-from .planning import abandon_architect_plan, architect_check_detail, investigate_architect_check, refine_architect_plan, refine_plan, update_architect_check, use_architect_plan
+from .planning import abandon_architect_plan, architect_check_detail, investigate_architect_check, refine_architect_plan, refine_plan, update_architect_check, \
+    use_architect_plan
 from .project_runs import decide_project_link, project_run_detail, project_runs
 from .runs import acknowledge_run, answer_agent_question, cancel_run, resolve_permission, run_activity
 from .settings import refresh_task_models, set_brave_mode, set_task_acp, set_task_model

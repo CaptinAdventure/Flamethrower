@@ -1,4 +1,5 @@
-<section class="card" id="work-type-suggestion" data-active="{% if work_type_suggestion.status == 'pending' or work_type_suggestion.status == 'indexing' %}true{% else %}false{% endif %}">
+<section class="card" id="work-type-suggestion"
+         data-active="{% if work_type_suggestion.status == 'pending' or work_type_suggestion.status == 'indexing' %}true{% else %}false{% endif %}">
     <h2>Work type suggestion</h2>
     {% if work_type_suggestion.status == "ready" %}
         <p>Suggested: <strong>{{ work_type_suggestion.work_type.title }}</strong></p>

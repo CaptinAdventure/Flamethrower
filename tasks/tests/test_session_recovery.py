@@ -1,18 +1,17 @@
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
-
 from acp.exceptions import RequestError
 from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync
 from django.test import TransactionTestCase
 from django.urls import reverse
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from .fake_worker import register_test_presence
 from ..acp import create_run
 from ..agent import run_agent, save_event
 from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, Task
 from ..questions import TEXT_SCHEMA, create_question
-from .fake_worker import register_test_presence
 
 
 class SessionInterruptionTests(TransactionTestCase):
@@ -53,7 +52,7 @@ class SessionInterruptionTests(TransactionTestCase):
 
     def execute(self):
         with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), self.writer))), \
-             patch("tasks.agent.connect_worker", return_value=self.connection):
+                patch("tasks.agent.connect_worker", return_value=self.connection):
             async_to_sync(run_agent)(
                 self.run.pk, self.run.initial_prompt, self.endpoint.pk, self.run.stage,
             )

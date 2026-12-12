@@ -1,6 +1,6 @@
 <div id="next-action"
-         data-active="{% if should_poll %}true{% else %}false{% endif %}"
-         aria-live="polite">
+     data-active="{% if should_poll %}true{% else %}false{% endif %}"
+     aria-live="polite">
     {% if review_summary_run %}
         {% include "tasks/detail/next_action/review_summary.html" %}
     {% endif %}
@@ -36,7 +36,8 @@
                             <summary data-breakdown-summary>{{ item.title }}</summary>
                             <p class="muted">Key: {{ item.key }}{% if item.existing_id %} · Existing task #{{ item.existing_id }}{% endif %}</p>
                             <label for="task-{{ forloop.counter0 }}-title">Title</label>
-                            <input id="task-{{ forloop.counter0 }}-title" name="task_{{ forloop.counter0 }}_title" value="{{ item.title }}" maxlength="200" data-breakdown-title data-task-key="{{ item.key }}">
+                            <input id="task-{{ forloop.counter0 }}-title" name="task_{{ forloop.counter0 }}_title" value="{{ item.title }}" maxlength="200"
+                                   data-breakdown-title data-task-key="{{ item.key }}">
                             <label for="task-{{ forloop.counter0 }}-request">Description</label>
                             <textarea id="task-{{ forloop.counter0 }}-request" name="task_{{ forloop.counter0 }}_request" rows="5">{{ item.request }}</textarea>
                             <label for="task-{{ forloop.counter0 }}-plan">Implementation guidance</label>
@@ -46,14 +47,16 @@
                     <h3>Relationships</h3>
                     <p class="muted">Descriptive links between a parent and its child are redundant and will not be created.</p>
                     {% for link in breakdown.links %}
-                        <p><span data-breakdown-reference="{{ link.source }}">{{ link.source_label }}</span> {% if link.type == "blocks" %}blocks{% else %}relates to{% endif %} <span data-breakdown-reference="{{ link.target }}">{{ link.target_label }}</span></p>
+                        <p><span data-breakdown-reference="{{ link.source }}">{{ link.source_label }}</span> {% if link.type == "blocks" %}blocks{% else %}relates
+                            to{% endif %} <span data-breakdown-reference="{{ link.target }}">{{ link.target_label }}</span></p>
                     {% empty %}
                         <p>No proposed relationships.</p>
                     {% endfor %}
                     <button type="submit" name="approval_mode" value="details">Approve and create tasks</button>
                     <details>
                         <summary>Advanced: add or remove tasks or edit relationships</summary>
-                        <p>Edit the JSON below to add or remove tasks or change links. This approves the JSON, not the edits in the task sections above. A blocks link points from prerequisite to dependent; retain <code>existing_id</code> for existing children.</p>
+                        <p>Edit the JSON below to add or remove tasks or change links. This approves the JSON, not the edits in the task sections above. A blocks link
+                            points from prerequisite to dependent; retain <code>existing_id</code> for existing children.</p>
                         <label for="breakdown-json">Tasks and links (JSON)</label>
                         <textarea id="breakdown-json" name="breakdown" rows="20">{{ breakdown.text }}</textarea>
                         <button type="submit" name="approval_mode" value="json">Approve JSON and create tasks</button>

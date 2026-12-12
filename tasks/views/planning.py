@@ -1,6 +1,5 @@
 import hashlib
 import hmac
-
 from django.contrib import messages
 from django.db import connection, transaction
 from django.db.models import F
@@ -9,22 +8,21 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from .api_support import action_error
 from ..acp import AcpUnavailable, create_project_run, create_run
 from ..architect_checks import checks_plan_context, checks_snapshot, investigation_prompt, proposal_checks
-
 from ..forms import ArchitectRefinementForm, RecommendationForm, StageForm
 from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, Task
 from ..recommendations import architect_plan, final_agent_report, structured_architect_plan
-from .api_support import action_error
 
 
 def current_architect_proposal(task):
     run = task.runs.first()
     if (
-        task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
-        or task.status != Task.Status.READY or task.finished
-        or not run or run.stage != Task.Stage.ARCHITECT or run.status != AgentRun.Status.COMPLETED
-        or run.task_version != task.version or run.work_cycle != task.work_cycle
+            task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
+            or task.status != Task.Status.READY or task.finished
+            or not run or run.stage != Task.Stage.ARCHITECT or run.status != AgentRun.Status.COMPLETED
+            or run.task_version != task.version or run.work_cycle != task.work_cycle
     ):
         return None
     report = final_agent_report(list(run.events.all()))["text"]
@@ -85,9 +83,9 @@ def refine_plan(request, task_id):
     with transaction.atomic():
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if (
-            not form.is_valid() or task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"])
-            or task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
-            or task.status != Task.Status.READY or task.finished
+                not form.is_valid() or task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"])
+                or task.approval_state != Task.ApprovalState.SCOPE_APPROVED or task.stage != Task.Stage.ARCHITECT
+                or task.status != Task.Status.READY or task.finished
         ):
             return render(request, "tasks/error.html", {"message": "Approve the current request and reload before generating a plan."}, status=409)
         if current_architect_proposal(task):
