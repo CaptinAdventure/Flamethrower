@@ -30,6 +30,10 @@ class TaskPlanForm(forms.Form):
     plan = forms.CharField(widget=forms.Textarea(attrs={"rows": 18}))
 
 
+class TaskPlanDraftForm(forms.Form):
+    plan = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 12}))
+
+
 def _content_edit_block_reason(task, field, *, lock_parent=False):
     if task.finished or task.status != Task.Status.READY:
         return "Reopen or restore this task to Ready before revising and restarting its workflow."
@@ -248,24 +252,6 @@ def task_create(request):
     return render(request, "tasks/form.html", {"form": form, "creating": True})
 
 
-def render_task_edit(request, task, form, version_form, *, metadata_form=None, run_active=False, status=200):
-    if getattr(request, "_mcp_action", False):
-        from .api_support import action_error
-
-        errors = metadata_form.errors if metadata_form is not None and metadata_form.is_bound else form.errors
-        return action_error(request, "Task changes are invalid or stale.", status if status >= 400 else 400, errors=errors)
-    initial = {"version": task.version, "stage_version": task.stage_version}
-    if metadata_form is None:
-        metadata_form = TaskMetadataForm(task=task, initial={
-            "status": task.status, "severity": task.severity, "work_type": task.work_type_id, "blocked_reason": task.blocked_reason,
-        })
-    return render(request, "tasks/form.html", {
-        "task": task, "creating": False, "form": form, "version_form": version_form,
-        "metadata_form": metadata_form, "metadata_version_form": StageForm(initial=initial, auto_id="metadata_%s"),
-        "run_active": run_active,
-    }, status=status)
-
-
 @require_POST
 def set_task_metadata(request, task_id):
     from .api_support import action_error
@@ -279,17 +265,13 @@ def set_task_metadata(request, task_id):
         if task.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"]):
             return action_error(request, "The task changed. Reload before changing its details.", 409)
         if not form.is_valid():
-            if request.POST.get("return_to") == "settings":
-                from .detail import task_detail
+            if getattr(request, "_mcp_action", False):
+                return action_error(request, "Task changes are invalid or stale.", 400, errors=form.errors)
+            from .detail import task_detail
 
-                response = task_detail(request, task_id, settings_forms={"metadata_form": form})
-                response.status_code = 400
-                return response
-            return render_task_edit(
-                request, task, TaskForm(instance=task),
-                StageForm(initial={"version": task.version, "stage_version": task.stage_version}),
-                metadata_form=form, run_active=task.runs.filter(status__in=AgentRun.ACTIVE).exists(), status=400,
-            )
+            response = task_detail(request, task_id, settings_forms={"metadata_form": form})
+            response.status_code = 400
+            return response
         status = form.cleaned_data["status"]
         if status != task.status and task.parent_id:
             parent = Task.objects.select_for_update().get(pk=task.parent_id)
@@ -340,8 +322,10 @@ def _metadata_redirect(request, task_id):
 @require_http_methods(["GET", "POST"])
 def task_edit(request, task_id):
     task = get_object_or_404(Task, pk=task_id)
+    if request.method == "GET":
+        return redirect("task_detail", task_id=task_id)
     run_active = task.runs.filter(status__in=AgentRun.ACTIVE).exists()
-    if run_active and request.method == "POST":
+    if run_active:
         from .api_support import action_error
 
         return action_error(request, "Cannot edit a task while its agent is running.", 409)
@@ -353,7 +337,9 @@ def task_edit(request, task_id):
         values = form.cleaned_data
         if original.is_stale(version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"]):
             form.add_error(None, "This task changed in another view. Reload before editing.")
-            return render_task_edit(request, task, form, version_form, status=409)
+            from .api_support import action_error
+
+            return action_error(request, "This task changed in another view. Reload before editing.", 409, errors=form.errors)
         acp_selection = values["acp_selection"]
         selected_acp_endpoint = values["selected_acp_endpoint"]
         if persist_task_content(
@@ -364,10 +350,48 @@ def task_edit(request, task_id):
         ):
             return redirect("task_detail", task_id=task_id)
         form.add_error(None, "This task changed in another view. Reload before editing.")
-    return render_task_edit(
-        request, task, form, version_form, run_active=run_active,
-        status=409 if request.method == "POST" and form.non_field_errors() else 200,
-    )
+    from .api_support import action_error
+
+    errors = form.errors or version_form.errors
+    status = 409 if form.non_field_errors() else 400
+    message = "Task changes are invalid or stale."
+    if not getattr(request, "_mcp_action", False) and errors:
+        message += " " + errors.as_text()
+    return action_error(request, message, status, errors=errors)
+
+
+@require_POST
+def update_task_plan(request, task_id):
+    from django.urls import reverse
+    from .detail import task_detail
+
+    form = TaskPlanDraftForm(request.POST, auto_id="draft_%s")
+    revision = StageForm(request.POST, auto_id="plan_revision_%s")
+    form_valid = form.is_valid()
+    revision_valid = revision.is_valid()
+    status = 400
+    if form_valid and revision_valid:
+        with transaction.atomic():
+            task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+            if connection.vendor == "sqlite":
+                Task.objects.filter(pk=task.pk).update(stage_version=F("stage_version"))
+            if task.is_stale(**revision.cleaned_data):
+                form.add_error(None, "This task changed. Reload before editing the plan.")
+                status = 409
+            elif task.runs.filter(status__in=AgentRun.ACTIVE).exists():
+                form.add_error(None, "Cannot edit a task while its agent is running.")
+                status = 409
+            else:
+                values = {"title": task.title, "request": task.request, "plan": form.cleaned_data["plan"]}
+                if persist_task_content(task_id, task, values, **revision.cleaned_data):
+                    return redirect(reverse("task_detail", args=[task_id]) + "#plan")
+                form.add_error(None, "The task or its Epic changed. Resolve related runs and reload before editing.")
+                status = 409
+    elif not revision_valid:
+        form.add_error(None, "Invalid task revision. Reload before editing the plan.")
+    response = task_detail(request, task_id, plan_draft_form=form, plan_draft_revision=revision)
+    response.status_code = status
+    return response
 
 
 @require_POST

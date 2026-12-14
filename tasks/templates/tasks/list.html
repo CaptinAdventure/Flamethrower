@@ -27,26 +27,21 @@
 
     <p id="live-status" role="status" class="muted"></p>
 
-    {% if search_query %}<p class="muted">Clear the search to reorder tasks. <a href="{% url 'task_list' %}">Clear search</a></p>{% else %}
-        <p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>{% endif %}
+    {% if sort_column %}
+        <p class="muted">Return to <a href="{{ priority_url }}">priority order</a>{% if search_query %} or <a href="{% url 'task_list' %}">clear the search</a>{% else %} to reorder tasks{% endif %}.</p>
+    {% elif search_query %}<p class="muted">Clear the search to reorder tasks. <a href="{% url 'task_list' %}">Clear search</a></p>
+    {% else %}<p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>{% endif %}
     <div id="task-board">
-        {% if items %}
-            <div class="summary-task-list-scroll">
-                <table class="summary-task-list index-task-list" aria-label="Top-level tasks">
-                    {% include "tasks/components/task_row_header.html" with show_kind=True show_child_counts=True only %}
-                    <tbody>
-                    {% for item in items %}
-                        {% if search_query %}
-                            {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True only %}
-                        {% else %}
-                            {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True allow_reorder=True order_token=order_token first=forloop.first last=forloop.last csrf_token=csrf_token only %}
-                        {% endif %}
-                    {% endfor %}
-                    </tbody>
-                </table>
-            </div>
+        {% if active_items %}
+            {% include "tasks/components/index_task_table.html" with items=active_items label="Top-level tasks" sort_headers=sort_headers allow_reorder=allow_reorder order_token=order_token csrf_token=csrf_token only %}
         {% else %}
-            <p class="muted">{% if search_query %}No matching tasks{% else %}No tasks{% endif %}</p>
+            <p class="muted">{% if search_query %}No matching active tasks{% else %}No active tasks{% endif %}</p>
+        {% endif %}
+        <h2>Finished and abandoned tasks</h2>
+        {% if closed_items %}
+            {% include "tasks/components/index_task_table.html" with items=closed_items label="Finished and abandoned tasks" sort_headers=sort_headers only %}
+        {% else %}
+            <p class="muted">{% if search_query %}No matching finished or abandoned tasks{% else %}No finished or abandoned tasks{% endif %}</p>
         {% endif %}
     </div>
 

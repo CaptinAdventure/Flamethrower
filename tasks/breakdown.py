@@ -13,6 +13,15 @@ END = "END_FLAMETHROWER_BREAKDOWN"
 BLOCK = re.compile(r"(?:\A|\n)FLAMETHROWER_BREAKDOWN\r?\n(.*?)\r?\nEND_FLAMETHROWER_BREAKDOWN\s*\Z", re.DOTALL)
 
 EPIC_CHILD_REVISION_PAUSE = "Epic plan changed. Review and reconcile this task after reapproval."
+EPIC_PLAN_SEPARATOR = "\n\nEpic approved plan:\n"
+
+
+def task_guidance(task):
+    return task.plan.split(EPIC_PLAN_SEPARATOR, 1)[0]
+
+
+def scope_changed(task, item):
+    return task.request != item["request"].strip() or task_guidance(task) != item["plan"].strip()
 
 
 def unique_object(pairs):
@@ -135,32 +144,44 @@ def accept_breakdown(epic, data, run):
             if not link.breakdown_origins.exists():
                 link.delete()
         created = {}
+        proposed_ids = {}
         previous = {child.pk: child for child in epic.children.select_for_update()}
         kept = set()
         for item in data["tasks"]:
-            plan = f"{item['plan'].strip()}\n\nEpic approved plan:\n{epic.plan}"
+            plan = f"{item['plan'].strip()}{EPIC_PLAN_SEPARATOR}{epic.plan}"
             existing_id = item.get("existing_id")
-            if existing_id is None:
+            original = previous.get(existing_id) if existing_id is not None else None
+            if existing_id is not None and original is None:
+                raise ValueError(f"Task #{existing_id} is not a child of this epic.")
+            if original:
+                kept.add(existing_id)
+            changed_scope = bool(original and scope_changed(original, item))
+            followup = original if changed_scope and original.status == Task.Status.DONE else None
+            if existing_id is None or followup:
+                if followup:
+                    plan += (
+                        f"\n\nFollow-up to completed task #{followup.pk}. Preserve its completed work and "
+                        "focus on the additional or changed scope."
+                    )
                 child = Task.objects.create(
                     kind=Task.Kind.TASK, parent=epic, title=item["title"].strip(), request=item["request"].strip(),
                     plan=plan, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
-                    selected_acp_endpoint=epic.selected_acp_endpoint,
+                    selected_acp_endpoint=followup.selected_acp_endpoint if followup else epic.selected_acp_endpoint,
+                    **({"work_type": followup.work_type, "severity": followup.severity,
+                        "model_endpoint": followup.model_endpoint, "model_id": followup.model_id} if followup else {}),
                 )
             else:
-                child = previous.get(existing_id)
-                if child is None:
-                    raise ValueError(f"Task #{existing_id} is not a child of this epic.")
-                kept.add(existing_id)
-                old_guidance = child.plan.split("\n\nEpic approved plan:\n", 1)[0]
-                changed_scope = (child.request != item["request"].strip() or old_guidance != item["plan"].strip())
+                child = original
                 from .dependencies import has_running_dependents
 
-                if changed_scope and child.status in (Task.Status.DONE, Task.Status.ABANDONED) and has_running_dependents(child):
+                if changed_scope and child.status == Task.Status.ABANDONED and has_running_dependents(child):
                     raise ValueError(f"A dependent of task #{child.pk} is running; stop it before reopening this task.")
                 indexing_changed = child.title != item["title"].strip() or child.request != item["request"].strip()
-                child.title, child.request, child.plan = item["title"].strip(), item["request"].strip(), plan
-                child.version += 1
+                child.title = item["title"].strip()
                 child.stage_version += 1
+                if changed_scope:
+                    child.request, child.plan = item["request"].strip(), plan
+                    child.version += 1
                 if indexing_changed:
                     child.relates_indexing = Task.IndexingStatus.PENDING
                     child.indexing_revision += 1
@@ -174,11 +195,14 @@ def accept_breakdown(epic, data, run):
                 if child.automatic_pause_reason == EPIC_CHILD_REVISION_PAUSE:
                     child.automatic_pause_reason = ""
                 child.save()
+            followup_note = f"Follow-up to completed task #{followup.pk}.\n\n" if followup else ""
             Approval.objects.create(task=child, kind=Approval.Kind.COMBINED, content=(
                 f"Approved as part of Epic #{epic.pk} breakdown from run #{run.pk}.\n\n"
-                f"Request: {child.request}\n\nPlan: {child.plan}"
+                f"{followup_note}Request: {child.request}\n\nPlan: {child.plan}"
             ))
             created[item["key"]] = child
+            if existing_id is not None:
+                proposed_ids[existing_id] = child
         for child in previous.values():
             if child.pk not in kept and child.status not in (Task.Status.DONE, Task.Status.ABANDONED):
                 child.status = Task.Status.ABANDONED
@@ -196,16 +220,13 @@ def accept_breakdown(epic, data, run):
             def resolve(value):
                 if value in created:
                     return created[value]
-                found = Task.objects.filter(pk=int(value[1:])).first()
+                found = proposed_ids.get(int(value[1:])) or Task.objects.filter(pk=int(value[1:])).first()
                 if found is None:
                     raise ValueError(f"Linked task {value} no longer exists.")
                 return found
 
             source, target = resolve(item["source"]), resolve(item["target"])
-            if (
-                    item["source"] not in created and item["target"] not in created
-                    and source.pk != epic.pk and target.pk != epic.pk
-            ):
+            if not {source.pk, target.pk} & ({epic.pk} | {child.pk for child in created.values()}):
                 raise ValueError("Each link must include the epic or a proposed task.")
             if source.pk == target.pk:
                 raise ValueError("A task cannot link to itself.")

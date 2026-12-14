@@ -33,7 +33,12 @@ class WorkerScriptTests(TestCase):
             'case "$*" in\n'
             '  *--migrate-only*) printf "migrate\\n" >> "$FLAMETHROWER_TEST_LAUNCH_LOG"; '
             'exit "$FLAMETHROWER_TEST_MIGRATION_EXIT" ;;\n'
-            '  *) printf "launcher\\n" >> "$FLAMETHROWER_TEST_LAUNCH_LOG" ;;\n'
+            '  *) for argument; do\n'
+            '       if [ "$argument" = "--lan" ]; then\n'
+            '         printf "launcher\\n" >> "$FLAMETHROWER_TEST_LAUNCH_LOG"; exit 0\n'
+            '       fi\n'
+            '     done\n'
+            '     printf "Launcher missing --lan\\n" >&2; exit 18 ;;\n'
             'esac\n',
             encoding="utf-8",
         )

@@ -178,7 +178,7 @@ class AcpCapacityTests(TestCase):
         page = self.client.get(reverse("acp_detail", args=[self.endpoint.pk]))
         self.assertContains(page, "5 configured")
         self.assertContains(page, "2 worker limit")
-        self.assertContains(page, "0 reserved / 2 effective")
+        self.assertContains(page, "<p><strong>Sessions:</strong> 0 reserved / 2 effective · 5 configured · 2 worker limit</p>", html=True)
         worker.version = 2
         worker.session_limit = None
         worker.save(update_fields=["version", "session_limit"])

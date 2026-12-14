@@ -85,7 +85,7 @@
                 <form method="post" action="{% url 'approve_plan' task.id %}">{% csrf_token %}{{ stage_form }}
                     <button type="submit">Approve plan</button>
                 </form>
-            {% else %}<a class="button secondary" href="{% url 'task_edit' task.id %}">Enter a plan</a>{% endif %}
+            {% else %}<a class="button secondary" href="#edit-plan-draft">Enter a plan</a>{% endif %}
         </div>
 
         {% if current_run.stage == "architect" and current_run.status == "completed" %}

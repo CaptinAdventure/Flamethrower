@@ -187,6 +187,23 @@ class PriorityTests(TestCase):
         self.assertEqual(self.reorder(self.tasks[0], direction="after", target=self.tasks[1].pk).status_code, 302)
         self.assertEqual([task.pk for task in self.ordered()], [self.other.pk, self.tasks[2].pk, self.tasks[1].pk, self.tasks[0].pk])
 
+    def test_reorder_skips_closed_tasks_and_rejects_closed_targets(self):
+        closed = self.tasks[1]
+        closed.status = Task.Status.DONE
+        closed.save(update_fields=["status"])
+        self.assertEqual(self.reorder(self.tasks[0], direction="down").status_code, 302)
+        self.assertEqual([task.pk for task in self.ordered()], [self.tasks[2].pk, closed.pk, self.tasks[0].pk, self.other.pk])
+        self.assertEqual(self.reorder(closed, direction="up").status_code, 400)
+        self.assertEqual(self.reorder(self.tasks[0], direction="before", target=closed.pk).status_code, 400)
+
+    def test_status_change_invalidates_order_token(self):
+        token = priority_order_token(self.ordered())
+        Task.objects.filter(pk=self.tasks[1].pk).update(status=Task.Status.ABANDONED)
+        response = self.client.post(reverse("reorder_task", args=[self.tasks[0].pk]), {
+            "order_token": token, "direction": "down",
+        })
+        self.assertEqual(response.status_code, 409)
+
     def test_stale_and_invalid_moves_do_not_change_order(self):
         before = [task.pk for task in self.ordered()]
         self.assertEqual(self.client.post(reverse("reorder_task", args=[self.tasks[0].pk]), {

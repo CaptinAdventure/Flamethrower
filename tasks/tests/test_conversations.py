@@ -74,6 +74,12 @@ class ConversationTests(TestCase):
         page = browser.get(detail, {"conversation_page": 1})
         self.assertContains(page, "Message 0")
         self.assertContains(page, "?conversation_page=2#conversation")
+        page = browser.get(detail + "?conversation_page=2")
+        self.assertContains(page, "Message 50")
+        conversation = reverse("task_conversation", args=[self.task.pk])
+        page = browser.get(conversation, {"page": 1})
+        self.assertContains(page, 'href="?page=2"')
+        self.assertContains(browser.get(conversation + "?page=2"), "Message 50")
         response = browser.post(detail, {
             "conversation_submit": "1", "return_to": "detail", "subject": "New", "body": "Hello",
         })
@@ -147,3 +153,23 @@ class ConversationTests(TestCase):
         check = type("Check", (), {"title": "Check", "question": "Question", "context": "Context"})()
         self.assertIn(f"Task #{self.task.pk} has a shared human/agent conversation",
                       investigation_prompt(self.task, {"plan": "Plan"}, check, ""))
+
+    def test_epic_child_prompts_and_page_point_to_shared_conversation(self):
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        self.task.parent = epic
+        self.task.save(update_fields=["parent"])
+        run = AgentRun.objects.create(
+            task=self.task, stage=Task.Stage.DEVELOPER, task_version=self.task.version,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn(f"Epic #{epic.pk} has a shared conversation", prompt)
+        self.assertIn(f"working on child #{self.task.pk}", prompt)
+        self.assertIn("announce the files or components", prompt)
+        self.assertIn("wait for an explicit handoff", prompt)
+        self.assertIn("Do not request a handoff from your own run", prompt)
+        self.assertIn("A completed or cancelled run is historical", prompt)
+        self.assertIn("Conversation is not a lock", prompt)
+        self.assertIn("not permission to override the approved scope", prompt)
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, f'href="{reverse("task_detail", args=[epic.pk])}#conversation"')

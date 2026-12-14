@@ -63,7 +63,9 @@ also attach a `flamethrower` MCP server to every ACP session, pointed at the
 worker's project and its per-session gateway; it overrides any global MCP entry
 with the same name (for Copilot, through `--additional-mcp-config`). Through
 that gateway, project-wide task information is read-only and conversation
-writes are limited to the run's own task, except that an explicitly selected
+writes are limited to the run's own task and its direct parent Epic, if any.
+Child agents are instructed to coordinate shared files in the Epic conversation;
+this is not a lock and cannot guarantee agents avoid conflicting edits. An explicitly selected
 project planning run can create Ready work, approve its request and plan, edit
 task content, and create links. It can approve only work created in that run;
 it cannot change status or delete links through the gateway. Approvals may
@@ -153,7 +155,8 @@ Managed task runs may use this tool too: the source is automatically their
 current task, and any supplied `source_task_id` must match it. Their drafts are
 attributed to that run and share its 20-draft limit with structured reports.
 Cancelled, completed, or stale runs cannot create drafts; other managed task
-writes remain restricted to the run's conversation. Search before
+writes remain restricted to the run's conversation and its direct parent Epic's
+conversation, if any. Search before
 creating or retrying, especially if a connection error leaves the result
 unknown; submitting the same discovery through MCP and a structured report can
 create duplicates.

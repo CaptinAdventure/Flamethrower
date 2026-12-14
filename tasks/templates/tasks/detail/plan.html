@@ -5,4 +5,20 @@
     {% else %}
         <p>No plan entered.</p>
     {% endif %}
+    {% if current_run_active %}
+        <p>Finish or cancel the active run before editing the plan.</p>
+    {% endif %}
+    {% if not current_run_active or plan_draft_form.errors %}
+        <details id="edit-plan-draft"{% if plan_draft_form.errors %} open{% endif %}>
+            <summary>Edit plan</summary>
+            <p>Saving does not approve the plan. Changing an approved plan requires renewed approval.</p>
+            <form method="post" action="{% url 'update_task_plan' task.pk %}#plan" data-plan-draft-form>
+                {% csrf_token %}
+                {{ plan_draft_revision }}
+                {{ plan_draft_form.non_field_errors }}
+                <div class="field">{{ plan_draft_form.plan.label_tag }} {{ plan_draft_form.plan }} {{ plan_draft_form.plan.errors }}</div>
+                <button type="submit"{% if current_run_active %} disabled{% endif %}>Save plan</button>
+            </form>
+        </details>
+    {% endif %}
 </section>

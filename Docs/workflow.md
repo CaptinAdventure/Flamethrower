@@ -90,14 +90,19 @@ flags from status and endpoint selection rather than restoring contradictions.
 ### AI Settings
 
 Each task and Epic has an **AI Settings** tab with a saved model preference.
-**Automatic** preserves its existing ACP routing and lets the session use its
-default model. Other choices are grouped by worker; selecting one routes future
-runs to that worker, overriding the separate ACP selection without erasing it.
+**Automatic** preserves its existing ACP routing and uses the selected ACP's
+default for the run's stage. In the ACP edit page, choose a model or Automatic
+for Architect, Breakdown, Developer, Testing, Review and project inquiries.
+Automatic there leaves the session's default model unchanged. Project planning
+uses the session default. Other task choices are grouped by worker; selecting one
+routes future runs to that worker, overriding the separate ACP selection without erasing it.
 Switching back to Automatic restores the existing ACP routing.
 
 Saving does not restart work, change the workflow or approvals, or modify
 already queued/running runs. Each new run snapshots the preference. The model
-is applied best effort before the first prompt: unavailable or rejected model
+defaults of eligible ACPs are also snapshotted for an Automatic run, so a later
+edit does not change it even if it is still waiting for a worker.
+The model is applied best effort before the first prompt: unavailable or rejected model
 choices produce a warning in run activity and the same session continues with
 its current/default model. The selected worker must still be enabled and have
 capacity. Saving a parent's preference asks whether to propagate it to all child
@@ -116,7 +121,10 @@ Cached choices may change; each run checks its own session's advertised models.
 
 When an agent needs clarification, the task waits for a human answer. Supported
 ACP form questions and explicitly marked questions appear on the task page; the
-answer is sent to the same live session. An ambiguous response without a
+answer is sent to the same live session. Each question is shown as its own
+section. Choice questions always include **Other, type your own**. A typed
+answer is sent in place of a listed choice, so the agent may receive a value
+outside its suggested options. An ambiguous response without a
 recognized completion signal also waits for review instead of advancing. If an
 Architect plan block is malformed, Flamethrower tells the agent why and asks it
 to resend the block once; a second rejection waits for review with the reason.
@@ -202,6 +210,12 @@ Abandoned counts. After all children are Done or Abandoned, Epic Review
 assesses the entire request and plan; there is no separate Epic Testing stage. Abandoned work is not
 evidence that the request was implemented. If an Epic gate fails, reconcile
 the breakdown to amend or add Tasks before rerunning the Epic gates.
+Unchanged children retain their progress and evidence. Changed unfinished children
+restart at Developer; changed completed children remain Done and create separate
+follow-up tasks. Links in the proposal that reference a changed completed child
+by ID refer to its follow-up. Review the proposed changes before approving a breakdown.
+Conversation messages from managed runs include run identity and status; older
+messages without that information cannot establish whether an owner is active.
 On upgrade, queued Epic Testing runs are cancelled and idle Epics in Testing
 move to Review. Historical runs and gate decisions are retained, as are pauses
 and approvals. Executing or interrupted Testing runs are left intact; inspect
@@ -225,11 +239,19 @@ stay on the task page.
 
 Tasks have incrementing numeric IDs, severity (Blocker, Critical, Major, Minor or
 Trivial; default Major), a status, and a global display priority. The index lists
-top-level Epics and Tasks with counts of direct children by status. Drag rows or
-use their arrow buttons to reorder them; lower priority numbers come first.
-Reordering is disabled during search, and child tasks can leave gaps in the
-displayed numbers. Stage changes preserve priority. This ordering does not
-change the scheduler's run-claim order.
+top-level Epics and Tasks with counts of direct children by status. Finished and
+abandoned tasks appear in a separate list. Select a column heading to sort both
+lists, or return to priority order to drag active rows or use their arrow buttons.
+Lower priority numbers come first. Reordering is disabled during search or
+column sorting; closed tasks and child tasks retain their positions in the global
+order. Stage changes preserve priority. This ordering does not change the
+scheduler's run-claim order.
+
+The task's Settings tab offers permanent deletion. The confirmation lists the
+task and all descendants, their linked tasks, and any runs that must be stopped
+or acknowledged first. Deletion removes their database history and links, not
+project files; removing a prerequisite can start dependent work. Back up the
+database first if the history may be needed.
 
 Tasks also have a work type, defaulting to **Task**, including existing tasks.
 The built-in types are Bug, Enabler, Story, Improvement, Task, Sub-task, Test,
@@ -237,20 +259,20 @@ Test Plan, Test Execution, and Event. Manage these and add custom types in
 **Work types** in Django admin: each has a title, short description, and built-in
 icon or optional uploaded PNG, JPEG, GIF, or WebP. Uploaded icons
 take precedence and are stored under `.flamethrower/media/work_types/`.
-Choose a type when creating a task or change it under **Task details** on its
-Edit page. Types are descriptive; Sub-task does not create a parent link or
+Choose a type when creating a task or change it under **Work type and severity**
+in its Settings tab. Types are descriptive; Sub-task does not create a parent link or
 change workflow rules. Types in use cannot be deleted, and the default type
 can be renamed but cannot be deleted.
 
 After a task is indexed, its page suggests a work type by comparing the task
 text with the configured type names and descriptions using the local similarity
-model. The suggestion does not change the selected type; review it in Task
-details. Changes to type descriptions trigger recalculation. Suggestions are
+model. The suggestion does not change the selected type; review it in Settings.
+Changes to type descriptions trigger recalculation. Suggestions are
 experimental and depend on the configured descriptions.
 
 Human-created tasks start Ready; agent-created tasks start Non-Accepted and
 must be explicitly set to Ready before advancing. Change status and severity
-in the task's Edit page. Blocked requires a reason
+in the task's Settings tab. Blocked requires a reason
 describing the external constraint, and Blocked or Abandoned tasks cannot
 advance or start runs. Finish or cancel an active run before blocking or
 abandoning its task. Set the status back to Ready, then continue the workflow
@@ -327,7 +349,9 @@ agent errors or interruptions, unclear or held gate reports, request/plan
 changes, when no enabled ACP endpoint is free, or the third return to the same
 gate. An interruption reserves only its assigned endpoint until acknowledged.
 Independent child Tasks can run concurrently and edit the same checkout; their
-work is not isolated. An unresolved dependency cannot be added while the
+work is not isolated. New child runs are instructed to coordinate through the
+parent Epic's conversation before editing, but conversation is not a lock and
+cannot guarantee that agents avoid conflicting changes. An unresolved dependency cannot be added while the
 dependent Task is running or has an unacknowledged interrupted run.
 Agent recommendations are not independent verification; the ACP server remains
 trusted and can modify files or execute commands.

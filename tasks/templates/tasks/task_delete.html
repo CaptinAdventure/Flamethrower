@@ -1,0 +1,27 @@
+{% extends "tasks/base.html" %}
+{% block title %}Delete task · Flamethrower{% endblock %}
+{% block content %}
+    <section class="card">
+        <h1>Delete task #{{ task.pk }}</h1>
+        <p>This permanently deletes the following task{% if preview.tasks|length != 1 %}s{% endif %} and their history, approvals, runs, investigations, and conversations. This cannot be undone.</p>
+        <ul>{% for item in preview.tasks %}<li>#{{ item.pk }} {{ item.title }}</li>{% endfor %}</ul>
+        <p>{{ preview.links|length }} task link{{ preview.links|length|pluralize }} will be removed. Other linked tasks are kept. Removing prerequisites can automatically start dependent work.</p>
+        {% if preview.linked_tasks %}
+            <p>Linked tasks that will be kept:</p>
+            <ul>{% for item in preview.linked_tasks %}<li>#{{ item.pk }} {{ item.title }}</li>{% endfor %}</ul>
+        {% endif %}
+        <p>Project files are not deleted. Back up the database first if you may need this history.</p>
+        {% if preview.blocked_runs %}
+            <p role="alert">Finish or cancel active runs and acknowledge interrupted runs for these tasks and their parent epic before deleting.</p>
+            <ul>{% for run in preview.blocked_runs %}<li>Run #{{ run.pk }}: {{ run.get_status_display }}</li>{% endfor %}</ul>
+        {% else %}
+            <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="token" value="{{ token }}">
+                <div class="field"><label for="delete-confirmation">Type DELETE to confirm</label><input id="delete-confirmation" name="confirmation" required autocomplete="off"></div>
+                <button type="submit" class="danger">Delete task{% if preview.tasks|length != 1 %}s{% endif %}</button>
+            </form>
+        {% endif %}
+        <p><a href="{% url 'task_detail' task.pk %}#settings">Cancel</a></p>
+    </section>
+{% endblock %}

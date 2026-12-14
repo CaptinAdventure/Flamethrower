@@ -27,7 +27,6 @@
         </div>
     </dialog>
 </section>
-
 {% if task.status == "non_accepted" %}
     <section class="card">
         <h2>Accept task</h2>
@@ -111,5 +110,12 @@
             <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>
         {% endfor %}
         <button type="submit"{% if current_run_active %} disabled{% endif %}>Save ACP selection</button>
+    </form>
+</section>
+<section class="card" id="delete-task-settings">
+    <h2>Delete task</h2>
+    <p>Permanently delete this task, its descendants, and their history.</p>
+    <form method="get" action="{% url 'delete_task' task.pk %}">
+        <button type="submit" class="danger">Delete task</button>
     </form>
 </section>

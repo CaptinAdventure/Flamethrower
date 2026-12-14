@@ -5,12 +5,17 @@
     <section class="card">
         <h1>{% if creating %}Add ACP endpoint{% else %}Edit {{ endpoint.name }}{% endif %}</h1>
         <p>RabbitMQ workers connect outbound to the configured broker and own their local project checkout. Workers are trusted, not sandboxed.</p>
-        <p>Set a worker ID and session limit of 1. Set <code>FLAMETHROWER_RABBITMQ_URL</code> on this server and the worker.</p>
+        <p>Set <code>FLAMETHROWER_RABBITMQ_URL</code> on this server and the worker.</p>
         <p>The session limit includes runs waiting for input and unacknowledged interruptions. Lowering it does not stop existing runs.</p>
         <form method="post">
             {% csrf_token %}
             {{ form.non_field_errors }}
             {% for field in form %}
+                {% if field.name == "model_architect" %}
+                    <h2>Default models</h2>
+                    <p>Automatic uses the worker's session default. Task-specific models override these choices. Model selection is best effort; queued and running work is unchanged.</p>
+                    <p>Choices are from this worker's last advertised catalog. Check the connection to refresh it.</p>
+                {% endif %}
                 <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>
             {% endfor %}
             <button type="submit">Save ACP</button>

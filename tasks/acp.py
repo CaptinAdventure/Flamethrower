@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 from acp.interfaces import Client
 from asgiref.sync import sync_to_async
 from datetime import timedelta
@@ -10,6 +9,7 @@ from django.utils import timezone
 import acp
 from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
 from .agent_prompts import build_initial_prompt
+from .db import is_sqlite_busy
 from .models import AcpEndpoint, AgentRun, Task, WorkerPresence
 
 
@@ -22,6 +22,15 @@ RESERVED_RUN_STATUSES = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
 
 def unmatched_worker_presences():
     return WorkerPresence.objects.exclude(worker_id__in=AcpEndpoint.objects.values("worker_id"))
+
+
+def default_model_snapshot(stage, *, automatic_routing):
+    models = {
+        str(pk): defaults[stage]
+        for pk, defaults in AcpEndpoint.objects.filter(enabled=True).values_list("pk", "default_models")
+        if isinstance(defaults, dict) and isinstance(defaults.get(stage), str) and defaults[stage]
+    }
+    return {"models": models, "automatic_routing": automatic_routing}
 
 
 def create_run(task, **values):
@@ -63,17 +72,17 @@ def create_run(task, **values):
                     raise AcpUnavailable("No enabled ACP is configured.")
             if task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists():
                 raise AcpUnavailable("This task already has an active run or an interruption awaiting acknowledgement.")
-            run = AgentRun.objects.create(acp_endpoint=endpoint, task=task, model_id=task.model_id, **values)
+            run = AgentRun.objects.create(
+                acp_endpoint=endpoint, task=task, model_id=task.model_id,
+                default_models_snapshot=(
+                    None if task.model_id else default_model_snapshot(stage, automatic_routing=endpoint is None)
+                ), **values,
+            )
             run.initial_prompt = build_initial_prompt(run)
             run.save(update_fields=["initial_prompt"])
             return run
     except OperationalError as error:
-        cause = error.__cause__
-        code = getattr(cause, "sqlite_errorcode", None)
-        if (
-                connection.vendor == "sqlite" and code is not None
-                and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-        ):
+        if is_sqlite_busy(error):
             raise AcpUnavailable("The database is busy while reserving an ACP session. Retry the run.") from error
         raise
 
@@ -91,6 +100,10 @@ def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode
         run = AgentRun.objects.create(
             task=None, stage=AgentRun.PROJECT, task_version=0, request_snapshot=request_text,
             plan_snapshot="", acp_endpoint=endpoint, project_mode=mode,
+            default_models_snapshot=(
+                default_model_snapshot(AgentRun.PROJECT, automatic_routing=endpoint is None)
+                if mode == AgentRun.ProjectMode.INQUIRY else None
+            ),
         )
         run.initial_prompt = build_initial_prompt(run)
         run.save(update_fields=["initial_prompt"])

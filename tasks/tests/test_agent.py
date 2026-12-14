@@ -557,7 +557,7 @@ class AgentViewTests(TransactionTestCase):
         }}
         permission = PermissionRequest.objects.create(run=run, tool_call=call, options=[option])
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
-        self.assertContains(page, "Always allow python3")
+        self.assertContains(page, "Always allow python3", html=True)
         self.assertContains(page, 'name="command_prefix" value="python3"')
         self.assertContains(page, "interpreters can execute arbitrary code")
         self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
@@ -588,7 +588,7 @@ class AgentViewTests(TransactionTestCase):
         unsafe = PermissionRequest.objects.create(run=run, tool_call={
             "kind": "execute", "rawInput": {"command": "python3 -c 'print(1)'; rm file"},
         }, options=[option])
-        self.assertNotContains(self.client.get(reverse("task_detail", args=[self.task.pk])), "Always allow python3")
+        self.assertNotContains(self.client.get(reverse("task_detail", args=[self.task.pk])), "Always allow python3", html=True)
         self.assertEqual(self.client.post(reverse("resolve_permission", args=[unsafe.pk]), {
             "option": "allow", "command_prefix": "python3",
         }).status_code, 400)
@@ -617,8 +617,13 @@ class AgentViewTests(TransactionTestCase):
         self.assertIsNone(approve(run.pk, call, [option], option))
         permission = PermissionRequest.objects.create(run=run, tool_call=call, options=[option])
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
-        self.assertContains(page, "Always allow docker")
-        self.assertContains(page, "including access outside trusted directories")
+        self.assertContains(page, "Always allow docker", html=True)
+        self.assertContains(
+            page,
+            "<p>Saving these prefixes also automatically allows future path-access requests from matching commands, "
+            "including access outside trusted directories.</p>",
+            html=True,
+        )
         self.assertEqual(self.client.post(reverse("resolve_permission", args=[permission.pk]), {
             "option": "allow", "command_prefix": "docker", "command_path_access": "true",
         }).status_code, 302)

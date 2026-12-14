@@ -307,10 +307,11 @@ def _gate_initial_values(stage_initial, latest_decision, current_report, workflo
 
 
 def task_detail(request, task_id, gate_form=None, rework_form=None, architect_refinement_form=None, question_form=None, question_form_question_id=None,
-                conversation_form=None, settings_forms=None):
+                conversation_form=None, settings_forms=None, plan_draft_form=None, plan_draft_revision=None):
     from .breakdown import current_breakdown
     from .conversations import conversation_context, task_conversation
     from .settings import task_settings_context
+    from .editing import TaskPlanDraftForm
     from ..dependencies import execution_block_reason
 
     if request.method == "POST" and request.POST.get("conversation_submit") == "1" and conversation_form is None:
@@ -375,6 +376,12 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     )
     return render(request, "tasks/detail.html", {
         "task": task,
+        "plan_draft_form": plan_draft_form if plan_draft_form is not None else TaskPlanDraftForm(
+            initial={"plan": task.plan}, auto_id="draft_%s",
+        ),
+        "plan_draft_revision": plan_draft_revision if plan_draft_revision is not None else StageForm(
+            initial=stage_initial, auto_id="plan_revision_%s",
+        ),
         **task_settings_context(task, **(settings_forms or {})),
         **conversation_context(task, request.GET.get("conversation_page"), conversation_form),
         "breakdown": current_breakdown(task) if task.stage == Task.Stage.BREAKDOWN else None,

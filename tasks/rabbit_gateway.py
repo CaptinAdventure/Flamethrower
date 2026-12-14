@@ -1,4 +1,4 @@
-"""Project-wide reads, task-scoped conversations and unapproved deferred drafts."""
+"""Project-wide reads, task and parent-epic conversations, and unapproved deferred drafts."""
 
 import json
 import re
@@ -45,7 +45,7 @@ def pending_project_approvals(run_id):
 
 
 def conversation_request(run_id, message):
-    run = AgentRun.objects.select_related("task").get(pk=run_id)
+    run = AgentRun.objects.select_related("task__parent").get(pk=run_id)
     if run.status not in AgentRun.EXECUTING or run.cancel_requested:
         return 403, {"error": "This run is no longer active."}
     task = run.task
@@ -76,6 +76,7 @@ def conversation_request(run_id, message):
             return 403, {"error": "Only permitted project API operations are available."}
         request = HttpRequest()
         request.method = "GET"
+        request._managed_run = run
         try:
             request.GET = QueryDict(parts.query)
         except TooManyFieldsSent:
@@ -166,10 +167,13 @@ def conversation_request(run_id, message):
             return response.status_code, body
 
     match = re.fullmatch(r"/api/tasks/([1-9][0-9]*)/(participants/|comments/|comments/read/)", parts.path)
-    if not match or int(match[1]) != run.task_id:
+    allowed_tasks = {run.task_id}
+    if task and task.parent_id and task.parent.kind == Task.Kind.EPIC:
+        allowed_tasks.add(task.parent_id)
+    if not match or int(match[1]) not in allowed_tasks:
         return 403, {"error": (
-            "Managed agents can read project tasks; writes are limited to this run's task conversation "
-            "and unapproved deferred drafts."
+            "Managed agents can read project tasks; writes are limited to this run's task and parent epic "
+            "conversations and unapproved deferred drafts."
         )}
     operations = {
         ("POST", "participants/"): conversations.join,
@@ -185,9 +189,11 @@ def conversation_request(run_id, message):
     data = dict(data)
     if "task_id" in data:
         return 400, {"error": "Do not include task_id in the body."}
-    data["task_id"] = run.task_id
+    data["task_id"] = int(match[1])
     try:
-        response = operation(HttpRequest(), data)
+        request = HttpRequest()
+        request._managed_run = run
+        response = operation(request, data)
     except McpInputError as error:
         return 400, {"error": str(error)}
     return response.status_code, json.loads(response.content)

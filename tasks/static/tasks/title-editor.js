@@ -119,10 +119,14 @@
                 throw new Error(result.error || validationMessage || "The title could not be saved. Check it and try again.");
             }
 
+            const previousVersion = form.querySelector("[data-title-version]").value;
+            const previousStageVersion = form.querySelector("[data-title-stage-version]").value;
             display.textContent = result.title;
             form.querySelector("[data-title-version]").value = result.version;
             form.querySelector("[data-title-stage-version]").value = result.stage_version;
-            for (const editor of document.querySelectorAll("[data-request-editor]")) {
+            for (const editor of document.querySelectorAll("[data-request-editor], [data-plan-draft-form]")) {
+                if (editor.querySelector('input[name="version"]').value !== previousVersion ||
+                    editor.querySelector('input[name="stage_version"]').value !== previousStageVersion) continue;
                 editor.querySelector('input[name="version"]').value = result.version;
                 editor.querySelector('input[name="stage_version"]').value = result.stage_version;
             }

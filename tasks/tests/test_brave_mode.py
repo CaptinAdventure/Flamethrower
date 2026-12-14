@@ -1,6 +1,10 @@
 import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from threading import Event
 from asgiref.sync import async_to_sync, sync_to_async
-from django.db import connection
+from django.db import OperationalError, close_old_connections, connection, transaction
+from django.db.models import QuerySet
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from unittest.mock import AsyncMock, Mock, patch
@@ -64,6 +68,32 @@ class BraveModeTests(TestCase):
         self.assertContains(page, 'aria-checked="true"')
         self.assertContains(page, "Brave Mode on")
 
+    def test_database_busy_reports_failure_and_rolls_back_all_changes(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific busy handling")
+        original_update = QuerySet.update
+
+        def busy_after_update(queryset, **kwargs):
+            result = original_update(queryset, **kwargs)
+            if queryset.model is Task and "updated_at" in kwargs:
+                cause = sqlite3.OperationalError("database is locked")
+                cause.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise OperationalError("database is locked") from cause
+            return result
+
+        with patch.object(QuerySet, "update", busy_after_update), self.assertLogs("tasks.views.settings", level="WARNING"):
+            response = self.client.post(self.url, self.enable)
+        self.assertContains(response, "Brave Mode was not changed", status_code=503)
+        self.assertFalse(Task.objects.filter(brave_mode=True).exists())
+
+    def test_unrelated_database_errors_are_not_reported_as_busy(self):
+        cause = sqlite3.OperationalError("disk I/O error")
+        cause.sqlite_errorcode = sqlite3.SQLITE_IOERR
+        error = OperationalError("disk I/O error")
+        error.__cause__ = cause
+        with patch.object(QuerySet, "update", side_effect=error), self.assertRaises(OperationalError):
+            self.client.post(self.url, self.enable)
+
 
 class BraveModePersistenceTests(TransactionTestCase):
     def test_toggle_is_committed_and_survives_reopening_the_database(self):
@@ -84,6 +114,41 @@ class BraveModePersistenceTests(TransactionTestCase):
                     self.assertEqual(Task.objects.get(pk=task_id).brave_mode, enabled == "true")
                     page = Client().get(reverse("task_detail", args=[task_id]))
                     self.assertContains(page, f'aria-checked="{enabled}"')
+
+    def test_toggle_waits_for_concurrent_sqlite_writer(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific lock-upgrade race")
+        parent = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        child = Task.objects.create(title="Child", request="r", parent=parent)
+        attempting_update = Event()
+        original_update = QuerySet.update
+
+        def observed_update(queryset, **kwargs):
+            if queryset.model is Task and "brave_mode" in kwargs:
+                attempting_update.set()
+            return original_update(queryset, **kwargs)
+
+        def toggle():
+            try:
+                return Client().post(reverse("set_brave_mode", args=[parent.pk]), {
+                    "enabled": "true", "previous": "false", "confirmed": "true",
+                }).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Task.objects.filter(pk=child.pk).update(priority=child.priority)
+                with patch.object(QuerySet, "update", observed_update):
+                    future = executor.submit(toggle)
+                    self.assertTrue(attempting_update.wait(5), "Request did not reach the update")
+                    with self.assertRaises(TimeoutError):
+                        future.result(timeout=0.2)
+            self.assertEqual(future.result(timeout=5), 302)
+        parent.refresh_from_db()
+        child.refresh_from_db()
+        self.assertTrue(parent.brave_mode)
+        self.assertTrue(child.brave_mode)
 
 
 class BravePermissionTests(TestCase):

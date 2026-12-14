@@ -438,6 +438,27 @@ class EpicWorkflowTests(TestCase):
         approve(other, [])
         self.assertFalse(TaskLink.objects.filter(pk=link.pk).exists())
 
+    def test_breakdown_links_reused_children_by_id(self):
+        from ..breakdown import accept_breakdown
+
+        self.epic.stage, self.epic.approval_state = Task.Stage.BREAKDOWN, Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        first, second = (Task.objects.create(title=title, request="Work", parent=self.epic) for title in ("A", "B"))
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        accept_breakdown(self.epic, {
+            "tasks": [
+                {"key": "a", "existing_id": first.pk, "title": "A", "request": "Work", "plan": "Plan"},
+                {"key": "b", "existing_id": second.pk, "title": "B", "request": "Work", "plan": "Plan"},
+            ],
+            "links": [{"source": f"#{first.pk}", "target": f"#{second.pk}", "type": "blocks"}],
+        }, run)
+        self.assertTrue(TaskLink.objects.filter(source=first, target=second).exists())
+        self.epic.refresh_from_db()
+        self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
+
     def test_epic_prerequisite_applies_to_its_children(self):
         self.epic.stage = Task.Stage.IMPLEMENTATION
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
@@ -973,7 +994,7 @@ class EpicWorkflowTests(TestCase):
         self.assertIn("Epic plan changed", child.automatic_pause_reason)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_reconciliation_preserves_history_and_reopens_changed_child(self, wake):
+    def test_reconciliation_preserves_completed_child_and_creates_followup(self, wake):
         self.epic.stage = Task.Stage.BREAKDOWN
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
@@ -989,17 +1010,125 @@ class EpicWorkflowTests(TestCase):
             request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
         )
         RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(data)}\n{END}")
+        page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(page, "the completed task will be kept and a follow-up created")
+        self.assertContains(page, "Old scope")
         response = self.client.post(reverse("approve_breakdown", args=[self.epic.pk]), {
             "version": self.epic.version, "stage_version": self.epic.stage_version,
             "run_id": run.pk, "breakdown": json.dumps(data),
         })
         self.assertEqual(response.status_code, 302)
         child.refresh_from_db()
-        self.assertEqual(child.status, Task.Status.READY)
-        self.assertEqual(child.stage, Task.Stage.DEVELOPER)
-        self.assertFalse(child.finished)
-        self.assertEqual(child.request, "New scope")
-        self.assertEqual(self.epic.children.count(), 1)
+        self.assertEqual((child.status, child.stage, child.request, child.version),
+                         (Task.Status.DONE, Task.Stage.FINISHED, "Old scope", 0))
+        followup = self.epic.children.exclude(pk=child.pk).get()
+        self.assertEqual((followup.status, followup.stage, followup.request),
+                         (Task.Status.READY, Task.Stage.DEVELOPER, "New scope"))
+        self.assertIn(f"Follow-up to completed task #{child.pk}", followup.plan)
+        self.assertIn(f"Follow-up to completed task #{child.pk}", followup.approvals.get().content)
+
+    def test_reconciliation_preserves_unchanged_child_evidence_and_updates_title(self):
+        from ..breakdown import accept_breakdown
+
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.plan = "Revised Epic plan"
+        self.epic.save()
+        child = Task.objects.create(
+            title="Old title", request="Scope", plan="Work\n\nEpic approved plan:\nOld Epic plan",
+            parent=self.epic, approval_state=Task.ApprovalState.PLAN_APPROVED,
+            stage=Task.Stage.TESTING, version=3, work_cycle=2,
+        )
+        old_run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.TESTING, task_version=3, work_cycle=2,
+            request_snapshot="Scope", plan_snapshot=child.plan, status=AgentRun.Status.COMPLETED,
+        )
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot=self.epic.plan, status=AgentRun.Status.COMPLETED,
+        )
+        accept_breakdown(self.epic, {"tasks": [{
+            "key": "a", "existing_id": child.pk, "title": "New title", "request": "Scope", "plan": "Work",
+        }], "links": []}, run)
+        child.refresh_from_db()
+        self.assertEqual((child.title, child.stage, child.version, child.work_cycle),
+                         ("New title", Task.Stage.TESTING, 3, 2))
+        self.assertEqual(child.plan, old_run.plan_snapshot)
+        self.assertEqual(child.runs.get().pk, old_run.pk)
+
+    def test_breakdown_prompt_uses_task_guidance_without_copying_epic_plan(self):
+        from ..agent_prompts import _breakdown_instructions, build_initial_prompt
+
+        child = Task.objects.create(
+            title="Child", request="Scope", plan="Work\n\nEpic approved plan:\nOld design",
+            parent=self.epic, stage=Task.Stage.TESTING,
+        )
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=0,
+            request_snapshot="Change", plan_snapshot="Design",
+        )
+        prompt = _breakdown_instructions(run)
+        self.assertIn('"plan": "Work"', prompt)
+        self.assertNotIn("Old design", prompt)
+        self.assertIn("Preserve its title, request and task-specific plan exactly", prompt)
+        child_run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.TESTING, task_version=0,
+            request_snapshot="Scope", plan_snapshot=child.plan,
+        )
+        self.assertIn("Current approved Epic plan:\nDesign", build_initial_prompt(child_run))
+
+    def test_reconciliation_maps_completed_child_id_links_to_followup(self):
+        from ..breakdown import accept_breakdown
+
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        old = Task.objects.create(
+            title="Done", request="Old", plan="Old", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.FINISHED, status=Task.Status.DONE,
+        )
+        remaining = Task.objects.create(
+            title="Remaining", request="Scope", plan="Work", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.TESTING,
+        )
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        proposal = {"tasks": [
+            {"key": "followup", "existing_id": old.pk, "title": "Extra", "request": "Extra", "plan": "Plan"},
+            {"key": "remaining", "existing_id": remaining.pk, "title": "Remaining", "request": "Scope", "plan": "Work"},
+        ], "links": [{"source": f"#{old.pk}", "target": "remaining", "type": "blocks"}]}
+        RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(proposal)}\n{END}")
+        page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(page, f"Follow-up to #{old.pk}: Extra")
+        accept_breakdown(self.epic, proposal, run)
+        followup = self.epic.children.exclude(pk__in=[old.pk, remaining.pk]).get()
+        self.assertTrue(TaskLink.objects.filter(source=followup, target=remaining, link_type__is_dependency=True).exists())
+        self.assertFalse(TaskLink.objects.filter(source=old, target=remaining, link_type__is_dependency=True).exists())
+        remaining.refresh_from_db()
+        self.assertEqual((remaining.stage, remaining.version), (Task.Stage.TESTING, 0))
+
+    def test_reconciliation_restarts_changed_unfinished_child(self):
+        from ..breakdown import accept_breakdown
+
+        self.epic.stage = Task.Stage.BREAKDOWN
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        child = Task.objects.create(
+            title="Child", request="Old", plan="Plan", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.TESTING,
+        )
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.BREAKDOWN, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.COMPLETED,
+        )
+        accept_breakdown(self.epic, {"tasks": [{
+            "key": "a", "existing_id": child.pk, "title": "Child", "request": "New", "plan": "Plan",
+        }], "links": []}, run)
+        child.refresh_from_db()
+        self.assertEqual((child.stage, child.version, child.work_cycle, child.request),
+                         (Task.Stage.DEVELOPER, 1, 1, "New"))
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_reconciliation_of_terminal_children_starts_epic_review(self, wake):

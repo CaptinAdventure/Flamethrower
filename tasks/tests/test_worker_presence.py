@@ -459,7 +459,7 @@ class PresencePageTests(TestCase):
         page = self.client.get(reverse("task_list"))
         self.assertFalse(page.context["has_pending_acp"])
         self.assertContains(page, 'data-pending-indicator="dot" aria-hidden="true" hidden>')
-        self.assertContains(page, 'data-pending-indicator="badge" hidden>New</span>')
+        self.assertContains(page, '<span class="header-settings-pending-badge" data-pending-indicator="badge" hidden>New</span>', html=True)
         self.assertEqual(self.client.get(reverse("acp_pending_status")).json(), {"pending": False})
         self.assertEqual(self.client.post(reverse("acp_pending_status")).status_code, 405)
 

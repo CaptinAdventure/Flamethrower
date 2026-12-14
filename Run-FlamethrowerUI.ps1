@@ -61,7 +61,7 @@ $worker = Start-Process -FilePath $venvPython -NoNewWindow -PassThru -WorkingDir
 Push-Location -LiteralPath $Project
 try {
     Write-Host "Starting launcher for $Project"
-    & $launcher $Project
+    & $launcher $Project --lan
 } finally {
     Pop-Location
     if ($worker -and -not $worker.HasExited) { Stop-Process -Id $worker.Id }

@@ -59,7 +59,19 @@ screenshots containing it.
 
 Open the printed URL. The launcher applies database migrations automatically.
 The web interface has no login and listens on all interfaces; restrict its
-port with the host firewall.
+port with the host firewall. Both UI scripts enable `--lan` automatically for
+local-network access. Direct launches accept localhost hostnames only unless
+you enable `--lan`:
+
+```bash
+.venv/bin/flamethrower "/path/to/project" --lan
+```
+
+On Windows, use `.venv\Scripts\flamethrower.exe` instead. Other machines can
+open `http://<launcher-machine-LAN-IP>:<printed-port>/`. Allow that port through
+the host firewall if necessary. `--lan` accepts any host address; there is no
+login, so anyone who can reach the port can operate the application. Do not
+forward the port to the internet. The flag affects only that launcher process.
 
 The script also starts a worker for the same project, with ID
 `worker-<lowercase-hostname>`, and prints its ID. Keep the terminal open.

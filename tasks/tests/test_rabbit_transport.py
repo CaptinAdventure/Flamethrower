@@ -448,6 +448,98 @@ class RabbitConversationTests(TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(reply["reply_to"], comment["id"])
 
+    def test_epic_children_share_parent_conversation(self):
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        self.task.parent = epic
+        self.task.save(update_fields=["parent"])
+        sibling = Task.objects.create(title="Sibling", request="r", parent=epic, stage=Task.Stage.DEVELOPER)
+        sibling_run = AgentRun.objects.create(
+            task=sibling, task_version=sibling.version, stage=sibling.stage,
+            status=AgentRun.Status.RUNNING, request_snapshot="r", plan_snapshot="p",
+        )
+
+        def call(run, suffix, payload):
+            return conversation_request(run.pk, {
+                "method": "POST", "endpoint": f"/api/tasks/{epic.pk}/{suffix}", "payload": payload,
+            })
+
+        status, first = call(self.run, "participants/", {})
+        self.assertEqual(status, 200)
+        status, message = call(self.run, "comments/", {
+            "nickname": first["nickname"], "subject": "Task files", "body": "Editing shared.py",
+        })
+        self.assertEqual(status, 201)
+        status, second = call(sibling_run, "participants/", {})
+        self.assertEqual(status, 200)
+        status, received = call(sibling_run, "comments/read/", {"nickname": second["nickname"]})
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in received["results"]], [message["id"]])
+        status, reply = call(sibling_run, "comments/", {
+            "nickname": second["nickname"], "subject": "Handoff", "body": "I'll wait.", "reply_to": message["id"],
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual(reply["reply_to"], message["id"])
+        self.assertEqual(epic.comments.count(), 2)
+
+    def test_conversation_messages_identify_current_and_previous_runs(self):
+        _, first = self.call("POST", "participants/", {})
+        _, second = self.call("POST", "participants/", {})
+        self.assertNotEqual(first["nickname"], second["nickname"])
+        status, message = self.call("POST", "comments/", {
+            "nickname": first["nickname"], "subject": "Work", "body": "Editing files.",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual((message["run_id"], message["run_task_id"], message["run_status"], message["is_current_run"]),
+                         (self.run.pk, self.task.pk, AgentRun.Status.RUNNING, True))
+        _, result = self.call("POST", "comments/read/", {"nickname": second["nickname"]})
+        self.assertTrue(result["results"][0]["is_current_run"])
+        _, listing = self.call("GET", "comments/")
+        self.assertTrue(listing["results"][0]["is_current_run"])
+        self.run.status = AgentRun.Status.COMPLETED
+        self.run.save(update_fields=["status"])
+        later = AgentRun.objects.create(
+            task=self.task, task_version=self.task.version, stage=self.task.stage,
+            status=AgentRun.Status.RUNNING, request_snapshot="r", plan_snapshot="p",
+        )
+        self.run = later
+        _, reader = self.call("POST", "participants/", {})
+        _, result = self.call("POST", "comments/read/", {"nickname": reader["nickname"]})
+        self.assertEqual((result["results"][0]["run_id"], result["results"][0]["run_status"],
+                          result["results"][0]["is_current_run"]),
+                         (message["run_id"], AgentRun.Status.COMPLETED, False))
+        _, reused = self.call("POST", "comments/", {
+            "nickname": first["nickname"], "subject": "Taking over", "body": "Continuing work.",
+        })
+        self.assertEqual((reused["run_id"], reused["is_current_run"]), (later.pk, True))
+
+    def test_epic_conversation_access_is_limited_to_direct_parent(self):
+        grandparent = Task.objects.create(title="Grandparent", request="r", kind=Task.Kind.EPIC)
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC, parent=grandparent)
+        sibling = Task.objects.create(title="Sibling", request="r", parent=epic)
+        other_epic = Task.objects.create(title="Other", request="r", kind=Task.Kind.EPIC)
+        self.task.parent = epic
+        self.task.save(update_fields=["parent"])
+        for other in (grandparent, sibling, other_epic):
+            with self.subTest(task=other.pk):
+                self.assertEqual(self.operation("join_conversation", task_id=other.pk)[0], 403)
+        self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 200)
+        for endpoint, payload, expected in (
+                (f"/api/tasks/{epic.pk}/comments/", {"task_id": sibling.pk}, 400),
+                (f"/api/tasks/{epic.pk}/request-approval/", {}, 403),
+        ):
+            status, _ = conversation_request(self.run.pk, {"method": "POST", "endpoint": endpoint, "payload": payload})
+            self.assertEqual(status, expected)
+        self.run.cancel_requested = True
+        self.run.save(update_fields=["cancel_requested"])
+        self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 403)
+
+        self.run.cancel_requested = False
+        self.run.save(update_fields=["cancel_requested"])
+        self.task.parent = sibling
+        self.task.save(update_fields=["parent"])
+        self.assertEqual(self.operation("join_conversation", task_id=sibling.pk)[0], 403)
+        self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 403)
+
     def test_gateway_rejects_other_tasks_mutations_and_inactive_runs(self):
         for endpoint in (
                 f"/api/tasks/{self.task.pk + 1}/comments/",

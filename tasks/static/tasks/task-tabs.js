@@ -36,6 +36,7 @@
         }
         const panel = target?.closest("[data-task-tab-panel]");
         activate(root, panel && root.contains(panel) ? panel.id : "overview");
+        if (scroll && target?.id === "edit-plan-draft") target.open = true;
         if (scroll && target && panel && target !== panel) target.scrollIntoView();
     }
 

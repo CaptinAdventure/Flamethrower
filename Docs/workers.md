@@ -231,7 +231,8 @@ it, verifies the local checkout identity, and relays permitted operations
 through RabbitMQ. No launcher API credential or runtime record is copied.
 Active runs can search and read tasks across the project, including plans,
 unapproved Architect proposals, links, runs, decisions, and conversations.
-Conversation writes are limited to the current run's task; other task
+Conversation writes are limited to the current run's task and its direct parent
+Epic, if any; other task
 mutations, approvals, and permission changes are not exposed through this
 gateway. It is unavailable after the run disconnects.
 Nicknames remain public identifiers, not authentication.
@@ -243,8 +244,10 @@ python -m flamethrower.api_client --project . POST /api/tasks/1/participants/
 ```
 
 Supply `{}` on stdin. Agent prompts describe the read and post endpoints.
-Conversation use is optional unless the approved task asks for it; comments
-do not amend the approved request or plan.
+Epic children are instructed to use the parent Epic's conversation to coordinate;
+other conversation use is optional unless the approved task asks for it. Comments
+do not amend the approved request or plan. These instructions apply to newly
+created runs; already-created runs retain their original prompts.
 
 ## Interruptions and demo handoffs
 

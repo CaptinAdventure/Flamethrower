@@ -1,4 +1,5 @@
 import hashlib
+from urllib.parse import urlencode
 from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Count, F, Prefetch, Q
@@ -8,6 +9,18 @@ from django.views.decorators.http import require_POST
 from ..forms import QuickTaskForm
 from ..models import AgentQuestion, AgentRun, PermissionRequest, Task
 from ..search import search_tasks
+
+CLOSED_STATUSES = (Task.Status.DONE, Task.Status.ABANDONED)
+SORT_COLUMNS = {
+    "id": lambda task: task.pk,
+    "title": lambda task: task.title.casefold(),
+    "kind": lambda task: task.get_kind_display().casefold(),
+    "stage": lambda task: task.get_stage_display().casefold(),
+    "status": lambda task: task.get_status_display().casefold(),
+    "pending": lambda task: task.child_non_accepted + task.child_blocked,
+    "ready": lambda task: task.child_ready,
+    "finished": lambda task: task.child_done + task.child_abandoned,
+}
 
 
 def child_runs_prefetch():
@@ -41,6 +54,10 @@ def child_attention(child):
 
 def task_list(request, *, quick_form=None, status=200):
     search_query = request.GET.get("q", "").strip()
+    sort_column = request.GET.get("sort", "")
+    if sort_column not in SORT_COLUMNS:
+        sort_column = ""
+    sort_direction = "desc" if sort_column and request.GET.get("direction") == "desc" else "asc"
     tasks = (search_tasks(search_query) if search_query else Task.objects.all()).filter(parent__isnull=True)
     tasks = tasks.annotate(
         child_total=Count("children"),
@@ -123,9 +140,30 @@ def task_list(request, *, quick_form=None, status=200):
             "task": task, "attention": attention, "run_status": run_status,
             "children_needing_attention": children_needing_attention,
         })
+    order_token = priority_order_token([item["task"] for item in items]) if not search_query else ""
+    if sort_column:
+        items.sort(key=lambda item: SORT_COLUMNS[sort_column](item["task"]), reverse=sort_direction == "desc")
+    sort_headers = {}
+    for column in SORT_COLUMNS:
+        direction = "desc" if column == sort_column and sort_direction == "asc" else "asc"
+        params = {"sort": column, "direction": direction}
+        if search_query:
+            params["q"] = search_query
+        sort_headers[column] = {
+            "url": f"?{urlencode(params)}",
+            "active": column == sort_column,
+            "direction": "ascending" if sort_direction == "asc" else "descending",
+        }
+    reset_params = f"?{urlencode({'q': search_query})}" if search_query else ""
     return render(request, "tasks/list.html", {
         "items": items,
-        "order_token": priority_order_token([item["task"] for item in items]) if not search_query else "",
+        "active_items": [item for item in items if item["task"].status not in CLOSED_STATUSES],
+        "closed_items": [item for item in items if item["task"].status in CLOSED_STATUSES],
+        "order_token": order_token,
+        "allow_reorder": not search_query and not sort_column,
+        "sort_column": sort_column,
+        "sort_headers": sort_headers,
+        "priority_url": f"{request.path}{reset_params}",
         "project_path": settings.PROJECT_PATH,
         "search_query": search_query,
         "quick_form": quick_form if quick_form is not None else QuickTaskForm(),
@@ -133,7 +171,7 @@ def task_list(request, *, quick_form=None, status=200):
 
 
 def priority_order_token(tasks):
-    value = ",".join(f"{task.pk}:{task.priority}" for task in tasks)
+    value = ",".join(f"{task.pk}:{task.priority}:{task.status}" for task in tasks)
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -146,10 +184,13 @@ def reorder_task(request, task_id):
         if connection.vendor == "sqlite":
             Task.objects.filter(pk=task.pk).update(priority=F("priority"))
         all_tasks = list(Task.objects.select_for_update().order_by("priority", "pk"))
-        slots = [index for index, item in enumerate(all_tasks) if item.parent_id is None]
-        ordered = [all_tasks[index] for index in slots]
-        if priority_order_token(ordered) != request.POST.get("order_token", ""):
+        top_level = [item for item in all_tasks if item.parent_id is None]
+        if priority_order_token(top_level) != request.POST.get("order_token", ""):
             return render(request, "tasks/error.html", {"message": "The task order changed. Reload before reordering."}, status=409)
+        if task.status in CLOSED_STATUSES:
+            return render(request, "tasks/error.html", {"message": "Finished or abandoned tasks cannot be reordered here."}, status=400)
+        slots = [index for index, item in enumerate(all_tasks) if item.parent_id is None and item.status not in CLOSED_STATUSES]
+        ordered = [all_tasks[index] for index in slots]
         index = next(i for i, item in enumerate(ordered) if item.pk == task.pk)
         direction = request.POST.get("direction")
         if direction in ("up", "down"):

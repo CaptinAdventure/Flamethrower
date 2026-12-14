@@ -1,12 +1,13 @@
 import logging
 from django.contrib import messages
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
+from ..db import is_sqlite_busy
 from ..forms import StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm
 from ..models import AcpEndpoint, Task, WorkerPresence
 
@@ -149,19 +150,29 @@ def set_brave_mode(request, task_id):
         return render(request, "tasks/error.html", {"message": "Invalid Brave Mode setting."}, status=400)
     if enabled == "true" and request.POST.get("confirmed") != "true":
         return render(request, "tasks/error.html", {"message": "Confirm before enabling Brave Mode."}, status=400)
-    with transaction.atomic():
-        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-        Task.objects.filter(pk=task.pk).update(brave_mode=F("brave_mode"))
-        task.refresh_from_db(fields=["brave_mode"])
-        if task.brave_mode != (previous == "true"):
-            return render(request, "tasks/error.html", {
-                "message": "Brave Mode changed. Reload the task settings before trying again.",
-            }, status=409)
-        affected = {task.pk}
-        children = [task.pk]
-        while children:
-            children = list(Task.objects.filter(parent_id__in=children).exclude(pk__in=affected).values_list("pk", flat=True))
-            affected.update(children)
-        Task.objects.filter(pk__in=affected).update(brave_mode=enabled == "true", updated_at=timezone.now())
+    try:
+        with transaction.atomic():
+            if connection.vendor == "sqlite":
+                # Acquire the write lock before reading, so SQLite can wait for another writer.
+                Task.objects.filter(pk=task_id).update(brave_mode=F("brave_mode"))
+            task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+            task.refresh_from_db(fields=["brave_mode"])
+            if task.brave_mode != (previous == "true"):
+                return render(request, "tasks/error.html", {
+                    "message": "Brave Mode changed. Reload the task settings before trying again.",
+                }, status=409)
+            affected = {task.pk}
+            children = [task.pk]
+            while children:
+                children = list(Task.objects.filter(parent_id__in=children).exclude(pk__in=affected).values_list("pk", flat=True))
+                affected.update(children)
+            Task.objects.filter(pk__in=affected).update(brave_mode=enabled == "true", updated_at=timezone.now())
+    except OperationalError as error:
+        if not is_sqlite_busy(error):
+            raise
+        logger.warning("Database busy while changing Brave Mode for task %s", task_id)
+        return render(request, "tasks/error.html", {
+            "message": "The database is busy. Brave Mode was not changed; reload and try again.",
+        }, status=503)
     messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this task and its children.")
     return redirect(reverse("task_detail", args=[task.pk]) + "#settings")

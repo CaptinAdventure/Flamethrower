@@ -103,6 +103,10 @@ def main():
     parser.add_argument("project", nargs="?", default=".", help="Project directory (default: current directory)")
     parser.add_argument("--no-browser", action="store_true", help="Print the URL without opening a browser")
     parser.add_argument(
+        "--lan", action="store_true",
+        help="Allow any host address for a trusted local-network demo (no authentication)",
+    )
+    parser.add_argument(
         "--migrate-only", action="store_true",
         help="Apply database migrations and exit without starting services",
     )
@@ -119,6 +123,7 @@ def main():
     os.environ["DJANGO_SETTINGS_MODULE"] = "flamethrower.settings"
     import django
     django.setup()
+    from django.conf import settings
     from django.contrib.staticfiles.handlers import StaticFilesHandler
     from django.core.management import call_command
     from django.core.wsgi import get_wsgi_application
@@ -131,13 +136,14 @@ def main():
             call_command("migrate", interactive=False, verbosity=1 if args.migrate_only else 0)
             if args.migrate_only:
                 return
+            if args.lan:
+                settings.ALLOWED_HOSTS = ["*"]
             from tasks.agent_scheduler import recover_interrupted_runs, start_scheduler
             recover_interrupted_runs()
             from tasks.similarity import recover_interrupted, start_worker
             recover_interrupted()
             application = StaticFilesHandler(get_wsgi_application())
             with make_server("0.0.0.0", 0, application) as server:
-                from django.conf import settings
                 settings.LOCAL_API_TOKEN = secrets.token_urlsafe(32)
                 stop_worker = worker = stop_scheduler = scheduler = stop_presence = presence = None
                 try:
@@ -148,6 +154,12 @@ def main():
                         stop_presence, presence = start_presence_listener()
                         url = f"http://127.0.0.1:{server.server_port}/"
                         print(f"Project: {project}\nOpen: {url}\nPress Ctrl+C to stop.", flush=True)
+                        if args.lan:
+                            print(
+                                f"LAN demo: http://<this machine's LAN IP>:{server.server_port}/\n"
+                                "No authentication: use a trusted local network and do not expose this port to the internet.",
+                                flush=True,
+                            )
                         if not args.no_browser and not webbrowser.open(url):
                             print("Could not open a browser; use the URL above.", file=sys.stderr)
                         try:

@@ -115,10 +115,12 @@ def claim_next_run():
                 if count >= limit:
                     continue
                 run.acp_endpoint = endpoint
+                if run.default_models_snapshot is not None:
+                    run.model_id = run.default_models_snapshot["models"].get(str(endpoint.pk), "")
                 run.worker_instance_id = presence.instance_id
                 run.dispatch_after = None
                 run.status = AgentRun.Status.RUNNING
-                run.save(update_fields=["acp_endpoint", "worker_instance_id", "dispatch_after", "status"])
+                run.save(update_fields=["acp_endpoint", "model_id", "worker_instance_id", "dispatch_after", "status"])
                 return run
     return None
 

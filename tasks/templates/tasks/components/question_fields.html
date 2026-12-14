@@ -1,0 +1,39 @@
+{% for question in form.questions %}
+    {% with field=question.field %}
+        <section class="question-section" role="group" aria-labelledby="{{ field.auto_id }}_title">
+            <div class="question-header">
+                <span class="question-count">Question {{ question.number }} of {{ question.total }}</span>
+                <span class="question-title" id="{{ field.auto_id }}_title">{{ field.label }}</span>
+                {% if field.help_text %}<p class="question-description">{{ field.help_text|linebreaksbr }}</p>{% endif %}
+            </div>
+            {{ field.errors }}
+            {% if question.options %}
+                {% for option in question.options %}
+                    <label class="question-option" for="{{ option.id }}">
+                        <input type="{% if question.multiple %}checkbox{% else %}radio{% endif %}" name="{{ field.html_name }}" id="{{ option.id }}"
+                               value="{{ option.value }}"{% if option.selected %} checked{% endif %}>
+                        <span class="question-option-title">{{ option.title }}{% if option.recommended %} (Recommended){% endif %}</span>
+                        {% if option.description %}<span class="question-option-description">{{ option.description }}</span>{% endif %}
+                    </label>
+                {% endfor %}
+                {% if question.other %}
+                    <label class="question-option question-other" for="{{ question.other_id }}">
+                        <input type="{% if question.multiple %}checkbox{% else %}radio{% endif %}" name="{{ field.html_name }}" id="{{ question.other_id }}"
+                               value="{{ question.other_value }}" data-question-other{% if question.other_selected %} checked{% endif %}>
+                        <span class="question-option-title">Other, type your own</span>
+                        {{ question.other }}
+                        {{ question.other.errors }}
+                    </label>
+                {% endif %}
+                {% if question.skippable %}
+                    <label class="question-option question-skip" for="{{ question.skip_id }}">
+                        <input type="radio" name="{{ field.html_name }}" id="{{ question.skip_id }}" value=""{% if question.nothing_selected and not question.other.value %} checked{% endif %}>
+                        <span class="question-option-title">No answer</span>
+                    </label>
+                {% endif %}
+            {% else %}
+                <div class="question-input">{{ field }}</div>
+            {% endif %}
+        </section>
+    {% endwith %}
+{% endfor %}

@@ -54,4 +54,4 @@ worker_pid=$!
 trap 'kill "$worker_pid" 2>/dev/null || true' EXIT
 
 echo "Starting launcher for $project"
-"$root/.venv/bin/flamethrower" "$project"
+"$root/.venv/bin/flamethrower" "$project" --lan

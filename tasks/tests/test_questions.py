@@ -14,7 +14,7 @@ from ..agent_scheduler import claim_next_run
 from ..automation import continue_automatic_run
 from ..deferred import complete_run, parse_deferred_tasks
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
-from ..questions import QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
+from ..questions import OTHER_CHOICE, QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
 
 
@@ -129,6 +129,50 @@ class QuestionTests(TestCase):
         form = QuestionForm(schema, {"engine": "pg", "retry": "0", "enabled": "false", "features": ["a"]})
         self.assertFalse(form.is_valid())
         self.assertIn("retry", form.errors)
+
+    def test_choice_questions_accept_typed_answers(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "color": {"type": "string", "default": "green", "oneOf": [
+                    {"const": "red", "title": "Red", "description": "Often associated with heat"},
+                    {"const": "green", "title": "Green"},
+                ]},
+                "features": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}},
+            },
+            "required": ["color"],
+        }
+        questions = QuestionForm(schema, prefix="answer").questions()
+        self.assertEqual([q["number"] for q in questions], [1, 2])
+        self.assertEqual([(o["title"], o["recommended"], o["selected"]) for o in questions[0]["options"]],
+                         [("Red", False, False), ("Green", True, True)])
+        self.assertEqual(questions[0]["options"][0]["description"], "Often associated with heat")
+        self.assertIsNotNone(questions[1]["other"])
+
+        form = QuestionForm(schema, {
+            "color": OTHER_CHOICE, "color--other": " Blue ", "features": ["a", OTHER_CHOICE], "features--other": "c",
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.content, {"color": "Blue", "features": ["a", "c"]})
+        form = QuestionForm(schema, {"color": OTHER_CHOICE, "color--other": ""})
+        self.assertFalse(form.is_valid())
+        self.assertIn("color--other", form.errors)
+
+        question_id = create_question(self.run.pk, "Pick", schema, "acp")
+        answer_question(question_id, {"color": "Blue", "features": ["c"]})
+        self.assertEqual(AgentQuestion.objects.get(pk=question_id).answer["color"], "Blue")
+
+    def test_question_page_renders_sections_with_other_answer(self):
+        schema = {"type": "object", "properties": {
+            "color": {"type": "string", "title": "What color do you prefer", "enum": ["Red", "Green"]},
+            "why": {"type": "string", "title": "Describe your choice"},
+        }}
+        create_question(self.run.pk, "Pick", schema, "acp")
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "Question 1 of 2")
+        self.assertContains(response, "Question 2 of 2")
+        self.assertContains(response, "Other, type your own")
+        self.assertContains(response, f'value="{OTHER_CHOICE}"')
 
     def test_answer_is_recorded_once_and_waiting_permission_remains(self):
         permission = PermissionRequest.objects.create(run=self.run, tool_call={}, options=[])

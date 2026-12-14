@@ -35,6 +35,9 @@ function setup(hash = "") {
             this.scrolled = true;
         }
     };
+    const planEditor = {
+        id: "edit-plan-draft", open: false, closest: () => panels[2], scrollIntoView() {},
+    };
     const list = {
         setAttribute() {
         }, querySelectorAll: () => tabs
@@ -46,7 +49,8 @@ function setup(hash = "") {
     };
     const document = {
         querySelector: () => root,
-        getElementById: (id) => panels.find((panel) => panel.id === id) || (id === "task-links" ? linkTarget : null),
+        getElementById: (id) => panels.find((panel) => panel.id === id) ||
+            (id === "task-links" ? linkTarget : id === "edit-plan-draft" ? planEditor : null),
         addEventListener: (name, handler) => {
             handlers[name] = handler;
         },
@@ -62,8 +66,16 @@ function setup(hash = "") {
         }
     };
     vm.runInNewContext(script, {document, window, history});
-    return {tabs, panels, linkTarget, handlers, windowHandlers, location};
+    return {tabs, panels, linkTarget, planEditor, handlers, windowHandlers, location};
 }
+
+test("plan editor deep link opens it without reopening it on live updates", () => {
+    const state = setup("#edit-plan-draft");
+    assert.equal(state.planEditor.open, true);
+    state.planEditor.open = false;
+    state.handlers["flamethrower:content-updated"]();
+    assert.equal(state.planEditor.open, false);
+});
 
 test("deep links activate their containing tab and survive content updates", () => {
     const state = setup("#task-links");

@@ -201,3 +201,74 @@ class ContentEditorTests(TestCase):
         self.task.refresh_from_db()
         self.assertEqual((self.task.request, self.task.plan, self.task.version),
                          ("Original request", "Original plan", 0))
+
+
+class PlanDraftEditorTests(TestCase):
+    def setUp(self):
+        self.task = Task.objects.create(
+            title="Work", request="Request", plan="Approved plan",
+            stage=Task.Stage.REVIEW, approval_state=Task.ApprovalState.PLAN_APPROVED,
+        )
+        self.url = reverse("update_task_plan", args=[self.task.pk])
+
+    def post(self, plan, **versions):
+        return self.client.post(self.url, {
+            "plan": plan, "version": versions.get("version", self.task.version),
+            "stage_version": versions.get("stage_version", self.task.stage_version),
+        })
+
+    def test_edit_page_redirects_and_plan_is_editable_on_task_page(self):
+        self.assertRedirects(
+            self.client.get(reverse("task_edit", args=[self.task.pk])),
+            reverse("task_detail", args=[self.task.pk]),
+        )
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, f'action="{self.url}#plan"')
+        self.assertContains(page, "Saving does not approve the plan")
+
+    def test_saving_or_clearing_plan_preserves_separate_approval(self):
+        response = self.post("Revised plan")
+        self.assertRedirects(response, reverse("task_detail", args=[self.task.pk]) + "#plan")
+        self.task.refresh_from_db()
+        self.assertEqual((self.task.plan, self.task.stage, self.task.approval_state),
+                         ("Revised plan", Task.Stage.ARCHITECT, Task.ApprovalState.SCOPE_APPROVED))
+        self.assertFalse(self.task.approvals.exists())
+        self.assertFalse(self.task.runs.exists())
+        self.assertEqual(self.post("").status_code, 302)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.plan, "")
+
+    def test_stale_and_active_edits_preserve_draft_and_show_error(self):
+        response = self.post("Unsaved plan", version=99)
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(response, "Unsaved plan", status_code=409)
+        self.assertContains(response, "Reload before editing the plan", status_code=409)
+        self.assertContains(response, 'name="version" value="99"', status_code=409)
+        AgentRun.objects.create(task=self.task, task_version=0, status=AgentRun.Status.RUNNING)
+        response = self.post("Another plan")
+        self.assertEqual(response.status_code, 409)
+        self.assertContains(response, "Cannot edit a task while its agent is running", status_code=409)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.plan, "Approved plan")
+
+    def test_plan_cannot_be_edited_while_parent_is_being_reconciled(self):
+        parent = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.BREAKDOWN)
+        Task.objects.filter(pk=self.task.pk).update(parent=parent)
+        response = self.post("Rejected plan")
+        self.assertEqual(response.status_code, 409)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.plan, "Approved plan")
+
+    def test_enter_plan_link_targets_main_page_editor(self):
+        Task.objects.filter(pk=self.task.pk).update(
+            plan="", stage=Task.Stage.ARCHITECT, approval_state=Task.ApprovalState.SCOPE_APPROVED,
+        )
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, 'href="#edit-plan-draft"')
+        self.assertNotContains(response, reverse("task_edit", args=[self.task.pk]))
+
+    def test_requires_post_and_csrf(self):
+        self.assertEqual(self.client.get(self.url).status_code, 405)
+        self.assertEqual(Client(enforce_csrf_checks=True).post(self.url, {
+            "plan": "Changed", "version": 0, "stage_version": 0,
+        }).status_code, 403)

@@ -1,15 +1,33 @@
 <thead{% if not show_child_counts %} class="sr-only"{% endif %}>
 <tr>
-    <th scope="col">ID</th>
-    <th scope="col">Title</th>
+    {% if sort_headers %}
+        {% include "tasks/components/task_sort_header.html" with header=sort_headers.id label="ID" only %}
+        {% include "tasks/components/task_sort_header.html" with header=sort_headers.title label="Title" only %}
+    {% else %}
+        <th scope="col">ID</th>
+        <th scope="col">Title</th>
+    {% endif %}
     {% if show_kind %}
-        <th scope="col">Kind</th>{% endif %}
-    <th scope="col">Stage</th>
-    <th scope="col">Status</th>
+        {% if sort_headers %}{% include "tasks/components/task_sort_header.html" with header=sort_headers.kind label="Kind" only %}
+        {% else %}<th scope="col">Kind</th>{% endif %}
+    {% endif %}
+    {% if sort_headers %}
+        {% include "tasks/components/task_sort_header.html" with header=sort_headers.stage label="Stage" only %}
+        {% include "tasks/components/task_sort_header.html" with header=sort_headers.status label="Status" only %}
+    {% else %}
+        <th scope="col">Stage</th>
+        <th scope="col">Status</th>
+    {% endif %}
     {% if show_child_counts %}
-        <th scope="col">Pending</th>
-        <th scope="col">Ready</th>
-        <th scope="col">Finished</th>
+        {% if sort_headers %}
+            {% include "tasks/components/task_sort_header.html" with header=sort_headers.pending label="Pending" only %}
+            {% include "tasks/components/task_sort_header.html" with header=sort_headers.ready label="Ready" only %}
+            {% include "tasks/components/task_sort_header.html" with header=sort_headers.finished label="Finished" only %}
+        {% else %}
+            <th scope="col">Pending</th>
+            <th scope="col">Ready</th>
+            <th scope="col">Finished</th>
+        {% endif %}
     {% endif %}
     {% if show_similarity %}
         <th scope="col">Similarity</th>{% endif %}

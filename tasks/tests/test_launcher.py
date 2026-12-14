@@ -111,10 +111,12 @@ class RuntimeRecordTests(SimpleTestCase):
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary)
             path = project / ".flamethrower" / "server.json"
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                with self.subTest(signal=signum):
+            for signum, lan in ((signal.SIGINT, False), (signal.SIGTERM, True)):
+                with self.subTest(signal=signum, lan=lan):
+                    arguments = ["--lan"] if lan else []
                     process = subprocess.Popen(
-                        [sys.executable, "-c", "from flamethrower.launcher import main; main()", "--no-browser", str(project)],
+                        [sys.executable, "-c", "from flamethrower.launcher import main; main()",
+                         "--no-browser", *arguments, str(project)],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     )
                     try:
@@ -135,6 +137,17 @@ class RuntimeRecordTests(SimpleTestCase):
                         else:
                             self.fail("Launcher did not publish a responsive server.")
                         self.assertEqual(record["pid"], process.pid)
+                        request = urllib.request.Request(
+                            f"http://127.0.0.1:{record['port']}/",
+                            headers={"Host": f"192.168.50.10:{record['port']}"},
+                        )
+                        if lan:
+                            with urllib.request.urlopen(request, timeout=2) as response:
+                                self.assertEqual(response.status, 200)
+                        else:
+                            with self.assertRaises(urllib.error.HTTPError) as error:
+                                urllib.request.urlopen(request, timeout=2)
+                            self.assertEqual(error.exception.code, 400)
                         process.send_signal(signum)
                         process.wait(timeout=15)
                         self.assertFalse(path.exists())

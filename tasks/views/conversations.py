@@ -16,7 +16,7 @@ class HumanCommentForm(forms.Form):
 
 def conversation_context(task, page_number=None, form=None):
     paginator = Paginator(comments_query(task), 50)
-    participants = list(task.conversation_participants.order_by("-last_seen", "-id")[:101])
+    participants = list(task.conversation_participants.select_related("run").order_by("-last_seen", "-id")[:101])
     return {
         "form": form if form is not None else HumanCommentForm(),
         "comments": paginator.get_page(page_number or paginator.num_pages),

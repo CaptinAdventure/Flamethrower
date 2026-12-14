@@ -7,7 +7,7 @@ from django.urls import reverse
 from unittest.mock import AsyncMock, Mock, patch
 
 from .fake_worker import register_test_presence
-from ..acp import check_endpoint_connection, create_run
+from ..acp import check_endpoint_connection, create_project_run, create_run
 from ..agent import requeue_before_start
 from ..agent_scheduler import claim_next_run
 from ..model_selection import configure_run_model, session_models
@@ -56,6 +56,87 @@ class TaskModelSelectionTests(TestCase):
             self.task, stage=self.task.stage, task_version=self.task.version, work_cycle=self.task.work_cycle,
             request_snapshot=self.task.request, plan_snapshot=self.task.plan,
         )
+
+    def test_acp_edit_saves_stage_defaults_and_automatic(self):
+        url = reverse("acp_edit", args=[self.first.pk])
+        page = self.client.get(url)
+        for field in ("architect", "breakdown", "developer", "testing", "review", "project"):
+            self.assertContains(page, f'name="model_{field}"')
+            self.assertEqual(page.context["form"].fields[f"model_{field}"].choices[0], ("", "Automatic"))
+        data = {
+            "name": self.first.name, "worker_id": self.first.worker_id, "priority": 1,
+            "session_limit": 5, "enabled": "on", "model_developer": "same", "model_project": "same",
+        }
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.default_models, {"developer": "same", "project": "same"})
+        page = self.client.get(url)
+        self.assertEqual(page.context["form"]["model_developer"].value(), "same")
+        self.assertEqual(self.client.post(url, {**data, "model_developer": "invalid"}).status_code, 200)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.default_models["developer"], "same")
+        self.assertEqual(self.client.post(url, {**data, "model_developer": ""}).status_code, 302)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.default_models, {"project": "same"})
+
+    def test_missing_catalog_retains_saved_model_and_worker_change_clears_defaults(self):
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={"developer": "old"}, available_models=[])
+        url = reverse("acp_edit", args=[self.first.pk])
+        self.assertContains(self.client.get(url), "old (not currently advertised)")
+        data = {"name": self.first.name, "worker_id": "replacement", "priority": 1,
+                "session_limit": 5, "enabled": "on", "model_developer": "old"}
+        self.assertContains(self.client.post(url, data), "Select Automatic before changing the worker ID.")
+        data["model_developer"] = ""
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.default_models, {})
+
+    def test_automatic_snapshots_defaults_and_explicit_model_overrides_them(self):
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={"developer": "first-old"})
+        run = self.new_run()
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={"developer": "first-new"})
+        claimed = claim_next_run()
+        self.assertEqual((claimed.pk, claimed.acp_endpoint_id, claimed.model_id), (run.pk, self.first.pk, "first-old"))
+        AgentRun.objects.filter(pk=run.pk).update(status=AgentRun.Status.COMPLETED)
+        self.save_model(f"{self.first.pk}:same")
+        explicit = self.new_run()
+        self.assertEqual((explicit.model_id, explicit.default_models_snapshot), ("same", None))
+        self.assertEqual(claim_next_run().model_id, "same")
+
+    def test_automatic_routes_retry_to_other_worker_with_its_own_snapshot(self):
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={"developer": "one"})
+        AcpEndpoint.objects.filter(pk=self.second.pk).update(default_models={"developer": "two"})
+        run = self.new_run()
+        self.assertEqual(claim_next_run().model_id, "one")
+        requeue_before_start(run.pk, "Worker is full")
+        run.refresh_from_db()
+        self.assertEqual((run.acp_endpoint_id, run.model_id), (None, ""))
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(enabled=False)
+        AgentRun.objects.filter(pk=run.pk).update(dispatch_after=None)
+        claimed = claim_next_run()
+        self.assertEqual((claimed.acp_endpoint_id, claimed.model_id), (self.second.pk, "two"))
+
+    def test_project_inquiry_defaults_do_not_apply_to_project_planning(self):
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={"project": "inquiry"})
+        inquiry = create_project_run("Question", self.first)
+        self.assertEqual(claim_next_run().model_id, "inquiry")
+        AgentRun.objects.filter(pk=inquiry.pk).update(status=AgentRun.Status.COMPLETED)
+        planning = create_project_run("Plan", self.first, mode=AgentRun.ProjectMode.PLANNING)
+        self.assertEqual(claim_next_run().model_id, "")
+        self.assertIsNone(planning.default_models_snapshot)
+
+    def test_each_stage_uses_its_default_and_missing_default_is_automatic(self):
+        defaults = {"architect": "a", "breakdown": "b", "developer": "d", "testing": "t", "review": "r"}
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models=defaults)
+        for stage, expected in defaults.items():
+            with self.subTest(stage=stage):
+                task = Task.objects.create(title=stage, request="r", stage=stage)
+                run = create_run(task, stage=stage, task_version=task.version, request_snapshot="r", plan_snapshot="")
+                self.assertEqual(claim_next_run().model_id, expected)
+                AgentRun.objects.filter(pk=run.pk).update(status=AgentRun.Status.COMPLETED)
+        AcpEndpoint.objects.filter(pk=self.first.pk).update(default_models={})
+        self.assertEqual(self.new_run().model_id, "")
+        self.assertEqual(claim_next_run().model_id, "")
 
     def test_ai_tab_has_automatic_first_and_model_choices_grouped_by_worker(self):
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))

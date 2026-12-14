@@ -1,0 +1,14 @@
+<div class="summary-task-list-scroll">
+    <table class="summary-task-list index-task-list" aria-label="{{ label }}">
+        {% include "tasks/components/task_row_header.html" with show_kind=True show_child_counts=True sort_headers=sort_headers only %}
+        <tbody>
+        {% for item in items %}
+            {% if allow_reorder %}
+                {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True allow_reorder=True order_token=order_token first=forloop.first last=forloop.last csrf_token=csrf_token only %}
+            {% else %}
+                {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True show_child_counts=True only %}
+            {% endif %}
+        {% endfor %}
+        </tbody>
+    </table>
+</div>

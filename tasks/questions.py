@@ -1,3 +1,4 @@
+import copy
 import json
 from django import forms
 from django.core.exceptions import ValidationError
@@ -16,6 +17,20 @@ TEXT_SCHEMA = {
     "properties": {"answer": {"type": "string", "title": "Your answer", "minLength": 1, "maxLength": 20000}},
     "required": ["answer"],
 }
+OTHER_CHOICE = "__flamethrower_other__"
+
+
+def answer_schema(schema):
+    """Return the schema with choice lists removed so humans can type their own answer."""
+    relaxed = copy.deepcopy(schema)
+    for spec in relaxed["properties"].values():
+        if spec.get("type") == "string":
+            spec.pop("enum", None)
+            spec.pop("oneOf", None)
+        elif spec.get("type") == "array":
+            spec["items"].pop("enum", None)
+            spec["items"].pop("anyOf", None)
+    return relaxed
 
 
 def validate_question_schema(schema):
@@ -73,6 +88,8 @@ class QuestionForm(forms.Form):
         super().__init__(*args, **kwargs)
         validate_question_schema(schema)
         self.schema = schema
+        self.other_fields = {}
+        self.options = {}
         required = schema.get("required", [])
         for key, spec in schema["properties"].items():
             kwargs = {
@@ -82,10 +99,23 @@ class QuestionForm(forms.Form):
                 "initial": spec.get("default"),
             }
             kind = spec["type"]
-            if kind == "string":
-                choices = [(item["const"], item.get("title", item["const"])) for item in spec.get("oneOf", [])]
-                choices = choices or [(item, item) for item in spec.get("enum", [])]
-                field = forms.ChoiceField(choices=[("", "Choose an option")] + choices, **kwargs) if choices else forms.CharField(
+            items = spec.get("items", {})
+            options = (
+                [(item["const"], item.get("title", item["const"]), item.get("description", "")) for item in spec.get("oneOf", items.get("anyOf", []))]
+                or [(item, item, "") for item in spec.get("enum", items.get("enum", []))]
+            )
+            if kind == "string" and options:
+                values = {value for value, _, _ in options}
+                if isinstance(kwargs["initial"], str) and kwargs["initial"] not in values:
+                    kwargs["initial"], other_initial = OTHER_CHOICE, kwargs["initial"]
+                else:
+                    other_initial = None
+                field = forms.ChoiceField(
+                    choices=[(value, title) for value, title, _ in options] + [(OTHER_CHOICE, "Other")], **kwargs,
+                )
+                self._add_other(key, min(spec.get("maxLength", 20000), 20000), other_initial)
+            elif kind == "string":
+                field = forms.CharField(
                     max_length=min(spec.get("maxLength", 20000), 20000), widget=forms.Textarea(attrs={"rows": 3}), **kwargs,
                 )
             elif kind == "integer":
@@ -95,27 +125,84 @@ class QuestionForm(forms.Form):
             elif kind == "boolean":
                 if isinstance(kwargs["initial"], bool):
                     kwargs["initial"] = str(kwargs["initial"]).lower()
+                options = [("true", "Yes", ""), ("false", "No", "")]
                 field = forms.TypedChoiceField(
-                    choices=[("", "Choose an option"), ("true", "Yes"), ("false", "No")],
+                    choices=[(value, title) for value, title, _ in options],
                     coerce=lambda value: value == "true", empty_value=None, **kwargs,
                 )
             else:
-                items = spec["items"]
-                choices = [(item["const"], item.get("title", item["const"])) for item in items.get("anyOf", [])]
-                choices = choices or [(item, item) for item in items.get("enum", [])]
                 kwargs["required"] = False
-                field = forms.MultipleChoiceField(choices=choices, widget=forms.CheckboxSelectMultiple, **kwargs)
+                field = forms.MultipleChoiceField(
+                    choices=[(value, title) for value, title, _ in options] + [(OTHER_CHOICE, "Other")], **kwargs,
+                )
+                self._add_other(key, min(items.get("maxLength", 20000), 20000))
+            if options:
+                self.options[key] = options
             self.fields[key] = field
+
+    def _add_other(self, key, max_length, initial=None):
+        name = f"{key}--other"
+        while name in self.schema["properties"]:
+            name += "-"
+        self.other_fields[key] = name
+        self.fields[name] = forms.CharField(
+            required=False, max_length=max_length, initial=initial, label="Other, type your own",
+            widget=forms.Textarea(attrs={"rows": 2, "data-question-other-text": "", "aria-label": "Other, type your own"}),
+        )
+
+    def questions(self):
+        keys = list(self.schema["properties"])
+        result = []
+        for number, key in enumerate(keys, 1):
+            spec = self.schema["properties"][key]
+            field = self[key]
+            value = field.value()
+            selected = {str(item) for item in (value if isinstance(value, (list, tuple)) else [value]) if item not in (None, "")}
+            default = spec.get("default")
+            if isinstance(default, bool):
+                default = str(default).lower()
+            multiple = spec["type"] == "array"
+            options = [{
+                "value": value, "title": title, "description": description, "selected": value in selected,
+                "id": f"{field.auto_id}_{index}",
+                "recommended": not multiple and default == value and "recommend" not in title.lower(),
+            } for index, (value, title, description) in enumerate(self.options.get(key, []))]
+            other_name = self.other_fields.get(key)
+            result.append({
+                "number": number, "total": len(keys), "field": field, "options": options, "multiple": multiple,
+                "other": self[other_name] if other_name else None, "other_value": OTHER_CHOICE,
+                "other_selected": OTHER_CHOICE in selected, "other_id": f"{field.auto_id}_other",
+                "skippable": not multiple and bool(options) and not field.field.required,
+                "skip_id": f"{field.auto_id}_skip", "nothing_selected": not selected,
+            })
+        return result
 
     def clean(self):
         values = super().clean()
         if self.errors:
             return values
-        content = {
-            key: value for key, value in values.items()
-            if value not in (None, "") and (value != [] or key in self.schema.get("required", []))
-        }
-        errors = list(Draft202012Validator(self.schema, format_checker=FormatChecker()).iter_errors(content))
+        required = self.schema.get("required", [])
+        content = {}
+        for key, spec in self.schema["properties"].items():
+            value = values.get(key)
+            if key in self.other_fields:
+                text = (values.get(self.other_fields[key]) or "").strip()
+                if spec["type"] == "array":
+                    other = OTHER_CHOICE in value or bool(text)
+                    value = [item for item in value if item != OTHER_CHOICE]
+                    if other and not text:
+                        self.add_error(self.other_fields[key], "Type your answer or clear Other.")
+                    elif other and text not in value:
+                        value.append(text)
+                elif value == OTHER_CHOICE or (value in (None, "") and text):
+                    if not text:
+                        self.add_error(self.other_fields[key], "Type your answer or choose an option.")
+                    value = text
+            if value not in (None, "") and (value != [] or key in required):
+                content[key] = value
+        if self.errors:
+            return values
+        errors = list(Draft202012Validator(answer_schema(self.schema), format_checker=FormatChecker()).iter_errors(content))
         for error in errors:
             key = next(iter(error.absolute_path), None)
             self.add_error(key if key in self.fields else None, error.message)
@@ -164,7 +251,7 @@ def answer_question(question_id, content):
         question = AgentQuestion.objects.select_for_update().get(pk=question_id)
         if question.outcome != AgentQuestion.Outcome.PENDING:
             raise ValueError("This question is no longer pending.")
-        validator = Draft202012Validator(question.schema, format_checker=FormatChecker())
+        validator = Draft202012Validator(answer_schema(question.schema), format_checker=FormatChecker())
         errors = list(validator.iter_errors(content))
         if errors:
             raise ValidationError(errors[0].message)

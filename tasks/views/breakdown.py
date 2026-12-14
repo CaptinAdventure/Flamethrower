@@ -6,7 +6,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
 from ..acp import AcpUnavailable, create_run
-from ..breakdown import EPIC_CHILD_REVISION_PAUSE, accept_breakdown, parse_breakdown, unique_object
+from ..breakdown import EPIC_CHILD_REVISION_PAUSE, accept_breakdown, parse_breakdown, scope_changed, task_guidance, unique_object
 from ..models import AgentRun, Approval, Task
 from ..recommendations import final_agent_report
 
@@ -30,11 +30,24 @@ def current_breakdown(task):
     labels.update({
         f"#{pk}": f"#{pk} {title}" for pk, title in Task.objects.filter(pk__in=existing_ids).values_list("pk", "title")
     })
+    children = {child.pk: child for child in task.children.all()}
+    tasks = []
+    for item in data["tasks"]:
+        child = children.get(item.get("existing_id"))
+        changed = child is not None and scope_changed(child, item)
+        tasks.append({
+            **item, "existing_child": child, "scope_changed": changed,
+            "original_guidance": task_guidance(child) if child else "",
+        })
+        if changed and child.status == Task.Status.DONE:
+            label = f'Follow-up to #{child.pk}: {item["title"]}'
+            labels[item["key"]] = label
+            labels[f"#{child.pk}"] = label
     links = [{
         **link, "source_label": labels.get(link["source"], link["source"]),
         "target_label": labels.get(link["target"], link["target"]),
     } for link in data["links"]]
-    return {"run": run, "data": data, "links": links, "text": json.dumps(data, ensure_ascii=False, indent=2)}
+    return {"run": run, "data": data, "tasks": tasks, "links": links, "text": json.dumps(data, ensure_ascii=False, indent=2)}
 
 
 def submitted_breakdown(request, task):

@@ -777,9 +777,12 @@ def requeue_before_start(run_id, reason):
         else:
             run.status = AgentRun.Status.PENDING
             run.dispatch_after = timezone.now() + timedelta(seconds=5)
-            if run.task and run.task.acp_selection == Task.AcpSelection.AUTO and not run.model_id:
+            if run.default_models_snapshot is not None and run.default_models_snapshot["automatic_routing"]:
+                run.acp_endpoint = None
+                run.model_id = ""
+            elif run.default_models_snapshot is None and run.task and run.task.acp_selection == Task.AcpSelection.AUTO and not run.model_id:
                 run.acp_endpoint = None
         run.worker_instance_id = None
         run.error = reason
-        run.save(update_fields=["status", "finished_at", "dispatch_after", "acp_endpoint", "worker_instance_id", "error"])
+        run.save(update_fields=["status", "finished_at", "dispatch_after", "acp_endpoint", "model_id", "worker_instance_id", "error"])
         RunEvent.objects.create(run=run, kind="status", content=run.error)

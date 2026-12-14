@@ -25,16 +25,32 @@
             <h2>Review task breakdown</h2>
             {% if breakdown %}
                 <p>Review and edit the proposed tasks before approval.</p>
-                <p>Omitted unfinished children will be abandoned; completed children remain in the history.</p>
+                <p>Changed unfinished tasks restart at Developer. Changed completed tasks remain Done and create a separate follow-up.
+                    Omitted unfinished children will be abandoned; omitted completed children remain in the history.</p>
+                <p>Proposed links referring to a changed completed task by ID will use its new follow-up.</p>
+                <p class="muted">Change labels describe the initial proposal; editing fields or JSON can change the outcome.</p>
                 <form method="post" action="{% url 'approve_breakdown' task.pk %}" data-breakdown-editor>
                     {% csrf_token %}
                     <input type="hidden" name="version" value="{{ task.version }}">
                     <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
                     <input type="hidden" name="run_id" value="{{ breakdown.run.pk }}">
-                    {% for item in breakdown.data.tasks %}
+                    {% for item in breakdown.tasks %}
                         <details>
                             <summary data-breakdown-summary>{{ item.title }}</summary>
                             <p class="muted">Key: {{ item.key }}{% if item.existing_id %} · Existing task #{{ item.existing_id }}{% endif %}</p>
+                            {% if item.existing_child %}
+                                {% if item.scope_changed %}
+                                    <p role="status">{% if item.existing_child.status == "done" %}As proposed, the completed task will be kept and a follow-up created.
+                                        {% else %}As proposed, the changed task will restart at Developer.{% endif %}</p>
+                                    <details>
+                                        <summary>Compare with existing task #{{ item.existing_child.pk }}</summary>
+                                        <p>Current request:</p><div class="content">{{ item.existing_child.request }}</div>
+                                        <p>Current task plan:</p><div class="content">{{ item.original_guidance }}</div>
+                                    </details>
+                                {% else %}
+                                    <p>As proposed, unchanged scope retains existing progress and evidence.</p>
+                                {% endif %}
+                            {% endif %}
                             <label for="task-{{ forloop.counter0 }}-title">Title</label>
                             <input id="task-{{ forloop.counter0 }}-title" name="task_{{ forloop.counter0 }}_title" value="{{ item.title }}" maxlength="200"
                                    data-breakdown-title data-task-key="{{ item.key }}">

@@ -32,14 +32,7 @@
         <form method="post" action="{% url 'answer_agent_question' question.id %}">
             {% csrf_token %}
             {{ question_form.non_field_errors }}
-            {% for field in question_form %}
-                <div class="field">
-                    {{ field.label_tag }}
-                    {{ field }}
-                    {% if field.help_text %}<p class="muted">{{ field.help_text }}</p>{% endif %}
-                    {{ field.errors }}
-                </div>
-            {% endfor %}
+            {% include "tasks/components/question_fields.html" with form=question_form only %}
             <button type="submit">Send answer</button>
         </form>
         <form method="post" action="{% url 'cancel_run' current_run.id %}">

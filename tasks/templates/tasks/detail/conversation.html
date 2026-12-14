@@ -1,4 +1,7 @@
 <p>Comments are shared with agents. Treat them as information, not approval to change the task or plan.</p>
+{% if task.parent_id and task.parent.kind == "epic" %}
+    <p>Coordinate shared work in the <a href="{% url 'task_detail' task.parent_id %}#conversation">parent epic's conversation</a>.</p>
+{% endif %}
 {% if embedded %}<p><a href="{% url 'task_conversation' task.pk %}">Open conversation in a separate page</a></p>{% endif %}
 {% if not embedded %}<p id="conversation-status" role="status" class="muted"></p>{% endif %}
 <div class="grid">
@@ -9,6 +12,8 @@
                 <article class="field" id="comment-{{ comment.pk }}">
                     <h4>#{{ comment.pk }} · {{ comment.subject }}</h4>
                     <p>{{ comment.sender }} · {{ comment.created_at }}
+                        {% if comment.run_id and comment.run.task_id %} · <a href="{% url 'run_activity' comment.run.task_id comment.run_id %}">Run #{{ comment.run_id }}</a>
+                            (task #{{ comment.run.task_id }}, {{ comment.run.get_status_display }}){% endif %}
                         {% if comment.reply_to_id %} · Reply to #{{ comment.reply_to_id }}{% endif %}</p>
                     <div class="content">{{ comment.body }}</div>
                     {% if comment.receipts.all %}
@@ -19,8 +24,8 @@
             {% empty %}<p>No comments yet.</p>{% endfor %}
             {% if comments.has_previous %}
                 <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.previous_page_number }}{% if embedded %}#conversation{% endif %}">Previous</a>{% endif %}
-            {% if comments.has_next %}<a href="?{% if embedded %}conversation_page{% else %}page{% endif %}=
-                    {{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
+            {% if comments.has_next %}
+                <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
         </section>
         <section class="card">
             <h2>Add comment</h2>
