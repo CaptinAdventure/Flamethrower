@@ -28,15 +28,18 @@
     <p id="live-status" role="status" class="muted"></p>
 
     {% if sort_column %}
-        <p class="muted">Return to <a href="{{ priority_url }}">priority order</a>{% if search_query %} or <a href="{% url 'task_list' %}">clear the search</a>{% else %} to reorder tasks{% endif %}.</p>
+        <p class="muted">Return to <a href="{{ priority_url }}">priority order</a>{% if search_query %} or <a href="{% url 'task_list' %}">clear the search</a>{% else %}
+            to reorder tasks{% endif %}.</p>
     {% elif search_query %}<p class="muted">Clear the search to reorder tasks. <a href="{% url 'task_list' %}">Clear search</a></p>
     {% else %}<p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>{% endif %}
     <div id="task-board">
+        <h2>Active tasks</h2>
         {% if active_items %}
             {% include "tasks/components/index_task_table.html" with items=active_items label="Top-level tasks" sort_headers=sort_headers allow_reorder=allow_reorder order_token=order_token csrf_token=csrf_token only %}
         {% else %}
             <p class="muted">{% if search_query %}No matching active tasks{% else %}No active tasks{% endif %}</p>
         {% endif %}
+
         <h2>Finished and abandoned tasks</h2>
         {% if closed_items %}
             {% include "tasks/components/index_task_table.html" with items=closed_items label="Finished and abandoned tasks" sort_headers=sort_headers only %}

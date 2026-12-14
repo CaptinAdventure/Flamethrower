@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from .activity import tool_call_summary
+from .board import child_runs_prefetch, mark_executing
 from .planning import current_architect_proposal
 from ..acp import pending_capacity, task_acp_state
 from ..agent import protected_read_directories
@@ -30,6 +31,7 @@ def task_link_context(task, *, manage_links=False):
                        {"link": link, "description": link.link_type.inward_description, "other": link.source}
                        for link in task.incoming_links.select_related("link_type", "source__work_type").order_by("link_type__name", "source__title", "source_id")
                    ]
+    mark_executing(item["other"] for item in linked_tasks)
     linked_task_groups = {}
     for item in linked_tasks:
         item["actions"] = [{
@@ -55,6 +57,7 @@ def task_link_context(task, *, manage_links=False):
 
 def suggestion_rows(task):
     rows = suggestions(task, settings_instance())
+    mark_executing(row["task"] for row in rows)
     for row in rows:
         candidate = row["task"]
         url = reverse("review_suggestion", args=[task.pk, candidate.pk])
@@ -325,9 +328,8 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         except ValueError:
             raise Http404
         return redirect("run_activity", task_id=task.pk, run_id=run.pk)
-    from .board import child_runs_prefetch
-
     children = list(task.children.select_related("parent", "work_type").prefetch_related(child_runs_prefetch()).order_by("pk"))
+    mark_executing(children)
     for child in children:
         child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
     current_run = runs.first()

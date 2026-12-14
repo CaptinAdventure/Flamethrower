@@ -2,7 +2,7 @@ import hashlib
 from urllib.parse import urlencode
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Count, F, Prefetch, Q
+from django.db.models import F, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -17,10 +17,21 @@ SORT_COLUMNS = {
     "kind": lambda task: task.get_kind_display().casefold(),
     "stage": lambda task: task.get_stage_display().casefold(),
     "status": lambda task: task.get_status_display().casefold(),
-    "pending": lambda task: task.child_non_accepted + task.child_blocked,
-    "ready": lambda task: task.child_ready,
-    "finished": lambda task: task.child_done + task.child_abandoned,
 }
+
+
+def mark_executing(tasks):
+    tasks = list(tasks)
+    ids = {task.pk for task in tasks}
+    executing = set()
+    if ids:
+        runs = AgentRun.objects.filter(
+            Q(task_id__in=ids) | Q(task__parent_id__in=ids), status__in=AgentRun.EXECUTING,
+        ).values_list("task_id", "task__parent_id")
+        for task_id, parent_id in runs:
+            executing.update((task_id, parent_id))
+    for task in tasks:
+        task.has_executing_run = task.pk in executing
 
 
 def child_runs_prefetch():
@@ -59,14 +70,6 @@ def task_list(request, *, quick_form=None, status=200):
         sort_column = ""
     sort_direction = "desc" if sort_column and request.GET.get("direction") == "desc" else "asc"
     tasks = (search_tasks(search_query) if search_query else Task.objects.all()).filter(parent__isnull=True)
-    tasks = tasks.annotate(
-        child_total=Count("children"),
-        child_non_accepted=Count("children", filter=Q(children__status=Task.Status.NON_ACCEPTED)),
-        child_ready=Count("children", filter=Q(children__status=Task.Status.READY)),
-        child_blocked=Count("children", filter=Q(children__status=Task.Status.BLOCKED)),
-        child_done=Count("children", filter=Q(children__status=Task.Status.DONE)),
-        child_abandoned=Count("children", filter=Q(children__status=Task.Status.ABANDONED)),
-    )
     items = []
     children = Task.objects.only("id", "parent_id", "status", "automatic_pause_reason").order_by("pk").prefetch_related(
         child_runs_prefetch(),
@@ -140,6 +143,7 @@ def task_list(request, *, quick_form=None, status=200):
             "task": task, "attention": attention, "run_status": run_status,
             "children_needing_attention": children_needing_attention,
         })
+    mark_executing(item["task"] for item in items)
     order_token = priority_order_token([item["task"] for item in items]) if not search_query else ""
     if sort_column:
         items.sort(key=lambda item: SORT_COLUMNS[sort_column](item["task"]), reverse=sort_direction == "desc")

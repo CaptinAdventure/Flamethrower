@@ -68,9 +68,6 @@ class EpicWorkflowTests(TestCase):
         first.status = Task.Status.DONE
         first.save(update_fields=["status"])
         self.assertEqual(execution_block_reason(second), "")
-        index = self.client.get(reverse("task_list"))
-        epic_row = next(item["task"] for item in index.context["items"] if item["task"].pk == self.epic.pk)
-        self.assertEqual((epic_row.child_total, epic_row.child_done, epic_row.child_abandoned), (2, 1, 0))
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_collapsible_task_edits_are_approved_with_original_links(self, wake):

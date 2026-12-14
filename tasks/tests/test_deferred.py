@@ -1,5 +1,6 @@
 import json
 from django.test import TestCase
+from django.urls import reverse
 from unittest.mock import patch
 
 from ..deferred import complete_run, handle_deferred_block, parse_deferred_tasks
@@ -21,6 +22,19 @@ class DeferredTaskTests(TestCase):
 
     def report(self, text):
         RunEvent.objects.create(run=self.run, kind="message", content=text)
+
+    def test_run_activity_marks_executing_deferred_task(self):
+        draft = Task.objects.create(title="Draft", request="r")
+        DeferredTask.objects.create(source_run=self.run, source_task=self.source, task=draft, position=0)
+        AgentRun.objects.create(
+            task=draft, task_version=0, status=AgentRun.Status.RUNNING,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        page = self.client.get(reverse("run_activity", args=[self.source.pk, self.run.pk]))
+        self.assertContains(page, 'class="status-dot status-dot-green task-executing-dot"', count=1)
+        AgentRun.objects.filter(pk=self.run.pk).update(status=AgentRun.Status.COMPLETED)
+        page = self.client.get(reverse("run_activity", args=[self.source.pk, self.run.pk]))
+        self.assertContains(page, 'id="session-activity-page" data-active="true"')
 
     def test_completed_run_creates_linked_draft_with_provenance(self):
         text = block([{"title": " Later task ", "request": " Fix this separately. "}])

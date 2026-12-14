@@ -261,7 +261,82 @@ class AdminSiteTests(TestCase):
 
 
 class TaskIndexTests(TestCase):
-    def test_top_level_tasks_show_direct_child_status_counts(self):
+    def test_running_indicator_tracks_task_and_child_runs(self):
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        child = Task.objects.create(title="Child", request="r", parent=epic)
+        other = Task.objects.create(title="Standalone", request="r")
+        child_run = AgentRun.objects.create(
+            task=child, task_version=0, status=AgentRun.Status.PENDING,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        own_run = AgentRun.objects.create(
+            task=other, task_version=0, status=AgentRun.Status.COMPLETED,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        for status in (*AgentRun.EXECUTING, AgentRun.Status.PENDING, AgentRun.Status.INTERRUPTED, AgentRun.Status.COMPLETED):
+            with self.subTest(status=status):
+                AgentRun.objects.filter(pk=child_run.pk).update(status=status)
+                page = self.client.get(reverse("task_list"))
+                marked = [item["task"].pk for item in page.context["items"] if item["task"].has_executing_run]
+                self.assertEqual(marked, [epic.pk] if status in AgentRun.EXECUTING else [])
+                if status in AgentRun.EXECUTING:
+                    self.assertContains(page, 'class="status-dot status-dot-green task-executing-dot"', count=1)
+                    self.assertContains(page, "Agent run active on this task or a child.")
+                else:
+                    self.assertNotContains(page, "task-executing-dot")
+
+        AgentRun.objects.filter(pk=own_run.pk).update(status=AgentRun.Status.RUNNING, cancel_requested=True)
+        page = self.client.get(reverse("task_list"))
+        self.assertEqual([item["task"].pk for item in page.context["items"] if item["task"].has_executing_run], [other.pk])
+        html = page.content.decode()
+        start = html.index('<td class="task-summary">', html.index(f'data-task-id="{other.pk}"'))
+        self.assertLess(html.index("task-executing-dot", start), html.index('class="task-summary-title">Standalone</span>', start))
+
+    def test_running_indicator_appears_in_epic_and_linked_task_lists(self):
+        epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC)
+        child = Task.objects.create(title="Child", request="r", parent=epic)
+        host = Task.objects.create(title="Host", request="r")
+        AgentRun.objects.create(
+            task=child, task_version=0, status=AgentRun.Status.RUNNING,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        TaskLink.objects.create(source=host, target=epic, link_type=LinkType.objects.get(name="Relates"))
+        for name, task in (("task_detail", epic), ("task_detail", host), ("task_links", host)):
+            with self.subTest(page=name, task=task.pk):
+                page = self.client.get(reverse(name, args=[task.pk]))
+                self.assertContains(page, 'class="status-dot status-dot-green task-executing-dot"', count=1)
+                if name == "task_links":
+                    self.assertContains(page, f'data-task-detail-url="{reverse("task_links", args=[task.pk])}"')
+                    self.assertContains(page, "tasks/live.js")
+
+    @patch("tasks.views.detail.suggestions")
+    def test_running_indicator_appears_in_similar_tasks(self, suggestions):
+        host = Task.objects.create(title="Host", request="r")
+        candidate = Task.objects.create(title="Candidate", request="r")
+        AgentRun.objects.create(
+            task=candidate, task_version=0, status=AgentRun.Status.RUNNING,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        suggestions.return_value = [{"task": candidate, "score": 0.9}]
+        page = self.client.get(reverse("task_detail", args=[host.pk]))
+        self.assertContains(page, 'class="status-dot status-dot-green task-executing-dot"', count=1)
+
+    def test_kind_and_stage_share_a_cell_on_the_index(self):
+        task = Task.objects.create(title="Example", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.ARCHITECT)
+        page = self.client.get(reverse("task_list"))
+        self.assertContains(
+            page,
+            f'<td class="task-kind">{task.get_kind_display()}<div class="muted">{task.get_stage_display()}</div></td>',
+            html=True,
+        )
+        self.assertNotContains(page, 'class="task-row-stage"')
+        self.assertContains(page, "?sort=kind&amp;direction=asc")
+        self.assertContains(page, "?sort=stage&amp;direction=asc")
+        for column in ("kind", "stage"):
+            page = self.client.get(reverse("task_list"), {"sort": column})
+            self.assertContains(page, f'aria-label="Kind and stage, sorted by {column} ascending"')
+
+    def test_top_level_tasks_do_not_show_child_status_counts(self):
         epic = Task.objects.create(title="Epic", request="request", kind=Task.Kind.EPIC)
         children = [
             Task.objects.create(title=f"Child {status}", request="request", parent=epic, status=status)
@@ -271,21 +346,17 @@ class TaskIndexTests(TestCase):
         standalone = Task.objects.create(title="Standalone", request="request")
         response = self.client.get(reverse("task_list"))
         self.assertEqual([item["task"].pk for item in response.context["items"]], [epic.pk, standalone.pk])
-        row = response.context["items"][0]["task"]
-        self.assertEqual(
-            (row.child_total, row.child_non_accepted, row.child_ready, row.child_blocked, row.child_done, row.child_abandoned),
-            (5, 1, 1, 1, 1, 1),
-        )
-        self.assertContains(response, '>Pending</a>')
-        self.assertContains(response, '>Ready</a>')
-        self.assertContains(response, '>Finished</a>')
+        self.assertNotContains(response, 'class="child-count"')
+        for column in ("pending", "ready", "finished"):
+            self.assertNotContains(response, f"sort={column}")
+        self.assertContains(response, "<thead>", count=1)
         self.assertNotContains(response, "Grandchild")
         for child in children:
             self.assertNotContains(response, child.title)
         searched = self.client.get(reverse("task_list"), {"q": "Child"})
         self.assertContains(searched, "No matching active tasks")
         searched = self.client.get(reverse("task_list"), {"q": "Epic"})
-        self.assertEqual(searched.context["items"][0]["task"].child_total, 5)
+        self.assertEqual(searched.context["items"][0]["task"].pk, epic.pk)
         self.assertNotContains(searched, 'data-priority-row')
         self.assertNotContains(searched, 'class="priority-actions"')
 
@@ -302,6 +373,8 @@ class TaskIndexTests(TestCase):
         self.assertContains(response, 'class="summary-task-row stage-review ')
         self.assertContains(response, 'class="summary-task-row stage-finished ')
         self.assertContains(response, 'aria-label="Finished and abandoned tasks"')
+        self.assertContains(response, "<thead>", count=2)
+        self.assertNotContains(response, 'class="child-count"')
         self.assertNotContains(response, f'Move task #{finished.pk} up')
         self.assertNotContains(response, f'Move task #{abandoned.pk} up')
         self.assertContains(response, f'Move task #{ready.pk} up')
@@ -326,9 +399,6 @@ class TaskIndexTests(TestCase):
             "kind": ([b, a, c], [a, c, b]),
             "stage": ([b, c, a], [a, c, b]),
             "status": ([b, c, a], [a, c, b]),
-            "pending": ([c, a, b], [b, a, c]),
-            "ready": ([a, b, c], [c, b, a]),
-            "finished": ([b, a, c], [c, a, b]),
         }
         for column, orders in expected.items():
             for direction, order in zip(("asc", "desc"), orders):

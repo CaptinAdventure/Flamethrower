@@ -5,7 +5,8 @@
     {% include "tasks/detail/heading.html" %}
     <p><a href="{% url 'task_detail' task.id %}#task-links" class="hide-popover">Back to task</a></p>
 
-    <div class="grid">
+    <p id="live-status" role="status" class="muted"></p>
+    <div class="grid" data-task-detail-url="{% url 'task_links' task.id %}">
         <div>
             <section class="card" id="task-link-editor">
                 <h2>Link an existing task</h2>
@@ -52,4 +53,5 @@
         <aside>{% include "tasks/detail/links.html" with manage_links=True %}</aside>
     </div>
     <script src="{% static 'tasks/task-links.js' %}" defer></script>
+    <script src="{% static 'tasks/live.js' %}" defer></script>
 {% endblock %}

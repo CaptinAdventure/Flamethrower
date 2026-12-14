@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const script = await readFile(new URL("../static/tasks/live.js", import.meta.url), "utf8");
 
-function setup({fields = [], errors = false, modal = false} = {}) {
+function setup({fields = [], errors = false, modal = false, region = "task-settings", taskUrl = "/tasks/1/"} = {}) {
     let update;
     let fetchedUrl;
     let replaced = false;
@@ -25,9 +25,9 @@ function setup({fields = [], errors = false, modal = false} = {}) {
     next.cloneNode = () => ({innerHTML: "new settings", querySelectorAll: () => []});
     const document = {
         body: {dataset: {}, classList: {contains: () => false}},
-        getElementById: (id) => id === "task-settings" ? settings : id === "live-status" ? liveStatus : null,
+        getElementById: (id) => id === region ? settings : id === "live-status" ? liveStatus : null,
         querySelector: (selector) => selector === "main" ? main :
-            selector === "[data-task-detail-url]" ? {dataset: {taskDetailUrl: "/tasks/1/"}} : null,
+            selector === "[data-task-detail-url]" ? {dataset: {taskDetailUrl: taskUrl}} : null,
         addEventListener() {
         },
         dispatchEvent() {
@@ -46,7 +46,7 @@ function setup({fields = [], errors = false, modal = false} = {}) {
         },
         DOMParser: class {
             parseFromString() {
-                return {getElementById: (id) => id === "task-settings" ? next : null};
+                return {getElementById: (id) => id === region ? next : null};
             }
         },
         fetch: async (url) => {
@@ -67,6 +67,13 @@ function setup({fields = [], errors = false, modal = false} = {}) {
         },
     };
 }
+
+test("linked task list refreshes from the link-management page", async () => {
+    const state = setup({region: "task-links", taskUrl: "/tasks/1/links/manage/"});
+    await state.update();
+    assert.equal(state.fetchedUrl, "/tasks/1/links/manage/");
+    assert.equal(state.replaced, true);
+});
 
 test("settings refresh uses the task detail URL even on an invalid POST response", async () => {
     const state = setup({

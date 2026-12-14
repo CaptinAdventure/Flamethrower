@@ -1220,10 +1220,6 @@ tbody > tr:hover > :is(td, th) {
     border-bottom: 1px solid var(--border-strong);
 }
 
-.index-task-list .child-count, .index-task-list .task-priority {
-    text-align: center;
-}
-
 .index-task-list [data-priority-row] {
     cursor: grab;
 }
@@ -1258,10 +1254,21 @@ tbody > tr:hover > :is(td, th) {
 }
 
 .summary-task-row .task-summary > a {
-    display: block;
+    display: flex;
+    align-items: center;
+}
+
+.task-summary-title {
+    min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+}
+
+.task-executing-dot {
+    display: inline-block;
+    margin-right: .45rem;
+    vertical-align: middle;
 }
 
 .summary-task-row .task-stage {

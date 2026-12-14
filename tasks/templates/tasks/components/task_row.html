@@ -15,7 +15,9 @@
         </a>
     </td>
     <td class="task-summary">
-        <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>{{ task.title }}</a>
+        <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>{% if task.has_executing_run %}<span
+                class="status-dot status-dot-green task-executing-dot" aria-hidden="true" title="Agent run active on this task or a child"></span><span
+                class="sr-only">Agent run active on this task or a child. </span>{% endif %}<span class="task-summary-title">{{ task.title }}</span></a>
         {% if children_needing_attention %}
             {% with child=children_needing_attention.0 %}
                 <div class="attention-label">Subtask <a href="{% url 'task_detail' child.task.id %}">#{{ child.task.id }}</a>:
@@ -40,15 +42,11 @@
         </div>
     </td>
     {% if show_kind %}
-        <td class="task-kind">{{ task.get_kind_display }}</td>
+        <td class="task-kind">{{ task.get_kind_display }}<div class="muted">{{ task.get_stage_display }}</div></td>
+    {% else %}
+        <td class="task-row-stage">{{ task.get_stage_display }}</td>
     {% endif %}
-    <td class="task-row-stage">{{ task.get_stage_display }}</td>
     <td class="task-row-status">{{ task.get_status_display }}</td>
-    {% if show_child_counts %}
-        <td class="child-count">{{ task.child_non_accepted | add:task.child_blocked }}</td>
-        <td class="child-count">{{ task.child_ready }}</td>
-        <td class="child-count">{{ task.child_done | add:task.child_abandoned }}</td>
-    {% endif %}
     {% if show_similarity %}
         <td class="task-row-similarity" title="Similarity score">Similarity {{ similarity|floatformat:3 }}</td>
     {% endif %}

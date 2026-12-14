@@ -205,8 +205,7 @@ also be entered and approved manually. After Epic plan approval, an agent
 proposes Tasks and links. Review and edit the JSON breakdown or ask the agent
 to refine it; approval creates the children and links atomically. The approved
 Epic plan and child scope authorize each child to run Developer and Testing.
-The Epic displays its child statuses and the index shows Done and
-Abandoned counts. After all children are Done or Abandoned, Epic Review
+The Epic displays its child statuses. After all children are Done or Abandoned, Epic Review
 assesses the entire request and plan; there is no separate Epic Testing stage. Abandoned work is not
 evidence that the request was implemented. If an Epic gate fails, reconcile
 the breakdown to amend or add Tasks before rerunning the Epic gates.
@@ -239,9 +238,12 @@ stay on the task page.
 
 Tasks have incrementing numeric IDs, severity (Blocker, Critical, Major, Minor or
 Trivial; default Major), a status, and a global display priority. The index lists
-top-level Epics and Tasks with counts of direct children by status. Finished and
+top-level Epics and Tasks. Finished and
 abandoned tasks appear in a separate list. Select a column heading to sort both
 lists, or return to priority order to drag active rows or use their arrow buttons.
+A green dot marks a task with an executing agent session on itself or a direct
+child, including sessions waiting for permission or an answer; queued runs are
+not marked.
 Lower priority numbers come first. Reordering is disabled during search or
 column sorting; closed tasks and child tasks retain their positions in the global
 order. Stage changes preserve priority. This ordering does not change the
