@@ -470,7 +470,7 @@ class PresencePageTests(TestCase):
         self.assertFalse(AcpEndpoint.objects.filter(worker_id="unknown").exists())
         response = self.client.post(url, follow=True)
         self.assertEqual(response.redirect_chain[-1][1], 302)
-        self.assertContains(response, "Worker approved and enabled. It can now receive runs.")
+        self.assertContains(response, "Worker approved and enabled.")
         endpoint = AcpEndpoint.objects.get(worker_id="unknown")
         self.assertTrue(endpoint.enabled)
         self.assertEqual(endpoint.session_limit, 5)
@@ -480,6 +480,83 @@ class PresencePageTests(TestCase):
         self.known.refresh_from_db()
         self.assertTrue(self.known.enabled)
         self.assertEqual(AgentRun.objects.filter(acp_endpoint=endpoint).count(), 0)
+
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+    def test_approval_checks_the_new_worker_and_caches_its_models(self, _available):
+        from acp.schema import NewSessionResponse
+
+        self.unknown.version = 3
+        self.unknown.session_limit = 5
+        self.unknown.save(update_fields=["version", "session_limit"])
+        session = NewSessionResponse.model_validate({
+            "sessionId": "session", "configOptions": [{
+                "id": "model", "type": "select", "name": "Model", "category": "model",
+                "currentValue": "example", "options": [{"value": "example", "name": "Example model"}],
+            }],
+        })
+        with patch("tasks.acp._check_endpoint_connection", new_callable=AsyncMock, return_value=session) as probe:
+            response = self.client.post(reverse("acp_add_discovered", args=[self.unknown.pk]), follow=True)
+        endpoint = AcpEndpoint.objects.get(worker_id=self.unknown.worker_id)
+        self.assertEqual(probe.await_count, 1)
+        self.assertEqual(probe.await_args.args[0].pk, endpoint.pk)
+        self.assertEqual(endpoint.available_models, [{"id": "example", "name": "Example model"}])
+        self.assertIsNotNone(endpoint.models_checked_at)
+        self.assertIsNotNone(endpoint.last_success_at)
+        self.assertContains(response, "Discovered 1 model choices")
+        self.known.refresh_from_db()
+        self.assertIsNone(self.known.last_checked_at)
+
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+    def test_approval_keeps_worker_enabled_and_reports_failed_check(self, _available):
+        self.unknown.version = 3
+        self.unknown.session_limit = 5
+        self.unknown.save(update_fields=["version", "session_limit"])
+        with (
+            patch("tasks.acp._check_endpoint_connection", new_callable=AsyncMock, side_effect=RuntimeError("Probe failed")),
+            self.assertLogs("tasks.views.acps", level="ERROR"),
+        ):
+            response = self.client.post(reverse("acp_add_discovered", args=[self.unknown.pk]), follow=True)
+        endpoint = AcpEndpoint.objects.get(worker_id=self.unknown.worker_id)
+        self.assertTrue(endpoint.enabled)
+        self.assertEqual(endpoint.last_error, "Probe failed")
+        self.assertContains(response, "Worker approved, but its connection check failed: Probe failed")
+
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+    def test_approval_reports_and_records_timeout(self, _available):
+        self.unknown.version = 3
+        self.unknown.session_limit = 5
+        self.unknown.save(update_fields=["version", "session_limit"])
+        with (
+            patch("tasks.acp._check_endpoint_connection", new_callable=AsyncMock, side_effect=TimeoutError()),
+            self.assertLogs("tasks.views.acps", level="ERROR"),
+        ):
+            response = self.client.post(reverse("acp_add_discovered", args=[self.unknown.pk]), follow=True)
+        endpoint = AcpEndpoint.objects.get(worker_id=self.unknown.worker_id)
+        self.assertTrue(endpoint.enabled)
+        self.assertEqual(endpoint.last_error, "TimeoutError")
+        self.assertContains(response, "connection check failed: TimeoutError")
+
+    @patch("flamethrower.rabbit_presence.discovery_available", return_value=True)
+    def test_approval_reports_busy_or_offline_worker_without_blocking_approval(self, _available):
+        from flamethrower.rabbit_transport import WorkerCapacityUnavailable
+
+        self.unknown.version = 3
+        self.unknown.session_limit = 5
+        self.unknown.save(update_fields=["version", "session_limit"])
+        with patch("tasks.views.acps.check_endpoint_connection", side_effect=WorkerCapacityUnavailable):
+            response = self.client.post(reverse("acp_add_discovered", args=[self.unknown.pk]), follow=True)
+        self.assertContains(response, "The new worker is busy")
+        self.assertTrue(AcpEndpoint.objects.get(worker_id=self.unknown.worker_id).enabled)
+
+        offline = WorkerPresence.objects.create(
+            worker_id="offline", instance_id=uuid.uuid4(), version=3, session_limit=5,
+            last_seen=self.now - timedelta(days=1),
+        )
+        with patch("tasks.views.acps.check_endpoint_connection") as probe:
+            response = self.client.post(reverse("acp_add_discovered", args=[offline.pk]), follow=True)
+        probe.assert_not_called()
+        self.assertContains(response, "Worker offline or presence stale")
+        self.assertTrue(AcpEndpoint.objects.get(worker_id=offline.worker_id).enabled)
 
     def test_discovered_approval_handles_concurrent_duplicate(self):
         from django.db import IntegrityError
@@ -505,6 +582,44 @@ class PresencePageTests(TestCase):
 
 @skipUnless(os.environ.get("FLAMETHROWER_TEST_RABBITMQ_URL"), "Set test broker URL for live RabbitMQ checks.")
 class LivePresenceTests(TransactionTestCase):
+    def test_approval_queries_a_live_worker(self):
+        from tasks.tests.test_rabbit_transport import FAKE_ACP
+
+        worker_id = f"presence-approval-{uuid.uuid4().hex}"
+        with tempfile.TemporaryDirectory() as project, patch.dict(os.environ, {
+            "FLAMETHROWER_RABBITMQ_URL": os.environ["FLAMETHROWER_TEST_RABBITMQ_URL"],
+        }):
+            stop, listener = start_presence_listener()
+            process = subprocess.Popen(
+                [sys.executable, "-m", "flamethrower.rabbit_worker", "--worker-id", worker_id,
+                 "--project", project, "--command", sys.executable, "-u", "-c", FAKE_ACP],
+                env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    presence = WorkerPresence.objects.filter(worker_id=worker_id).first()
+                    if presence and discovery_available():
+                        break
+                    if process.poll() is not None:
+                        self.fail("Worker exited before discovery.")
+                    time.sleep(.1)
+                else:
+                    self.fail("Worker discovery timed out.")
+                response = self.client.post(reverse("acp_add_discovered", args=[presence.pk]))
+                self.assertEqual(response.status_code, 302)
+                endpoint = AcpEndpoint.objects.get(worker_id=worker_id)
+                self.assertIsNotNone(endpoint.last_success_at)
+                self.assertIsNotNone(endpoint.models_checked_at)
+                self.assertEqual(endpoint.available_models, [])
+                self.assertFalse(endpoint.runs.exists())
+            finally:
+                process.terminate()
+                process.wait(timeout=10)
+                stop.set()
+                listener.join(timeout=20)
+                self.assertFalse(listener.is_alive())
+
     def test_launcher_starts_listener_and_discovers_worker(self):
         worker_id = f"presence-launcher-{uuid.uuid4().hex}"
         environment = os.environ.copy()

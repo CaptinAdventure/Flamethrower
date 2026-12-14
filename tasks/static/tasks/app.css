@@ -1239,7 +1239,7 @@ tbody > tr:hover > :is(td, th) {
     padding-right: 0;
 }
 
-.summary-task-row .task-work-type, .summary-task-row .task-severity {
+.summary-task-row .task-severity {
     line-height: 1;
 }
 

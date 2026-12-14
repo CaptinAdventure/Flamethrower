@@ -290,8 +290,7 @@ def set_task_metadata(request, task_id):
         ).exists():
             return action_error(request, "Finish or acknowledge child runs before blocking or abandoning this epic.", 409)
         reason = form.cleaned_data["blocked_reason"] if status == Task.Status.BLOCKED else ""
-        work_type = form.cleaned_data["work_type"]
-        if (status, form.cleaned_data["severity"], work_type.pk, reason) == (task.status, task.severity, task.work_type_id, task.blocked_reason):
+        if (status, form.cleaned_data["severity"], reason) == (task.status, task.severity, task.blocked_reason):
             return _metadata_redirect(request, task_id)
         pause_reason = task.automatic_pause_reason
         if status != Task.Status.READY and not pause_reason:
@@ -300,7 +299,7 @@ def set_task_metadata(request, task_id):
         if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED):
             candidates = candidates.exclude(runs__status__in=AgentRun.ACTIVE)
         changed = candidates.update(
-            status=status, severity=form.cleaned_data["severity"], work_type=work_type, blocked_reason=reason,
+            status=status, severity=form.cleaned_data["severity"], blocked_reason=reason,
             automatic_pause_reason=pause_reason, stage_version=F("stage_version") + 1, updated_at=timezone.now(),
         )
         if not changed:

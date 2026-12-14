@@ -47,7 +47,7 @@
             if (document.querySelector("main") !== main || version !== contentVersion || document.body.dataset.actionPending || document.body.classList.contains("task-dragging")) return;
             let held = false;
             const regions = isBoard ? ["task-board"] : isActivity ? ["task-heading", "session-activity-page", "run-history"] :
-                ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "epic-board", "epic-tasks", "work-type-suggestion", "task-suggestions", "task-links", "conversation-comments", "conversation-participants", "task-settings", "task-ai-settings"];
+                ["task-heading", "workflow-progress", "workflow-status", "next-action", "task-request", "epic-board", "epic-tasks", "task-suggestions", "task-links", "conversation-comments", "conversation-participants", "task-settings", "task-ai-settings"];
             const requestRegions = ["next-action", "task-request"].map((id) => ({
                 current: document.getElementById(id), next: page.getElementById(id),
             }));

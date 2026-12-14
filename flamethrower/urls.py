@@ -9,7 +9,6 @@ from .api_routes import RESOURCES
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("media/work_types/<path:path>", views.work_type_image, name="work_type_image"),
     path("api/", local_api.discovery, name="api_discovery"),
     path("api/health/", local_api.health, name="api_health"),
     path("skills/", skill_views.skill_index, name="skill_index"),
@@ -58,7 +57,7 @@ urlpatterns = [
     path("tasks/<int:task_id>/request/", views.update_task_request, name="update_task_request"),
     path("tasks/<int:task_id>/plan/", views.update_task_plan, name="update_task_plan"),
     path("tasks/<int:task_id>/metadata/", views.set_task_metadata, name="set_task_metadata"),
-    path("tasks/<int:task_id>/brave-mode/", views.set_brave_mode, name="set_brave_mode"),
+    path("runs/<int:run_id>/brave-mode/", views.set_brave_mode, name="set_brave_mode"),
     path("tasks/<int:task_id>/acp/", views.set_task_acp, name="set_task_acp"),
     path("tasks/<int:task_id>/model/", views.set_task_model, name="set_task_model"),
     path("tasks/<int:task_id>/models/refresh/", views.refresh_task_models, name="refresh_task_models"),
@@ -68,7 +67,6 @@ urlpatterns = [
     path("tasks/<int:task_id>/links/create/", views.create_linked_task, name="create_linked_task"),
     path("tasks/<int:task_id>/links/<int:link_id>/remove/", views.remove_task_link, name="remove_task_link"),
     path("tasks/<int:task_id>/indexing/retry/", views.retry_indexing, name="retry_indexing"),
-    path("tasks/<int:task_id>/work-type-suggestion/retry/", views.retry_work_type_suggestion, name="retry_work_type_suggestion"),
     path("tasks/<int:task_id>/suggestions/<int:candidate_id>/", views.review_suggestion, name="review_suggestion"),
     path("tasks/<int:task_id>/approve-request/", views.approve_request, name="approve_request"),
     path("tasks/<int:task_id>/approve/", views.approve_plan, name="approve_plan"),
@@ -97,4 +95,5 @@ urlpatterns = [
     path("runs/<int:run_id>/acknowledge/", views.acknowledge_run, name="acknowledge_run"),
     path("permissions/<int:permission_id>/", views.resolve_permission, name="resolve_permission"),
     path("questions/<int:question_id>/answer/", views.answer_agent_question, name="answer_agent_question"),
+    path("questions/<int:question_id>/complete/", views.override_agent_completion, name="override_agent_completion"),
 ]

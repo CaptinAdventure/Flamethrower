@@ -1,32 +1,4 @@
-<section class="card" id="brave-mode-settings">
-    <h2>Brave Mode</h2>
-    <p>Brave mode controls how much Flamethrower relies on user approval before running potentially sensitive actions. On means Flamethrower executes all potentially
-        sensitive actions without user approval.</p>
-    <p>This setting is saved with the task and persists across application restarts. Changing it applies to this task and all its children. New children inherit their
-        parent's setting. Enabling it also allows pending permission requests. Questions and workflow approvals still require your input. Turning it off cannot undo
-        actions already allowed.</p>
-    <form method="post" action="{% url 'set_brave_mode' task.id %}" data-brave-mode-form>
-        {% csrf_token %}
-        <input type="hidden" name="previous" value="{{ task.brave_mode|yesno:'true,false' }}">
-        <input type="hidden" name="enabled" value="{{ task.brave_mode|yesno:'false,true' }}">
-        <input type="hidden" name="confirmed" value="false">
-        <button type="submit" role="switch" aria-checked="{{ task.brave_mode|yesno:'true,false' }}" aria-label="Brave Mode" class="brave-mode-toggle"
-                data-brave-mode-toggle>
-            <span class="brave-mode-track" aria-hidden="true"></span>
-            {{ task.brave_mode|yesno:'On,Off' }}
-        </button>
-    </form>
-    <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
-        <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
-        <p>All permission prompts for this task and its children will be automatically allowed, including pending prompts. Agents may run commands, change or delete
-            files, access sensitive data, and use network or MCP tools without asking you.</p>
-        <p>Permissions do not sandbox agents. Only enable this for work and workers you trust.</p>
-        <div class="actions">
-            <button type="button" class="secondary" data-brave-mode-cancel autofocus>Cancel</button>
-            <button type="button" class="danger" data-brave-mode-confirm>Enable Brave Mode</button>
-        </div>
-    </dialog>
-</section>
+{% include "tasks/components/brave_mode.html" with brave_run=current_run brave_editable=current_run_active only %}
 {% if task.status == "non_accepted" %}
     <section class="card">
         <h2>Accept task</h2>
@@ -85,15 +57,14 @@
     {% endif %}
 </section>
 <section class="card" id="classification-settings">
-    <h2>Work type and severity</h2>
+    <h2>Severity</h2>
     <p>Changing classification keeps the current workflow stage, status, and request and plan approvals.</p>
     {{ settings_metadata_form.non_field_errors }}
     {{ settings_metadata_form.status.errors }}
     <form method="post" action="{% url 'set_task_metadata' task.id %}#settings">
         {% include "tasks/detail/settings_metadata_fields.html" with reason_hidden=True %}
-        <div class="field">{{ settings_metadata_form.work_type.label_tag }} {{ settings_metadata_form.work_type }} {{ settings_metadata_form.work_type.errors }}</div>
         <div class="field">{{ settings_metadata_form.severity.label_tag }} {{ settings_metadata_form.severity }} {{ settings_metadata_form.severity.errors }}</div>
-        <button type="submit">Save work type and severity</button>
+        <button type="submit">Save severity</button>
     </form>
 </section>
 <section class="card" id="acp-selection-settings">

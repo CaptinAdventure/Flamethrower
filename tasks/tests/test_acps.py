@@ -203,10 +203,11 @@ class AcpEndpointTests(TestCase):
         )
         with self.assertRaises(AcpUnavailable):
             self.create_run_for_task(self.run_task())
-        response = self.client.post(reverse("acp_add_discovered", args=[presence.pk]), follow=True)
+        with patch("tasks.views.acps.check_endpoint_connection"):
+            response = self.client.post(reverse("acp_add_discovered", args=[presence.pk]), follow=True)
         endpoint = AcpEndpoint.objects.get(worker_id="new-worker")
         self.assertTrue(endpoint.enabled)
-        self.assertContains(response, "Worker approved and enabled. It can now receive runs.")
+        self.assertContains(response, "Worker approved and enabled.")
         run = self.create_run_for_task(self.run_task())
         claimed = claim_next_run()
         self.assertEqual((claimed.pk, claimed.acp_endpoint_id), (run.pk, endpoint.pk))

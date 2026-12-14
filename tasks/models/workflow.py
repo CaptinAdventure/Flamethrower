@@ -114,6 +114,7 @@ class AgentRun(models.Model):
     )
     stage = models.CharField(max_length=16, choices=[*Task.Stage.choices, (PROJECT, "Project")], default=Task.Stage.DEVELOPER)
     project_mode = models.CharField(max_length=16, choices=ProjectMode.choices, default=ProjectMode.INQUIRY)
+    brave_mode = models.BooleanField(default=False)
     work_cycle = models.PositiveIntegerField(default=0)
     task_version = models.PositiveIntegerField()
     request_snapshot = models.TextField()
@@ -309,6 +310,7 @@ class AgentQuestion(models.Model):
         PENDING = "pending", "Pending"
         ANSWERED = "answered", "Answered"
         CANCELLED = "cancelled", "Cancelled"
+        OVERRIDDEN = "overridden", "Completion requested by human"
 
     run = models.ForeignKey(AgentRun, related_name="questions", on_delete=models.CASCADE)
     message = models.TextField()

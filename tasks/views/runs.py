@@ -13,10 +13,11 @@ from .usage import format_cost_amount
 from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display, proposal_checks
 from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
+from ..forms import StageForm
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentQuestion, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
 from ..network_permissions import reported_fetch_domain
-from ..questions import QUESTION_PAUSE, QuestionForm, answer_question, refresh_wait_state
+from ..questions import QUESTION_PAUSE, QuestionForm, answer_question, override_completion, refresh_wait_state
 
 
 def run_redirect(run):
@@ -34,7 +35,7 @@ def run_activity(request, task_id, run_id):
     task = run.task
     usage = getattr(run, "usage_snapshot", None)
     checks = checks_for_display(proposal_checks(run)) if run.stage == Task.Stage.ARCHITECT else []
-    deferred_tasks = list(run.deferred_tasks.select_related("task__work_type"))
+    deferred_tasks = list(run.deferred_tasks.select_related("task"))
     mark_executing(item.task for item in deferred_tasks)
     return render(request, "tasks/run_activity.html", {
         "task": task,
@@ -107,6 +108,20 @@ def answer_agent_question(request, question_id):
     except (ValueError, RuntimeError, ValidationError) as error:
         return render(request, "tasks/error.html", {"message": str(error)}, status=409)
     messages.success(request, "Answer recorded. The agent will receive it if the session remains active.")
+    return run_redirect(question.run)
+
+
+@require_POST
+def override_agent_completion(request, question_id):
+    question = get_object_or_404(AgentQuestion.objects.select_related("run"), pk=question_id)
+    form = StageForm(request.POST)
+    if not form.is_valid():
+        return render(request, "tasks/error.html", {"message": "Invalid task version. Reload and try again."}, status=400)
+    try:
+        override_completion(question.pk, form.cleaned_data["version"], form.cleaned_data["stage_version"])
+    except (ValueError, RuntimeError) as error:
+        return render(request, "tasks/error.html", {"message": str(error)}, status=409)
+    messages.success(request, "Completion requested. Waiting for the agent session to close; existing approvals and evidence requirements still apply.")
     return run_redirect(question.run)
 
 

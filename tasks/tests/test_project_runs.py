@@ -74,6 +74,21 @@ class ProjectRunTests(TestCase):
         wake.assert_called_once_with()
         self.assertEqual(self.client.get(reverse("acp_list")).status_code, 200)
 
+    @patch("tasks.views.project_runs.wake_scheduler")
+    def test_project_brave_mode_requires_confirmation_and_is_stored_per_run(self, wake):
+        response = self.client.post(reverse("project_runs"), {"question": "Investigate", "brave_mode": "on"})
+        self.assertContains(response, "Confirm before enabling Brave Mode.", status_code=400)
+        self.assertFalse(AgentRun.objects.filter(stage=AgentRun.PROJECT).exists())
+        response = self.client.post(reverse("project_runs"), {
+            "question": "Investigate", "brave_mode": "on", "confirm_brave_mode": "on",
+        })
+        run = AgentRun.objects.get(stage=AgentRun.PROJECT)
+        self.assertRedirects(response, reverse("project_run_detail", args=[run.pk]))
+        self.assertTrue(run.brave_mode)
+        self.assertTrue(run.events.filter(kind="human brave mode").exists())
+        self.assertFalse(create_project_run("Independent").brave_mode)
+        wake.assert_called_once()
+
     def test_scheduler_uses_shared_endpoint_capacity_and_interrupts_on_restart(self):
         run = create_project_run("Question")
         claimed = claim_next_run()

@@ -198,6 +198,8 @@ def acp_pending_status(request):
 
 @require_POST
 def acp_add_discovered(request, presence_id):
+    from flamethrower.rabbit_presence import discovery_available
+
     presence = get_object_or_404(WorkerPresence, pk=presence_id)
     if AcpEndpoint.objects.filter(worker_id=presence.worker_id).exists():
         return render(request, "tasks/error.html", {"message": "This worker already has an endpoint."}, status=409)
@@ -209,10 +211,31 @@ def acp_add_discovered(request, presence_id):
         suffix += 1
     try:
         with transaction.atomic():
-            AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, enabled=True)
+            endpoint = AcpEndpoint.objects.create(name=name, worker_id=presence.worker_id, enabled=True)
     except IntegrityError:
         return render(request, "tasks/error.html", {"message": "This worker or endpoint name was added concurrently. Refresh and retry."}, status=409)
-    messages.success(request, "Worker approved and enabled. It can now receive runs.")
+    messages.success(request, "Worker approved and enabled.")
+    _, reason = worker_capacity(endpoint, presence, discovery=discovery_available())
+    if not reason and endpoint.runs.filter(status__in=RESERVED_RUN_STATUSES).exists():
+        reason = "The worker has an active run or unacknowledged interruption."
+    if reason:
+        messages.warning(request, f"Could not query the new worker: {reason}; check its connection when available.")
+    else:
+        try:
+            check_endpoint_connection(endpoint)
+        except WorkerCapacityUnavailable:
+            messages.warning(request, "The new worker is busy; check its connection when capacity is available.")
+        except WorkerUnavailableBeforeStart as error:
+            messages.warning(request, f"Could not query the new worker: {error}")
+        except Exception as error:
+            logger.exception("Could not query newly approved worker %s", endpoint.pk)
+            messages.error(request, f"Worker approved, but its connection check failed: {str(error) or type(error).__name__}")
+        else:
+            endpoint.refresh_from_db(fields=["available_models"])
+            if endpoint.available_models:
+                messages.success(request, f"Discovered {len(endpoint.available_models)} model choices for {endpoint.name}.")
+            else:
+                messages.warning(request, "The new worker does not advertise selectable models.")
     return redirect("acp_list")
 
 

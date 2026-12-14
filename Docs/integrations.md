@@ -141,8 +141,8 @@ after each child is added. Only draft or Implementation-stage Epics can accept
 children, and Implementation children require reconciliation. `update_task` and
 `update_task_metadata` require the current `version` and `stage_version`
 from `get_task` and use the same validation, run restrictions, and approval
-invalidation as the UI. Work types and relationships can be listed with
-`list_work_types` and `list_relationship_types`; `list_task_links`,
+invalidation as the UI. Relationships can be listed with
+`list_relationship_types`; `list_task_links`,
 `link_tasks`, and `unlink_tasks` manage relationships.
 
 `approve_task_request`, `approve_task_plan`, `accept_architect_plan`, and

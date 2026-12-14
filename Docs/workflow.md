@@ -38,7 +38,7 @@ configured provider.
 
 ## Task settings and revisions
 
-The task's **Settings** tab separates blocking, abandoning, work type/severity,
+The task's **Settings** tab separates blocking, abandoning, severity,
 and ACP selection. Blocking requires a reason and pauses progress without losing
 the current stage or approvals. Abandoning retains history but treats the task
 as no longer required by dependents. After unblocking or restoring a task, use
@@ -165,18 +165,19 @@ worker is a sandbox.
 
 ### Brave Mode
 
-The task's **Settings** tab contains **Brave Mode**, off by default. Its value is
-stored per task in the project's SQLite database, not in the browser or agent
-session, and survives page reloads and application restarts. Enabling it
+**Brave Mode** is stored per run in the project's SQLite database. New task and
+project runs start with it off, except that a directly automatic continuation of
+the same task inherits the preceding run's value. Task settings and project-run
+pages allow changing an active run; project runs can also enable it at creation.
+Enabling it
 requires confirmation and automatically selects the agent's one-time allow
 option for every permission request, regardless of tool, command, path or kind.
 This includes pending permission requests, without saving repository-wide rules.
 Decisions are recorded in run history. Agents that offer no one-time allow option
 still cannot be approved automatically.
 
-Changing the setting on a parent copies it to all descendants, and newly created
-children inherit their parent's value. A child can subsequently be changed
-independently. Turning it off restores normal permission policies for future
+The setting does not propagate to child tasks or work created by a project run.
+Turning it off restores normal permission policies for future
 decisions; actions already allowed cannot be undone. Questions, request and plan
 approvals, workflow gates, cancellation, and gateway authorization are unchanged.
 Brave Mode is not a sandbox and can allow destructive commands, sensitive data
@@ -255,22 +256,9 @@ or acknowledged first. Deletion removes their database history and links, not
 project files; removing a prerequisite can start dependent work. Back up the
 database first if the history may be needed.
 
-Tasks also have a work type, defaulting to **Task**, including existing tasks.
-The built-in types are Bug, Enabler, Story, Improvement, Task, Sub-task, Test,
-Test Plan, Test Execution, and Event. Manage these and add custom types in
-**Work types** in Django admin: each has a title, short description, and built-in
-icon or optional uploaded PNG, JPEG, GIF, or WebP. Uploaded icons
-take precedence and are stored under `.flamethrower/media/work_types/`.
-Choose a type when creating a task or change it under **Work type and severity**
-in its Settings tab. Types are descriptive; Sub-task does not create a parent link or
-change workflow rules. Types in use cannot be deleted, and the default type
-can be renamed but cannot be deleted.
-
-After a task is indexed, its page suggests a work type by comparing the task
-text with the configured type names and descriptions using the local similarity
-model. The suggestion does not change the selected type; review it in Settings.
-Changes to type descriptions trigger recalculation. Suggestions are
-experimental and depend on the configured descriptions.
+The work-type removal migration deletes existing types and assignments. Reversing
+it restores only the default type, not prior assignments. Previously uploaded
+work-type icons remain on disk.
 
 Human-created tasks start Ready; agent-created tasks start Non-Accepted and
 must be explicitly set to Ready before advancing. Change status and severity

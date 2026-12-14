@@ -30,6 +30,16 @@ the RabbitMQ URL in the project's git-ignored
 `.flamethrower/.amqpconnection`, moving a legacy `.amqpconnection` from the
 project root there.
 
+Pass `--rabbit` to a UI startup script (PowerShell also accepts `-Rabbit`) to
+create or reuse a project-specific `rabbitmq:4-alpine` Docker container instead
+of entering a connection string. Docker must be running. The container uses
+generated credentials, listens only on localhost, and remains running after
+the script exits. Its connection file is not overwritten if it belongs to a
+different broker. This option is for local workers only; use a separately
+configured TLS broker for workers on other machines. The script prints the
+container name so it can be managed with Docker; removing the container also
+removes its broker data.
+
 Experimental assisted permissions are enabled by default for the launcher and
 workers. Set `FLAMETHROWER_PERMISSION_JUDGE=0` before starting the launcher or
 a worker to disable judging in that process; set it for both to disable the
@@ -105,7 +115,7 @@ arguments, use `--command` last.
 
 Junie workers do not start the Copilot-specific experimental permission judge,
 so Copilot is not a dependency for them. Saved permission rules, manual
-approvals, and task Brave Mode still apply. An independently running Copilot
+approvals, and run Brave Mode still apply. An independently running Copilot
 judge can still handle shared judgment requests if enabled on the launcher.
 No Junie Brave Mode flag is enabled automatically.
 
@@ -209,8 +219,10 @@ Broker publishers can claim worker IDs. The UI has no login, and adding a
 worker is not authentication; restrict access to the UI and broker to trusted
 networks. Each remote worker still needs its broker address and credentials.
 
-Use **Check connection** after the worker starts. It starts and closes a
-temporary ACP process, so the chosen agent must be ready even for this check.
+Approving a discovered worker checks its connection and advertised models. Use
+**Check connection** to retry if the worker was unavailable or to refresh its
+models later. The check starts and closes a temporary ACP process, so the
+chosen agent must be ready even for this check.
 Choose a worker explicitly under the task's ACP selection. Existing automatic
 priority/capacity selection also considers configured worker endpoints; there
 is no capability-tag router or dispatcher model.

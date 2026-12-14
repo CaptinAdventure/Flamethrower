@@ -1,0 +1,32 @@
+<section class="card" id="brave-mode-settings">
+    <h2>Brave Mode</h2>
+    <p>Brave Mode automatically allows permission requests, including pending requests. It is not a sandbox and can allow destructive commands, sensitive data access,
+        and network operations. Questions and workflow approvals still require your input.</p>
+    {% if brave_run and brave_editable and not brave_run.cancel_requested %}
+        <p>Applies to run #{{ brave_run.id }} and directly automatic continuations of the same task, not child or project-created runs.</p>
+        <form method="post" action="{% url 'set_brave_mode' brave_run.id %}" data-brave-mode-form>
+            {% csrf_token %}
+            <input type="hidden" name="previous" value="{{ brave_run.brave_mode|yesno:'true,false' }}">
+            <input type="hidden" name="enabled" value="{{ brave_run.brave_mode|yesno:'false,true' }}">
+            <input type="hidden" name="confirmed" value="false">
+            <button type="submit" role="switch" aria-checked="{{ brave_run.brave_mode|yesno:'true,false' }}" aria-label="Brave Mode" class="brave-mode-toggle"
+                    data-brave-mode-toggle>
+                <span class="brave-mode-track" aria-hidden="true"></span>
+                {{ brave_run.brave_mode|yesno:'On,Off' }}
+            </button>
+        </form>
+        <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
+            <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
+            <p>Permission prompts for this run, including pending prompts, will be automatically allowed. Agents may run commands, change or delete files, access
+                sensitive data, and use network or MCP tools without asking you. Directly automatic continuations of this task will inherit this setting.</p>
+            <p>Permissions do not sandbox agents. Only enable this for work and workers you trust.</p>
+            <div class="actions">
+                <button type="button" class="secondary" data-brave-mode-cancel autofocus>Cancel</button>
+                <button type="button" class="danger" data-brave-mode-confirm>Enable Brave Mode</button>
+            </div>
+        </dialog>
+    {% else %}
+        {% if brave_run %}<p>Recorded setting for run #{{ brave_run.id }}: {{ brave_run.brave_mode|yesno:'On,Off' }}.</p>{% endif %}
+        <p>No active run can be changed. New runs start with Brave Mode off unless directly continuing an automatic run.</p>
+    {% endif %}
+</section>

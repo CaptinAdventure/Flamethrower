@@ -3,10 +3,9 @@ from django.test import TestCase
 from django.urls import reverse
 from unittest.mock import Mock, patch
 
-from ..models import LinkType, SimilaritySettings, Task, TaskLink, WorkType
+from ..models import LinkType, SimilaritySettings, Task, TaskLink
 from ..similarity import (
-    process_one, process_work_type_suggestion, recover_interrupted, settings_instance,
-    suggestions, work_type_suggestion,
+    process_one, recover_interrupted, settings_instance, suggestions,
 )
 
 
@@ -160,104 +159,3 @@ class SimilarityTests(TestCase):
         self.assertEqual(self.client.get(reverse("admin:tasks_similaritysettings_add")).status_code, 403)
         self.assertEqual(self.client.post(reverse("admin:tasks_similaritysettings_delete", args=[1]), {"post": "yes"}).status_code, 403)
         self.assertEqual(SimilaritySettings.objects.count(), 1)
-
-    def test_work_type_suggestion_uses_descriptions_and_reuses_vectors(self):
-        self.done(self.task, vector(1))
-        self.done(self.other, vector(1))
-        bug = WorkType.objects.get(title="Bug")
-        model = Mock()
-        model.encode.side_effect = lambda texts, **kwargs: [
-            vector(1) if text == f"{bug.title}\n\n{bug.description}" else vector(0, 1)
-            for text in texts
-        ]
-        cache = {}
-        self.assertTrue(process_work_type_suggestion(lambda: model, cache))
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["work_type"], bug)
-        self.assertNotEqual(self.task.work_type_id, bug.pk)
-        self.assertTrue(process_work_type_suggestion(lambda: model, cache))
-        self.assertEqual(model.encode.call_count, 1)
-        self.other.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.other)["work_type"], bug)
-        self.assertFalse(process_work_type_suggestion(lambda: model, cache))
-
-    def test_changed_type_invalidates_and_recomputes_suggestion(self):
-        self.done(self.task, vector(1))
-        model = Mock()
-        model.encode.side_effect = lambda texts, **kwargs: [vector(1) for _ in texts]
-        cache = {}
-        process_work_type_suggestion(lambda: model, cache)
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["status"], "ready")
-        bug = WorkType.objects.get(title="Bug")
-        bug.description = "A revised definition."
-        bug.save(update_fields=["description"])
-        self.assertEqual(work_type_suggestion(self.task)["status"], "pending")
-        process_work_type_suggestion(lambda: model, cache)
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["status"], "ready")
-        self.assertEqual(model.encode.call_count, 2)
-
-    def test_work_type_suggestion_failure_is_visible_and_retryable(self):
-        self.done(self.task, vector(1))
-        model = Mock()
-        model.encode.side_effect = RuntimeError("model unavailable")
-        with patch("tasks.similarity.logger.exception"):
-            self.assertTrue(process_work_type_suggestion(lambda: model, {}))
-        self.task.refresh_from_db()
-        self.assertIn("model unavailable", work_type_suggestion(self.task)["error"])
-        self.assertFalse(process_work_type_suggestion(lambda: model, {}))
-        self.assertEqual(self.client.post(reverse("retry_work_type_suggestion", args=[self.task.pk])).status_code, 302)
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["status"], "pending")
-
-    def test_missing_task_embedding_is_reported_as_failure(self):
-        Task.objects.filter(pk=self.task.pk).update(relates_indexing=Task.IndexingStatus.DONE, embedding=None)
-        with patch("tasks.similarity.logger.exception"):
-            self.assertTrue(process_work_type_suggestion(Mock(), {}))
-        self.task.refresh_from_db()
-        self.assertIn("task embedding is invalid", work_type_suggestion(self.task)["error"])
-        self.assertEqual(self.client.post(reverse("retry_work_type_suggestion", args=[self.task.pk])).status_code, 302)
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.relates_indexing, Task.IndexingStatus.PENDING)
-        self.assertEqual(self.task.indexing_revision, 1)
-
-    def test_reindexing_invalidates_existing_work_type_suggestion(self):
-        self.done(self.task, vector(1))
-        model = Mock()
-        model.encode.side_effect = lambda texts, **kwargs: [vector(1) for _ in texts]
-        process_work_type_suggestion(lambda: model, {})
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["status"], "ready")
-        Task.objects.filter(pk=self.task.pk).update(relates_indexing=Task.IndexingStatus.PENDING)
-        model.encode.side_effect = None
-        model.encode.return_value = vector(1)
-        process_one(lambda: model)
-        self.task.refresh_from_db()
-        self.assertEqual(work_type_suggestion(self.task)["status"], "pending")
-
-    def test_work_type_suggestion_discards_changed_task_and_type(self):
-        self.done(self.task, vector(1))
-        model = Mock()
-
-        def encode(texts, **kwargs):
-            Task.objects.filter(pk=self.task.pk).update(indexing_revision=1, relates_indexing="PENDING")
-            return [vector(1) for _ in texts]
-
-        model.encode.side_effect = encode
-        process_work_type_suggestion(lambda: model, {})
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.work_type_suggestion_signature, "")
-        self.assertIsNone(self.task.suggested_work_type)
-
-        self.done(self.task, vector(1))
-
-        def change_type(texts, **kwargs):
-            WorkType.objects.filter(title="Bug").update(description="Changed")
-            return [vector(1) for _ in texts]
-
-        model.encode.side_effect = change_type
-        process_work_type_suggestion(lambda: model, {})
-        self.task.refresh_from_db()
-        self.assertEqual(self.task.work_type_suggestion_signature, "")
-        self.assertEqual(work_type_suggestion(self.task)["status"], "pending")

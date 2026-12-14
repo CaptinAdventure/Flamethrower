@@ -1,7 +1,22 @@
-# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: .\Run-FlamethrowerUI.ps1 [ProjectPath]
-param([string]$Project)
+# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: .\Run-FlamethrowerUI.ps1 [ProjectPath] [-Rabbit]
+param([switch]$Rabbit)
 $ErrorActionPreference = 'Stop'
 
+$Project = $null
+for ($i = 0; $i -lt $args.Count; $i++) {
+    $argument = $args[$i]
+    if ($argument -eq '--rabbit') {
+        $Rabbit = $true
+    } elseif ($argument -eq '-Project') {
+        $i++
+        if ($i -ge $args.Count -or $Project) { throw 'Invalid -Project argument.' }
+        $Project = $args[$i]
+    } elseif ($argument.StartsWith('-') -or $Project) {
+        throw "Unexpected argument: $argument"
+    } else {
+        $Project = $argument
+    }
+}
 $root = $PSScriptRoot
 if (-not $Project) { $Project = (Get-Location).Path }
 $Project = (Resolve-Path -LiteralPath $Project).Path
@@ -36,6 +51,10 @@ $legacyConnectionFile = Join-Path $Project '.amqpconnection'
 if (-not (Test-Path -LiteralPath $connectionFile) -and (Test-Path -LiteralPath $legacyConnectionFile -PathType Leaf) -and
         -not (Test-ReparsePoint $legacyConnectionFile)) {
     Move-Item -LiteralPath $legacyConnectionFile -Destination $connectionFile
+}
+if ($Rabbit) {
+    & $venvPython -m flamethrower.local_rabbit --project $Project
+    if ($LASTEXITCODE -ne 0) { throw 'Local RabbitMQ setup failed.' }
 }
 $url = $null
 if (Test-Path $connectionFile) { $url = (Get-Content -LiteralPath $connectionFile -Raw).Trim() }

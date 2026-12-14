@@ -3,7 +3,7 @@ from django.urls import reverse
 from unittest.mock import patch
 
 from ..breakdown import EPIC_CHILD_REVISION_PAUSE
-from ..models import AcpEndpoint, AgentRun, Approval, Task, WorkType
+from ..models import AcpEndpoint, AgentRun, Approval, Task
 
 
 class TaskSettingsTests(TestCase):
@@ -18,7 +18,7 @@ class TaskSettingsTests(TestCase):
         self.task.refresh_from_db()
         data = {
             "version": self.task.version, "stage_version": self.task.stage_version,
-            "status": self.task.status, "work_type": self.task.work_type_id,
+            "status": self.task.status,
             "severity": self.task.severity, "blocked_reason": self.task.blocked_reason, "return_to": "settings",
         }
         return self.client.post(reverse("set_task_metadata", args=[self.task.pk]), {**data, **changes})
@@ -27,24 +27,24 @@ class TaskSettingsTests(TestCase):
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
         html = page.content.decode()
         settings = html.split('<div id="settings" data-task-tab-panel>', 1)[1]
-        for heading in ("Brave Mode", "Block task", "Abandon task", "Work type and severity", "ACP selection and endpoint"):
+        for heading in ("Brave Mode", "Block task", "Abandon task", "Severity", "ACP selection and endpoint"):
             self.assertIn(f"<h2>{heading}</h2>", settings)
         plan = html.split('<div id="plan" data-task-tab-panel>', 1)[1].split('<div id="history"', 1)[0]
         self.assertLess(plan.index("Original plan"), plan.index('id="edit-request-plan"'))
-        self.assertLess(plan.index('id="edit-request-plan"'), plan.index('id="work-type-suggestion"'))
+        self.assertNotIn("work-type-suggestion", plan)
+        self.assertNotIn("Work type", html)
         self.assertIn(reverse("edit_task_request", args=[self.task.pk]), plan)
         self.assertIn(reverse("edit_task_plan", args=[self.task.pk]), plan)
 
     def test_classification_preserves_state_and_content_while_running(self):
         AgentRun.objects.create(task=self.task, task_version=0, status=AgentRun.Status.RUNNING)
-        work_type = WorkType.objects.exclude(pk=self.task.work_type_id).first()
-        self.assertRedirects(self.metadata(work_type=work_type.pk, severity=Task.Severity.CRITICAL),
+        self.assertRedirects(self.metadata(severity=Task.Severity.CRITICAL),
                              reverse("task_detail", args=[self.task.pk]) + "#settings")
         self.task.refresh_from_db()
         self.assertEqual((self.task.approval_state, self.task.stage, self.task.status, self.task.version),
                          (Task.ApprovalState.PLAN_APPROVED, Task.Stage.REVIEW, Task.Status.READY, 0))
         self.assertEqual((self.task.request, self.task.plan), ("Original request", "Original plan"))
-        self.assertEqual((self.task.work_type, self.task.severity), (work_type, Task.Severity.CRITICAL))
+        self.assertEqual(self.task.severity, Task.Severity.CRITICAL)
 
     def test_block_requires_reason_then_can_unblock_without_resetting_workflow(self):
         response = self.metadata(status=Task.Status.BLOCKED, blocked_reason="")

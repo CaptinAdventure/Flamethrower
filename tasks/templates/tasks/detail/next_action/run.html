@@ -35,6 +35,20 @@
             {% include "tasks/components/question_fields.html" with form=question_form only %}
             <button type="submit">Send answer</button>
         </form>
+        {% if fallback_review and task %}
+            <details>
+                <summary>Complete stage instead</summary>
+                <p>Use this only after reviewing the work. The agent session will close without another prompt.
+                    {% if task.stage == "developer" %}If the run completes successfully, Developer can advance to Testing.
+                    {% else %}You must still review and approve the stage or provide the required gate evidence.{% endif %}</p>
+                <form method="post" action="{% url 'override_agent_completion' question.id %}">
+                    {% csrf_token %}
+                    {{ stage_form.version }}
+                    {{ stage_form.stage_version }}
+                    <button type="submit">Confirm completion</button>
+                </form>
+            </details>
+        {% endif %}
         <form method="post" action="{% url 'cancel_run' current_run.id %}">
             {% csrf_token %}
             <button type="submit" class="secondary">Cancel run</button>

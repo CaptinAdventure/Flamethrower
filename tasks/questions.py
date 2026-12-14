@@ -264,3 +264,45 @@ def answer_question(question_id, content):
             "question_id": question.pk, "question": question.message, "answer": content,
         }, ensure_ascii=False))
         refresh_wait_state(question.run_id)
+
+
+def is_completion_review(question):
+    return question.source == "fallback" or (
+        question.source == "turn"
+        and question.message == (
+            "The agent did not provide a recognized completion or question. "
+            "Review the run activity and provide guidance before it continues."
+        )
+    )
+
+
+def override_completion(question_id, version, stage_version):
+    from .models import Approval
+
+    with transaction.atomic():
+        run_id = AgentQuestion.objects.values_list("run_id", flat=True).get(pk=question_id)
+        _lock_run(run_id)
+        question = AgentQuestion.objects.select_for_update().get(pk=question_id)
+        run = AgentRun.objects.select_related("task").get(pk=run_id)
+        if not run.task_id or not is_completion_review(question) or question.outcome != AgentQuestion.Outcome.PENDING:
+            raise ValueError("This question does not permit a completion override.")
+        task = Task.objects.select_for_update().get(pk=run.task_id)
+        if (
+                run.status != AgentRun.Status.WAITING_ANSWER
+                or run.stage not in (
+                    Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
+                )
+                or task.stage != run.stage or task.version != run.task_version or task.work_cycle != run.work_cycle
+                or task.is_stale(version, stage_version) or task.finished or task.status != Task.Status.READY
+                or task.runs.first().pk != run.pk or task.automatic_pause_reason != QUESTION_PAUSE
+                or run.questions.filter(outcome=AgentQuestion.Outcome.PENDING).exclude(pk=question.pk).exists()
+                or run.permissions.filter(resolved=False).exists()
+        ):
+            raise RuntimeError("The task or run changed, or another request needs attention. Reload before completing the stage.")
+        question.outcome = AgentQuestion.Outcome.OVERRIDDEN
+        question.answered_at = timezone.now()
+        question.save(update_fields=["outcome", "answered_at"])
+        message = f"Human requested completion of the {task.get_stage_display()} turn for run #{run.pk} without an agent completion signal."
+        RunEvent.objects.create(run=run, kind="human stage override", content=message)
+        Approval.objects.create(task=task, kind=Approval.Kind.STAGE, content=message)
+        refresh_wait_state(run_id)

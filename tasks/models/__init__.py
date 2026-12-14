@@ -1,6 +1,5 @@
 from .conversation import CommentReceipt, ConversationParticipant, TaskComment
 from .relations import DismissedSuggestion, EpicBreakdownLink, LinkType, RepositorySettings, SimilaritySettings, TaskLink, TaskLinkEvent
 from .task import Task, next_priority
-from .work_type import WorkType
 from .workflow import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, \
     DeferredTask, ExternalWorkRecord, GateDecision, PermissionRequest, RunEvent, WorkerPresence

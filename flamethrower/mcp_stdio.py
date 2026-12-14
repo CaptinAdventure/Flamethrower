@@ -315,12 +315,12 @@ def find_similar_tasks(task_id: int, limit: int = 20, offset: int = 0) -> dict:
 
 @server.tool()
 def create_task(
-        title: str, request: str, plan: str = "", work_type_id: int | None = None, kind: str = "epic",
+        title: str, request: str, plan: str = "", kind: str = "epic",
         parent_id: int | None = None, parent_version: int | None = None, parent_stage_version: int | None = None,
 ) -> dict:
     """Create an unapproved Epic or Task. For an Epic child, provide the parent's current revisions."""
     return task_operation(
-        "create_task", title=title, request=request, plan=plan, work_type_id=work_type_id, kind=kind,
+        "create_task", title=title, request=request, plan=plan, kind=kind,
         parent_id=parent_id, parent_version=parent_version, parent_stage_version=parent_stage_version,
     )
 
@@ -340,12 +340,12 @@ def update_task(
 @server.tool()
 def update_task_metadata(
         task_id: int, version: int, stage_version: int, status: str | None = None,
-        severity: str | None = None, work_type_id: int | None = None, blocked_reason: str | None = None,
+        severity: str | None = None, blocked_reason: str | None = None,
 ) -> dict:
-    """Update status, severity, work type, or blocking reason using current revisions."""
+    """Update status, severity, or blocking reason using current revisions."""
     return task_operation(
         "update_metadata", task_id=task_id, version=version, stage_version=stage_version,
-        status=status, severity=severity, work_type_id=work_type_id, blocked_reason=blocked_reason,
+        status=status, severity=severity, blocked_reason=blocked_reason,
     )
 
 
@@ -353,12 +353,6 @@ def update_task_metadata(
 def list_relationship_types(limit: int = 20, offset: int = 0) -> dict:
     """List relationship IDs and their outward and inward descriptions, with pagination."""
     return task_operation("relationship_types", limit=limit, offset=offset)
-
-
-@server.tool()
-def list_work_types(limit: int = 20, offset: int = 0) -> dict:
-    """List available work types and their IDs."""
-    return task_operation("list_work_types", limit=limit, offset=offset)
 
 
 @server.tool()

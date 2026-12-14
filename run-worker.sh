@@ -2,6 +2,12 @@
 # Starts a Flamethrower RabbitMQ worker. Usage: ./run-worker.sh [project-path] [worker-id] [copilot|junie]
 set -euo pipefail
 
+for argument in "$@"; do
+    if [ "$argument" = "--rabbit" ]; then
+        echo "--rabbit is available only in the UI startup script." >&2
+        exit 1
+    fi
+done
 if [ "$#" -gt 3 ]; then
     echo "Usage: $0 [project-path] [worker-id] [copilot|junie]" >&2
     exit 1

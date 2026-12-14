@@ -73,7 +73,7 @@ class TaskMetadataTests(TestCase):
 
     def test_non_ready_status_transitions_preserve_metadata(self):
         Task.objects.filter(pk=self.task.pk).update(status=Task.Status.NON_ACCEPTED)
-        severity, work_type_id = self.task.severity, self.task.work_type_id
+        severity = self.task.severity
         self.assertEqual(self.metadata(status="blocked", blocked_reason="Waiting for access").status_code, 302)
         self.task.refresh_from_db()
         self.assertEqual((self.task.status, self.task.blocked_reason), (Task.Status.BLOCKED, "Waiting for access"))
@@ -82,7 +82,7 @@ class TaskMetadataTests(TestCase):
         self.assertEqual((self.task.status, self.task.blocked_reason), (Task.Status.ABANDONED, ""))
         self.assertEqual(self.metadata(status="ready").status_code, 302)
         self.task.refresh_from_db()
-        self.assertEqual((self.task.status, self.task.severity, self.task.work_type_id), (Task.Status.READY, severity, work_type_id))
+        self.assertEqual((self.task.status, self.task.severity), (Task.Status.READY, severity))
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_blocked_task_cannot_start_or_automatically_advance(self, worker):

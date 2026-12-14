@@ -20,7 +20,7 @@ READ_OPERATIONS = frozenset({
     "get_task_decision_text", "list_gate_decisions", "get_gate_text",
     "list_architect_checks", "get_architect_check", "list_architect_check_decisions",
     "list_architect_check_investigations", "get_architect_check_text", "similar_tasks",
-    "list_links", "list_comments", "list_participants", "relationship_types", "list_work_types",
+    "list_links", "list_comments", "list_participants", "relationship_types",
 })
 PROJECT_PLANNING_WRITES = frozenset({"create_task", "update_task", "link_task", "approve_request", "approve_plan"})
 MAX_API_RESPONSE_BYTES = MAX_MESSAGE - 65536

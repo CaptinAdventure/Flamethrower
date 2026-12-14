@@ -12,7 +12,6 @@
                 {{ stage_form.version }}
                 {{ stage_form.stage_version }}
                 <input type="hidden" name="severity" value="{{ task.severity }}">
-                <input type="hidden" name="work_type" value="{{ task.work_type_id }}">
                 <div class="actions">
                     <button type="submit" name="status" value="ready">Set to Ready</button>
                     {% if task.status != "abandoned" %}
@@ -29,7 +28,6 @@
                         <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
                         <input type="hidden" name="status" value="blocked">
                         <input type="hidden" name="severity" value="{{ task.severity }}">
-                        <input type="hidden" name="work_type" value="{{ task.work_type_id }}">
                         <div class="field">
                             <label for="blocked-reason">Constraint blocking this task</label>
                             <textarea id="blocked-reason" name="blocked_reason" rows="2" required></textarea>

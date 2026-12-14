@@ -74,7 +74,7 @@ def task_list(request, *, quick_form=None, status=200):
     children = Task.objects.only("id", "parent_id", "status", "automatic_pause_reason").order_by("pk").prefetch_related(
         child_runs_prefetch(),
     )
-    for task in tasks.select_related("work_type").order_by("priority", "pk").prefetch_related(
+    for task in tasks.order_by("priority", "pk").prefetch_related(
             "runs", "gate_decisions", Prefetch("children", queryset=children),
     ):
         run = next(iter(task.runs.all()), None)

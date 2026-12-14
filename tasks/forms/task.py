@@ -2,17 +2,7 @@ from django import forms
 from django.db.models import Q
 
 from .widgets import SeveritySelect
-from ..models import AcpEndpoint, Task, WorkType
-
-
-def selected_work_type(form, current_id):
-    work_type = form.cleaned_data.get("work_type")
-    if work_type is None:
-        if "work_type" in form.data:
-            raise forms.ValidationError("Choose a work type.")
-        # Existing clients and quick actions may omit this newly added field.
-        return WorkType.objects.get(pk=current_id)
-    return work_type
+from ..models import AcpEndpoint, Task
 
 
 class QuickTaskForm(forms.Form):
@@ -89,14 +79,9 @@ class TaskAcpForm(forms.ModelForm):
 
 class TaskForm(TaskAcpForm):
     kind = forms.ChoiceField(choices=Task.Kind.choices, initial=Task.Kind.EPIC, required=False)
-    work_type = forms.ModelChoiceField(
-        queryset=WorkType.objects.all(), required=False, empty_label="Choose a work type",
-        widget=forms.Select(attrs={"required": True}),
-    )
-
     class Meta:
         model = Task
-        fields = ["kind", "work_type", "title", "request", "plan"]
+        fields = ["kind", "title", "request", "plan"]
         labels = {"request": "Requested change", "plan": "Plan"}
         widgets = {
             "request": forms.Textarea(attrs={"rows": 7}),
@@ -105,23 +90,14 @@ class TaskForm(TaskAcpForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["work_type"].initial = self.instance.work_type_id
         if self.instance and self.instance.pk:
             self.fields.pop("kind")
-            self.fields.pop("work_type")
-
-    def clean_work_type(self):
-        return selected_work_type(self, self.instance.work_type_id)
 
     def clean_kind(self):
         return self.cleaned_data.get("kind") or Task.Kind.EPIC
 
 
 class TaskMetadataForm(forms.Form):
-    work_type = forms.ModelChoiceField(
-        queryset=WorkType.objects.all(), required=False, empty_label="Choose a work type",
-        widget=forms.Select(attrs={"required": True}),
-    )
     severity = forms.ChoiceField(choices=Task.Severity.choices, widget=SeveritySelect)
     status = forms.ChoiceField(choices=Task.Status.choices)
     blocked_reason = forms.CharField(required=False, widget=forms.Textarea(attrs={"rows": 2}))
@@ -129,16 +105,12 @@ class TaskMetadataForm(forms.Form):
     def __init__(self, *args, task, **kwargs):
         super().__init__(*args, **kwargs)
         self.task = task
-        self.initial.setdefault("work_type", task.work_type_id)
         allowed = [Task.Status.READY, Task.Status.BLOCKED, Task.Status.ABANDONED]
         if task.status == Task.Status.NON_ACCEPTED:
             allowed.insert(0, Task.Status.NON_ACCEPTED)
         elif task.status == Task.Status.DONE:
             allowed = [Task.Status.DONE]
         self.fields["status"].choices = [(value, label) for value, label in Task.Status.choices if value in allowed]
-
-    def clean_work_type(self):
-        return selected_work_type(self, self.task.work_type_id)
 
     def clean(self):
         values = super().clean()

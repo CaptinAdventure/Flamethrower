@@ -1,8 +1,6 @@
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import F, Max
-
-from .work_type import default_work_type_id
+from django.db.models import Max
 
 
 def completion_updates(values):
@@ -68,7 +66,6 @@ class Task(models.Model):
     kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.TASK)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
     title = models.CharField(max_length=200)
-    work_type = models.ForeignKey("tasks.WorkType", on_delete=models.PROTECT, default=default_work_type_id)
     priority = models.PositiveIntegerField(default=0)
     severity = models.CharField(max_length=16, choices=Severity.choices, default=Severity.MAJOR)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.READY)
@@ -84,7 +81,6 @@ class Task(models.Model):
     work_cycle = models.PositiveIntegerField(default=0)
     rework_note = models.TextField(blank=True)
     automatic_pause_reason = models.TextField(blank=True)
-    brave_mode = models.BooleanField(default=False)
     automatic_gate_returns = models.JSONField(default=dict, blank=True)
     selected_acp_endpoint = models.ForeignKey(
         "tasks.AcpEndpoint", null=True, blank=True, on_delete=models.PROTECT, related_name="selected_tasks",
@@ -101,11 +97,6 @@ class Task(models.Model):
     indexing_revision = models.PositiveIntegerField(default=0)
     indexing_error = models.TextField(blank=True)
     embedding = models.JSONField(null=True, blank=True)
-    suggested_work_type = models.ForeignKey(
-        "tasks.WorkType", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
-    )
-    work_type_suggestion_signature = models.CharField(max_length=64, blank=True)
-    work_type_suggestion_error = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -161,11 +152,6 @@ class Task(models.Model):
             kwargs["update_fields"] = set(kwargs["update_fields"]) | {"stage"}
         if self._state.adding:
             with transaction.atomic():
-                if self.parent_id:
-                    parent = Task.objects.select_for_update().get(pk=self.parent_id)
-                    Task.objects.filter(pk=parent.pk).update(brave_mode=F("brave_mode"))
-                    parent.refresh_from_db(fields=["brave_mode"])
-                    self.brave_mode = parent.brave_mode
                 if not self.priority:
                     self.priority = next_priority()
                 return super().save(*args, **kwargs)

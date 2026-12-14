@@ -36,6 +36,7 @@ from .recommendations import (
 )
 
 logger = logging.getLogger(__name__)
+HUMAN_STAGE_OVERRIDE = object()
 
 
 @sync_to_async(thread_sensitive=True)
@@ -261,10 +262,7 @@ def auto_approve_brave_operation(run_id, tool_call, options, option, permission_
         if not runs.update(cancel_requested=F("cancel_requested")):
             return None
         run = runs.get()
-        if run.task_id is None:
-            return None
-        task = Task.objects.select_for_update().get(pk=run.task_id)
-        if not task.brave_mode:
+        if not run.brave_mode:
             return None
         if permission_id is None:
             PermissionRequest.objects.create(
@@ -279,8 +277,8 @@ def auto_approve_brave_operation(run_id, tool_call, options, option, permission_
             refresh_wait_state(run_id)
         RunEvent.objects.create(run=run, kind="permission decision", content=json.dumps({
             "toolCall": tool_call, "selectedOption": option, "automatic": True,
-            "origin": "task_brave_mode", "taskId": run.task_id,
-            "reason": "Brave Mode is enabled for this task; user approval was bypassed.",
+            "origin": "run_brave_mode", "taskId": run.task_id,
+            "reason": "Brave Mode is enabled for this run; user approval was bypassed.",
         }, indent=2, ensure_ascii=False))
         return option["optionId"]
 
@@ -429,6 +427,8 @@ async def wait_for_answer(run_id, question_id):
         outcome, answer = await question_result(question_id)
         if outcome == AgentQuestion.Outcome.ANSWERED:
             return answer
+        if outcome == AgentQuestion.Outcome.OVERRIDDEN:
+            return HUMAN_STAGE_OVERRIDE
         if outcome == AgentQuestion.Outcome.CANCELLED:
             return None
         await asyncio.sleep(0.5)
@@ -740,6 +740,8 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             answer = await wait_for_answer(run_id, question_id)
             if answer is None:
                 raise RuntimeError("The question was cancelled; inspect the agent and project before continuing.")
+            if answer is HUMAN_STAGE_OVERRIDE:
+                break
             prompt = (
                 "The human answered the pending question or review request:\n"
                 f"{answer['answer']}\n\nContinue only within the original "

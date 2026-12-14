@@ -167,7 +167,7 @@ def accept_breakdown(epic, data, run):
                     kind=Task.Kind.TASK, parent=epic, title=item["title"].strip(), request=item["request"].strip(),
                     plan=plan, approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
                     selected_acp_endpoint=followup.selected_acp_endpoint if followup else epic.selected_acp_endpoint,
-                    **({"work_type": followup.work_type, "severity": followup.severity,
+                    **({"severity": followup.severity,
                         "model_endpoint": followup.model_endpoint, "model_id": followup.model_id} if followup else {}),
                 )
             else:

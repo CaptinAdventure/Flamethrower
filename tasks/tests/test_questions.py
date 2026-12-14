@@ -14,7 +14,7 @@ from ..agent_scheduler import claim_next_run
 from ..automation import continue_automatic_run
 from ..deferred import complete_run, parse_deferred_tasks
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task
-from ..questions import OTHER_CHOICE, QuestionForm, TEXT_SCHEMA, answer_question, create_question, validate_question_schema
+from ..questions import OTHER_CHOICE, QuestionForm, TEXT_SCHEMA, answer_question, create_question, override_completion, validate_question_schema
 from ..recommendations import architect_plan, developer_complete, final_agent_report, question_text
 
 
@@ -237,6 +237,13 @@ class QuestionTests(TestCase):
         self.assertIsNone(async_to_sync(wait_for_answer)(self.run.pk, question_id))
         self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.CANCELLED)
 
+    def test_completion_override_is_only_offered_for_review_prompts(self):
+        question_id = create_question(self.run.pk, "Which option?", TEXT_SCHEMA, "turn")
+        url = reverse("override_agent_completion", args=[question_id])
+        self.assertNotContains(self.client.get(reverse("task_detail", args=[self.task.pk])), url)
+        self.assertEqual(self.client.post(url, {"version": 0, "stage_version": 0}).status_code, 409)
+        self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.PENDING)
+
     def test_fallback_shows_last_response_and_run_link_for_existing_questions(self):
         RunEvent.objects.create(run=self.run, kind="message", content="Old response")
         RunEvent.objects.create(run=self.run, kind="human answer", content="Previous answer")
@@ -347,6 +354,124 @@ class QuestionTests(TestCase):
         self.assertTrue(developer_complete("Done.\nFLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE"))
 
 
+class CompletionOverrideTests(TestCase):
+    def setUp(self):
+        self.task = Task.objects.create(
+            title="Override", request="r", plan="p", stage=Task.Stage.DEVELOPER,
+            approval_state=Task.ApprovalState.PLAN_APPROVED,
+        )
+        self.run = AgentRun.objects.create(
+            task=self.task, stage=self.task.stage, task_version=0, request_snapshot="r", plan_snapshot="p",
+            status=AgentRun.Status.RUNNING,
+        )
+        self.question_id = create_question(self.run.pk, "Review the response", TEXT_SCHEMA, "fallback")
+        self.url = reverse("override_agent_completion", args=[self.question_id])
+        self.tokens = {"version": 0, "stage_version": 0}
+
+    def test_override_records_intent_without_fabricating_answer(self):
+        from ..agent import HUMAN_STAGE_OVERRIDE, wait_for_answer
+
+        self.assertContains(self.client.get(reverse("task_detail", args=[self.task.pk])), self.url)
+        self.assertEqual(Client(enforce_csrf_checks=True).post(self.url, self.tokens).status_code, 403)
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 302)
+        question = AgentQuestion.objects.get(pk=self.question_id)
+        self.assertEqual(question.outcome, AgentQuestion.Outcome.OVERRIDDEN)
+        self.assertIsNone(question.answer)
+        self.assertIs(async_to_sync(wait_for_answer)(self.run.pk, self.question_id), HUMAN_STAGE_OVERRIDE)
+        self.assertTrue(self.run.events.filter(kind="human stage override").exists())
+        self.assertFalse(self.run.events.filter(kind="human answer").exists())
+        self.assertTrue(self.task.approvals.filter(content__contains="Human requested completion").exists())
+        self.run.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertEqual(self.run.status, AgentRun.Status.RUNNING)
+        self.assertEqual(self.task.stage, Task.Stage.DEVELOPER)
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+
+        complete_run(self.run.pk, "end_turn")
+        with patch("tasks.automation.continue_automatic_task"):
+            continue_automatic_run(self.run.pk)
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.TESTING)
+
+    def test_override_is_atomic_and_cancellation_still_blocks_completion(self):
+        with patch("tasks.questions.RunEvent.objects.create", side_effect=RuntimeError("storage failure")):
+            with self.assertRaisesMessage(RuntimeError, "storage failure"):
+                override_completion(self.question_id, 0, 0)
+        self.assertEqual(AgentQuestion.objects.get(pk=self.question_id).outcome, AgentQuestion.Outcome.PENDING)
+        self.assertFalse(self.task.approvals.exists())
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 302)
+        self.run.refresh_from_db()
+        self.run.cancel_requested = True
+        self.run.save(update_fields=["cancel_requested"])
+        with self.assertRaises(RuntimeError):
+            complete_run(self.run.pk, "end_turn")
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.stage, Task.Stage.DEVELOPER)
+
+    def test_stale_cancelled_newer_or_unresolved_requests_are_rejected(self):
+        self.assertEqual(self.client.post(self.url, {"version": 1, "stage_version": 0}).status_code, 409)
+        self.assertEqual(self.client.post(self.url, {"version": 0, "stage_version": 1}).status_code, 409)
+        self.run.cancel_requested = True
+        self.run.save(update_fields=["cancel_requested"])
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+        self.run.cancel_requested = False
+        self.run.save(update_fields=["cancel_requested"])
+        permission = PermissionRequest.objects.create(run=self.run, tool_call={}, options=[])
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+        permission.resolved = True
+        permission.save(update_fields=["resolved"])
+        other_id = create_question(self.run.pk, "Other question", TEXT_SCHEMA, "turn")
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+        answer_question(other_id, {"answer": "yes"})
+        self.task.work_cycle = 1
+        self.task.save(update_fields=["work_cycle"])
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+        self.task.work_cycle = 0
+        self.task.save(update_fields=["work_cycle"])
+        AgentRun.objects.create(
+            task=self.task, stage=self.task.stage, task_version=0, request_snapshot="r", plan_snapshot="p",
+        )
+        self.assertEqual(self.client.post(self.url, self.tokens).status_code, 409)
+        self.assertEqual(AgentQuestion.objects.get(pk=self.question_id).outcome, AgentQuestion.Outcome.PENDING)
+        self.assertFalse(self.run.events.filter(kind="human stage override").exists())
+
+    def test_project_questions_cannot_be_overridden(self):
+        run = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, task_version=0, request_snapshot="r", plan_snapshot="", status="running",
+        )
+        question_id = create_question(run.pk, "Review", TEXT_SCHEMA, "fallback")
+        self.assertEqual(self.client.post(reverse("override_agent_completion", args=[question_id]), self.tokens).status_code, 409)
+        self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.PENDING)
+
+    def test_override_does_not_supply_plan_breakdown_or_gate_decision(self):
+        for stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, Task.Stage.TESTING, Task.Stage.REVIEW):
+            with self.subTest(stage=stage):
+                task = Task.objects.create(
+                    title=stage, request="r", stage=stage,
+                    kind=Task.Kind.EPIC if stage == Task.Stage.BREAKDOWN else Task.Kind.TASK,
+                    approval_state=(
+                        Task.ApprovalState.SCOPE_APPROVED if stage == Task.Stage.ARCHITECT
+                        else Task.ApprovalState.PLAN_APPROVED
+                    ),
+                )
+                run = AgentRun.objects.create(
+                    task=task, stage=stage, task_version=0, request_snapshot="r", plan_snapshot="",
+                    status=AgentRun.Status.RUNNING,
+                )
+                question_id = create_question(run.pk, "Review", TEXT_SCHEMA, "fallback")
+                self.assertEqual(self.client.post(
+                    reverse("override_agent_completion", args=[question_id]), self.tokens,
+                ).status_code, 302)
+                complete_run(run.pk, "end_turn")
+                continue_automatic_run(run.pk)
+                task.refresh_from_db()
+                self.assertEqual(task.stage, stage)
+                self.assertFalse(task.gate_decisions.exists())
+                self.assertFalse(task.plan)
+                if stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+                    self.assertIn("manual decision", task.automatic_pause_reason)
+
+
 class QuestionACPServer:
     def __init__(self, mode):
         self.mode = mode
@@ -408,7 +533,7 @@ class QuestionACPServer:
                     })
                     self.answer = read()
                 else:
-                    message = "Which database?" if self.mode == "ambiguous" else (
+                    message = "Which database?" if self.mode in ("ambiguous", "override") else (
                         "FLAMETHROWER_QUESTION\nWhich database?\nEND_FLAMETHROWER_QUESTION"
                     )
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -417,6 +542,10 @@ class QuestionACPServer:
                         },
                     }})
                     send({"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}})
+                    if self.mode == "override":
+                        if stream.readline():
+                            raise RuntimeError("The overridden turn received another prompt.")
+                        return
                     request = read()
                     self.prompts.append(request["params"])
                     prompt_id = request["id"]
@@ -449,13 +578,21 @@ class QuestionIntegrationTests(TransactionTestCase):
         from ..agent import question_result as original_question_result
         from ..agent_scheduler import start_scheduler, wake_scheduler
 
-        for index, mode in enumerate(("form", "question", "ambiguous", "prerequisite"), start=1):
+        for index, mode in enumerate(("form", "question", "ambiguous", "prerequisite", "override"), start=1):
             with self.subTest(mode=mode):
                 question_ready = threading.Event()
                 resume_agent = threading.Event()
                 abort_agent = threading.Event()
                 finished = threading.Event()
-                continuation.side_effect = lambda run_id: finished.set()
+                session_closed = []
+
+                def observe_continuation(run_id):
+                    if mode == "override":
+                        server.thread.join(timeout=5)
+                        session_closed.append(not server.thread.is_alive())
+                    finished.set()
+
+                continuation.side_effect = observe_continuation
 
                 @sync_to_async(thread_sensitive=True)
                 def observe_question(question_id):
@@ -508,8 +645,14 @@ class QuestionIntegrationTests(TransactionTestCase):
                         if mode == "prerequisite":
                             self.assertFalse(run.deferred_tasks.exists())
                             self.assertIn("Stop the dependent task", server.prompts[1]["prompt"][0]["text"])
-                        value = {"answer-database": "postgres"} if mode == "form" else {"answer-answer": "Use PostgreSQL"}
-                        self.assertEqual(self.client.post(reverse("answer_agent_question", args=[question.pk]), value).status_code, 302)
+                        if mode == "override":
+                            self.assertEqual(self.client.post(
+                                reverse("override_agent_completion", args=[question.pk]),
+                                {"version": task.version, "stage_version": task.stage_version},
+                            ).status_code, 302)
+                        else:
+                            value = {"answer-database": "postgres"} if mode == "form" else {"answer-answer": "Use PostgreSQL"}
+                            self.assertEqual(self.client.post(reverse("answer_agent_question", args=[question.pk]), value).status_code, 302)
                         resume_agent.set()
                         self.assertTrue(finished.wait(timeout=10), "Agent did not finish its run.")
                         worker.join(timeout=10)
@@ -520,7 +663,11 @@ class QuestionIntegrationTests(TransactionTestCase):
                         self.assertFalse(server.thread.is_alive())
                         self.assertIsNone(server.error)
                         self.assertIn("elicitation", server.initialize["params"]["clientCapabilities"])
-                        if mode == "form":
+                        if mode == "override":
+                            self.assertEqual(len(server.prompts), 1)
+                            self.assertEqual(session_closed, [True])
+                            self.assertEqual(AgentQuestion.objects.get(pk=question.pk).outcome, AgentQuestion.Outcome.OVERRIDDEN)
+                        elif mode == "form":
                             self.assertEqual(server.answer["result"], {"action": "accept", "content": {"database": "postgres"}})
                             self.assertEqual(len(server.prompts), 1)
                         else:
@@ -544,4 +691,4 @@ class QuestionIntegrationTests(TransactionTestCase):
                             worker.join(timeout=10)
                         server.socket.close()
                         server.thread.join(timeout=10)
-        self.assertEqual(continuation.call_count, 4)
+        self.assertEqual(continuation.call_count, 5)

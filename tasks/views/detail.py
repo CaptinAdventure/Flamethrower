@@ -18,18 +18,18 @@ from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationFor
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
 from ..network_permissions import reported_fetch_domain
-from ..questions import QuestionForm
+from ..questions import QuestionForm, is_completion_review
 from ..recommendations import final_agent_report, format_architect_plan, recommendation_evidence
-from ..similarity import settings_instance, suggestions, work_type_suggestion
+from ..similarity import settings_instance, suggestions
 
 
 def task_link_context(task, *, manage_links=False):
     linked_tasks = [
                        {"link": link, "description": link.link_type.outward_description, "other": link.target}
-                       for link in task.outgoing_links.select_related("link_type", "target__work_type").order_by("link_type__name", "target__title", "target_id")
+                       for link in task.outgoing_links.select_related("link_type", "target").order_by("link_type__name", "target__title", "target_id")
                    ] + [
                        {"link": link, "description": link.link_type.inward_description, "other": link.source}
-                       for link in task.incoming_links.select_related("link_type", "source__work_type").order_by("link_type__name", "source__title", "source_id")
+                       for link in task.incoming_links.select_related("link_type", "source").order_by("link_type__name", "source__title", "source_id")
                    ]
     mark_executing(item["other"] for item in linked_tasks)
     linked_task_groups = {}
@@ -90,10 +90,7 @@ def run_attention_context(current_run, question_form=None, question_form_questio
             question_form = None
         if question and not current_run.cancel_requested and question_form is None:
             question_form = QuestionForm(question.schema, prefix="answer")
-        if question and (
-                question.source == "fallback"
-                or question.message.startswith("The agent did not provide a recognized completion or question.")
-        ):
+        if question and is_completion_review(question):
             fallback_review = True
             events = list(current_run.events.filter(created_at__lte=question.created_at))
             boundary = next((
@@ -328,7 +325,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         except ValueError:
             raise Http404
         return redirect("run_activity", task_id=task.pk, run_id=run.pk)
-    children = list(task.children.select_related("parent", "work_type").prefetch_related(child_runs_prefetch()).order_by("pk"))
+    children = list(task.children.select_related("parent").prefetch_related(child_runs_prefetch()).order_by("pk"))
     mark_executing(children)
     for child in children:
         child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
@@ -423,7 +420,6 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "should_poll": current_run_active or children_active or indexing_active or investigations_active,
         "indexing_active": indexing_active,
         "suggestions": suggestion_rows(task),
-        "work_type_suggestion": work_type_suggestion(task),
         "developer_ready": developer_ready,
         "runs": runs,
         **run_attention_context(current_run, question_form, question_form_question_id),

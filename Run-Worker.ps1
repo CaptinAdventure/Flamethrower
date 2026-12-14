@@ -5,6 +5,10 @@ param(
     [ValidateSet('copilot', 'junie')][string]$Agent = 'copilot'
 )
 $ErrorActionPreference = 'Stop'
+if ($Project -in @('--rabbit', '-Rabbit') -or $WorkerId -in @('--rabbit', '-Rabbit') -or
+        $args -contains '--rabbit' -or $args -contains '-Rabbit') {
+    throw '--rabbit is available only in the UI startup script.'
+}
 $Agent = $Agent.ToLowerInvariant()
 
 $root = $PSScriptRoot

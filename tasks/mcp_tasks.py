@@ -7,7 +7,7 @@ from .architect_checks import investigation_answer
 from .deferred import create_deferred_task as create_deferred, create_run_deferred_tasks, validate_deferred_task
 from .external_work import ExternalWorkConflict, propose_external_work
 from .forms import TaskForm, TaskLinkForm
-from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink, WorkType
+from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink
 from .search import search_tasks
 from .similarity import settings_instance, suggestions
 from .views import editing, planning, workflow
@@ -54,7 +54,7 @@ def paged(rows, limit, offset):
 
 
 def get_task(task_id):
-    return Task.objects.select_related("work_type").filter(pk=integer(task_id, "task_id")).first()
+    return Task.objects.filter(pk=integer(task_id, "task_id")).first()
 
 
 def task_data(task):
@@ -63,7 +63,7 @@ def task_data(task):
         "kind": task.kind, "parent_id": task.parent_id,
         "status": task.status, "stage": task.stage, "state": task.approval_state,
         "version": task.version, "stage_version": task.stage_version, "work_cycle": task.work_cycle,
-        "severity": task.severity, "work_type_id": task.work_type_id, "work_type": task.work_type.title,
+        "severity": task.severity,
         "priority": task.priority, "finished": task.finished,
         "indexing_status": task.relates_indexing, "indexing_revision": task.indexing_revision,
         "updated_at": task.updated_at.isoformat(),
@@ -87,7 +87,7 @@ def link_data(link):
 
 def run_data(run):
     return {
-        "id": run.pk, "stage": run.stage, "status": run.status, "work_cycle": run.work_cycle,
+        "id": run.pk, "stage": run.stage, "status": run.status, "work_cycle": run.work_cycle, "brave_mode": run.brave_mode,
         "task_version": run.task_version, "created_at": run.created_at.isoformat(),
     }
 
@@ -157,7 +157,7 @@ def create_deferred_task(request, data):
 def list_tasks(request, data):
     fields(data, set(), ("limit", "offset", "status", "stage", "kind", "parent_id"))
     limit, offset = page(data)
-    tasks = Task.objects.select_related("work_type")
+    tasks = Task.objects.all()
     for key, choices in (("status", Task.Status.values), ("stage", Task.Stage.values), ("kind", Task.Kind.values)):
         if key in data:
             if not isinstance(data[key], str) or data[key] not in choices:
@@ -444,7 +444,7 @@ def read_run(request, data):
         return JsonResponse({"error": "Run not found."}, status=404)
     events, page_info = paged(run.events.order_by("id"), limit, offset)
     return JsonResponse({
-        "id": run.pk, "task_id": run.task_id, "stage": run.stage, "status": run.status,
+        "id": run.pk, "task_id": run.task_id, "stage": run.stage, "status": run.status, "brave_mode": run.brave_mode,
         "work_cycle": run.work_cycle, "task_version": run.task_version,
         "error": run.error[:5000], "error_truncated": len(run.error) > 5000,
         "created_at": run.created_at.isoformat(),
@@ -513,7 +513,7 @@ def similar_tasks(request, data):
 
 def create_task(request, data):
     fields(data, {"title", "request"}, (
-        "plan", "work_type_id", "kind", "parent_id", "parent_version", "parent_stage_version",
+        "plan", "kind", "parent_id", "parent_version", "parent_stage_version",
     ))
     for name in ("title", "request", "plan"):
         if name in data and (not isinstance(data[name], str) or len(data[name]) > 20000):
@@ -523,8 +523,6 @@ def create_task(request, data):
         if data["kind"] not in Task.Kind.values:
             raise McpInputError("kind must be epic or task.")
         values["kind"] = data["kind"]
-    if "work_type_id" in data:
-        values["work_type"] = integer(data["work_type_id"], "work_type_id")
     form = TaskForm(values)
     if not form.is_valid():
         return JsonResponse({"error": "Invalid task.", "fields": form.errors.get_json_data()}, status=400)
@@ -603,8 +601,8 @@ def update_task(request, data):
 
 
 def update_metadata(request, data):
-    fields(data, {"task_id", "version", "stage_version"}, ("status", "severity", "work_type_id", "blocked_reason"))
-    if not any(key in data for key in ("status", "severity", "work_type_id", "blocked_reason")):
+    fields(data, {"task_id", "version", "stage_version"}, ("status", "severity", "blocked_reason"))
+    if not any(key in data for key in ("status", "severity", "blocked_reason")):
         raise McpInputError("Provide at least one metadata field to update.")
     task = get_task(data["task_id"])
     if task is None:
@@ -612,10 +610,9 @@ def update_metadata(request, data):
     for key in ("status", "severity", "blocked_reason"):
         if key in data and (not isinstance(data[key], str) or len(data[key]) > 20000):
             raise McpInputError(f"{key} must be a string of at most 20000 characters.")
-    work_type_id = integer(data["work_type_id"], "work_type_id") if "work_type_id" in data else task.work_type_id
     values = {key: data.get(key, getattr(task, key)) for key in ("status", "severity", "blocked_reason")}
     values.update(
-        work_type=work_type_id, version=integer(data["version"], "version", 0),
+        version=integer(data["version"], "version", 0),
         stage_version=integer(data["stage_version"], "stage_version", 0),
     )
     return call_view(request, task.pk, editing.set_task_metadata, values)
@@ -630,16 +627,6 @@ def relationship_types(request, data):
         "is_dependency": item.is_dependency,
         "inward_description": item.inward_description,
     } for item in items], **page_info})
-
-
-def list_work_types(request, data):
-    fields(data, set(), ("limit", "offset"))
-    limit, offset = page(data)
-    items, page_info = paged(WorkType.objects.order_by("title", "id"), limit, offset)
-    return JsonResponse({
-        "results": [{"id": item.pk, "title": item.title, "description": item.description} for item in items],
-        **page_info,
-    })
 
 
 def link_task(request, data):
@@ -791,7 +778,6 @@ OPERATIONS = {
     "update_task": update_task,
     "update_metadata": update_metadata,
     "relationship_types": relationship_types,
-    "list_work_types": list_work_types,
     "list_links": list_links,
     "link_task": link_task,
     "unlink_task": unlink_task,

@@ -4,7 +4,7 @@ from django.db.models import F
 from django.template.loader import render_to_string
 
 from .forms import SimilaritySettingsForm
-from .models import AcpEndpoint, AgentRun, Approval, DeferredTask, GateDecision, LinkType, PermissionRequest, RunEvent, SimilaritySettings, Task, TaskLink, WorkType
+from .models import AcpEndpoint, AgentRun, Approval, DeferredTask, GateDecision, LinkType, PermissionRequest, RunEvent, SimilaritySettings, Task, TaskLink
 from .similarity import settings_instance
 
 
@@ -46,27 +46,6 @@ class TaskAdmin(ReadOnlyModelAdmin):
 
     class Media:
         css = {"all": ("tasks/severity.css",)}
-
-
-@admin.register(WorkType)
-class WorkTypeAdmin(admin.ModelAdmin):
-    list_display = ("icon_preview", "title", "description", "is_default")
-    list_display_links = ("icon_preview", "title")
-    search_fields = ("title", "description")
-    ordering = ("title",)
-    readonly_fields = ("icon_preview", "is_default")
-
-    @admin.display(description="Icon")
-    def icon_preview(self, obj):
-        if not obj.pk:
-            return "-"
-        return render_to_string("tasks/components/work_type.html", {"work_type": obj})
-
-    def has_delete_permission(self, request, obj=None):
-        return super().has_delete_permission(request, obj) and not (obj and obj.is_default)
-
-    class Media:
-        css = {"all": ("tasks/work-type.css",)}
 
 
 @admin.register(SimilaritySettings)

@@ -10,7 +10,7 @@ import acp
 from flamethrower.rabbit_transport import WorkerUnavailableBeforeStart, connect_worker, open_worker
 from .agent_prompts import build_initial_prompt
 from .db import is_sqlite_busy
-from .models import AcpEndpoint, AgentRun, Task, WorkerPresence
+from .models import AcpEndpoint, AgentRun, RunEvent, Task, WorkerPresence
 
 
 class AcpUnavailable(Exception):
@@ -80,6 +80,8 @@ def create_run(task, **values):
             )
             run.initial_prompt = build_initial_prompt(run)
             run.save(update_fields=["initial_prompt"])
+            if run.brave_mode:
+                RunEvent.objects.create(run=run, kind="human brave mode", content="Brave Mode enabled for this run at creation.")
             return run
     except OperationalError as error:
         if is_sqlite_busy(error):
@@ -87,7 +89,7 @@ def create_run(task, **values):
         raise
 
 
-def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY):
+def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY, brave_mode=False):
     if mode not in AgentRun.ProjectMode.values:
         raise ValueError("Invalid project run mode.")
     with transaction.atomic():
@@ -99,7 +101,7 @@ def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode
             raise AcpUnavailable("No enabled ACP is configured.")
         run = AgentRun.objects.create(
             task=None, stage=AgentRun.PROJECT, task_version=0, request_snapshot=request_text,
-            plan_snapshot="", acp_endpoint=endpoint, project_mode=mode,
+            plan_snapshot="", acp_endpoint=endpoint, project_mode=mode, brave_mode=brave_mode,
             default_models_snapshot=(
                 default_model_snapshot(AgentRun.PROJECT, automatic_routing=endpoint is None)
                 if mode == AgentRun.ProjectMode.INQUIRY else None
@@ -107,6 +109,8 @@ def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode
         )
         run.initial_prompt = build_initial_prompt(run)
         run.save(update_fields=["initial_prompt"])
+        if run.brave_mode:
+            RunEvent.objects.create(run=run, kind="human brave mode", content="Human enabled Brave Mode when starting this project run.")
         return run
 
 
@@ -259,7 +263,7 @@ def check_endpoint_connection(endpoint):
     except WorkerUnavailableBeforeStart:
         raise
     except Exception as error:
-        mark_endpoint_checked(endpoint.pk, str(error))
+        mark_endpoint_checked(endpoint.pk, str(error) or type(error).__name__)
         raise
     mark_endpoint_checked(endpoint.pk)
     models, _ = session_models(session)

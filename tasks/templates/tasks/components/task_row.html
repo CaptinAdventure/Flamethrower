@@ -8,7 +8,6 @@
         {% endif %}
 >
     <td class="task-id">
-        {% include "tasks/components/work_type.html" with work_type=task.work_type only %}
         {% include "tasks/components/severity.html" with severity=task.severity only %}
         <a href="{% url 'task_detail' task.id %}" title="#{{ task.id }} {{ task.title }}" data-task-preview-trigger>
             #{{ task.id }}
@@ -29,7 +28,6 @@
         {% endif %}
         <div class="task-preview" data-task-preview role="tooltip" hidden>
             <div class="task-preview-heading">
-                {% include "tasks/components/work_type.html" with work_type=task.work_type only %}
                 <strong>#{{ task.id }} {{ task.title }}</strong>
             </div>
             <div class="task-preview-meta">

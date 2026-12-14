@@ -3,7 +3,7 @@ from django.db.models import F
 from django.utils import timezone
 
 from .acp import AcpUnavailable, create_run
-from .models import AgentRun, Approval, GateDecision, RunEvent, Task
+from .models import AgentQuestion, AgentRun, Approval, GateDecision, RunEvent, Task
 from .recommendations import developer_complete, final_agent_report, recommendation_evidence
 
 
@@ -142,7 +142,7 @@ def _launch(run):
         _pause(run.task_id, "The agent worker could not start. Inspect the error before continuing.")
 
 
-def continue_automatic_task(task_id):
+def continue_automatic_task(task_id, *, inherited_run_id=None):
     run_to_process = None
     run_to_launch = None
     with transaction.atomic():
@@ -194,6 +194,19 @@ def continue_automatic_task(task_id):
             _pause(task.pk, "The latest agent run was interrupted. Inspect and acknowledge it before continuing.")
             return
 
+        inherited_brave_mode = bool(
+            inherited_run_id and current_run and current_run.pk == inherited_run_id
+            and current_run.status == AgentRun.Status.COMPLETED
+            and current_run.task_version == task.version
+            and (
+                current_run.work_cycle == task.work_cycle
+                or (
+                    current_run.stage == Task.Stage.TESTING and task.stage == Task.Stage.DEVELOPER
+                    and current_run.work_cycle + 1 == task.work_cycle
+                )
+            )
+            and current_run.brave_mode
+        )
         if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
             return
         if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
@@ -206,6 +219,7 @@ def continue_automatic_task(task_id):
             run_values = {
                 "stage": task.stage, "task_version": task.version, "work_cycle": task.work_cycle,
                 "request_snapshot": f"{task.title}\n\n{task.request}", "plan_snapshot": task.plan,
+                "brave_mode": inherited_brave_mode,
             }
             try:
                 run_to_launch = create_run(task, **run_values)
@@ -236,6 +250,7 @@ def continue_automatic_task(task_id):
                         request_snapshot=f"{task.title}\n\n{task.request}",
                         plan_snapshot=task.plan,
                         context_snapshot=_run_context(task),
+                        brave_mode=inherited_brave_mode,
                     )
                 except AcpUnavailable as error:
                     _pause(task.pk, str(error))
@@ -374,7 +389,10 @@ def continue_automatic_run(run_id):
         if task.kind == Task.Kind.EPIC and task.stage == Task.Stage.TESTING:
             should_continue = retire_epic_testing(task)
         elif task.stage == Task.Stage.DEVELOPER:
-            if not developer_complete(final_agent_report(list(run.events.all()))["text"]):
+            if not (
+                    developer_complete(final_agent_report(list(run.events.all()))["text"])
+                    or run.questions.filter(outcome=AgentQuestion.Outcome.OVERRIDDEN).exists()
+            ):
                 _pause(task.pk, "The Developer run has no explicit completion signal. Inspect it before continuing.")
                 return
             should_continue = _advance_to_gate(task, Task.Stage.TESTING, is_return=True)
@@ -445,4 +463,4 @@ def continue_automatic_run(run_id):
             _pause(task.pk, "The workflow cannot continue from this task stage.")
 
     if should_continue:
-        continue_automatic_task(run.task_id)
+        continue_automatic_task(run.task_id, inherited_run_id=run.pk)

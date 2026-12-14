@@ -25,7 +25,7 @@ from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectC
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 EXPECTED_TOOLS = {
     "create_deferred_task", "search_task", "list_tasks", "get_running_tasks", "get_task", "get_task_text", "get_run", "get_run_error", "get_run_event",
-    "find_similar_tasks", "create_task", "update_task", "update_task_metadata", "list_work_types",
+    "find_similar_tasks", "create_task", "update_task", "update_task_metadata",
     "list_task_runs", "list_task_gate_decisions", "get_gate_text",
     "list_relationship_types", "list_task_links", "link_tasks", "unlink_tasks",
     "approve_task_request", "approve_task_plan", "accept_architect_plan", "record_task_gate",
@@ -104,6 +104,17 @@ class McpApiTests(TestCase):
         self.assertFalse(DeferredTask.objects.exists())
         with override_settings(LOCAL_API_TOKEN=""):
             self.assertEqual(self.post_json(url, payload, HTTP_AUTHORIZATION=f"Bearer {TOKEN}").status_code, 401)
+
+    def test_work_type_is_removed_from_api(self):
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {TOKEN}"}
+        response = self.client.get(f"/api/tasks/{self.source.pk}/", **headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("work_type", response.json())
+        self.assertNotIn("work_type_id", response.json())
+        self.assertEqual(self.client.get("/api/work-types/", **headers).status_code, 404)
+        self.assertEqual(self.post_json("/api/tasks/", {
+            "title": "New", "request": "Change", "work_type_id": 1,
+        }, **headers).status_code, 400)
 
     def test_health_proves_instance_without_disclosing_token(self):
         challenge = "x" * 32
@@ -419,7 +430,7 @@ class McpApiTests(TestCase):
             GateDecision.objects.create(task=self.source, task_version=0, stage="testing", result="passed", evidence="e" * 1500)
         for name, args in (("list_task_runs", {"task_id": self.source.pk}),
                            ("list_gate_decisions", {"task_id": self.source.pk}),
-                           ("list_work_types", {}), ("relationship_types", {})):
+                           ("relationship_types", {})):
             first = self.operation(name, limit=1, **args).json()
             second = self.operation(name, limit=1, offset=1, **args).json()
             self.assertTrue(first["has_more"])

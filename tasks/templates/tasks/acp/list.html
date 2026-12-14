@@ -10,7 +10,7 @@
     <section class="card">
         <h2>Discovered ACPs</h2>
         <p>Presence shows recent RabbitMQ connectivity, not Copilot readiness or run availability. Unknown workers cannot receive runs until you approve and enable them.
-            Approval enables the worker to receive runs.</p>
+            Approval enables the worker to receive runs. It also checks the worker's connection and advertised models when available.</p>
         <p role="note">Concurrent sessions on a worker share its checkout and may interfere with each other's file changes.</p>
 
         {% if not discovery_available %}<p role="alert">Discovery unavailable. Last-seen information may be stale.</p>{% endif %}

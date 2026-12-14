@@ -28,10 +28,23 @@ class ProjectQuestionForm(forms.Form):
         queryset=AcpEndpoint.objects.none(), required=False, empty_label="Automatic",
         label="ACP endpoint",
     )
+    brave_mode = forms.BooleanField(
+        required=False, label="Enable Brave Mode for this run",
+        help_text="Automatically allow permission requests, including commands, file access, and network operations.",
+    )
+    confirm_brave_mode = forms.BooleanField(
+        required=False, label="I understand Brave Mode bypasses permission prompts for this run",
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["endpoint"].queryset = AcpEndpoint.objects.filter(enabled=True)
+
+    def clean(self):
+        values = super().clean()
+        if values.get("brave_mode") and not values.get("confirm_brave_mode"):
+            self.add_error("confirm_brave_mode", "Confirm before enabling Brave Mode.")
+        return values
 
 
 @require_http_methods(["GET", "POST"])
@@ -42,6 +55,7 @@ def project_runs(request):
             run = create_project_run(
                 form.cleaned_data["question"], form.cleaned_data["endpoint"],
                 mode=form.cleaned_data["mode"] or AgentRun.ProjectMode.INQUIRY,
+                brave_mode=form.cleaned_data["brave_mode"],
             )
         except AcpUnavailable as error:
             form.add_error(None, str(error))

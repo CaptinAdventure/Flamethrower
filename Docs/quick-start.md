@@ -12,7 +12,9 @@ On each worker machine, install and sign in to Copilot CLI, and make sure
 `curl` is on PATH. Windows workers need a native executable such as
 `copilot.exe`, not a `.cmd` or `.bat` launcher.
 
-Use an existing RabbitMQ broker reachable from every machine. Configure a
+For a local-only setup, install and start Docker; the startup scripts can
+create a RabbitMQ container automatically. For multiple machines, use an
+existing RabbitMQ broker reachable from every machine. Configure a
 dedicated virtual host for this project and accounts with access to its queues.
 Use TLS (`amqps://`); see [RabbitMQ workers](workers.md)
 for broker permissions and certificate requirements.
@@ -34,6 +36,23 @@ the first argument:
 bash ./run-flamethrower-ui.sh "/path/to/project"
 ```
 
+For a local Docker broker, add `--rabbit` on either platform (PowerShell also
+accepts `-Rabbit`):
+
+```text
+bash ./run-flamethrower-ui.sh --rabbit "/path/to/project"
+.\Run-FlamethrowerUI.ps1 --rabbit "C:\path\to\project"
+```
+
+Docker must be running and able to obtain the `rabbitmq:4-alpine` image. The
+UI scripts create or reuse a
+project-specific container, wait for it to accept connections, and save its
+generated credentials in `.flamethrower/.amqpconnection`. The broker binds to
+localhost only and cannot serve remote workers. It remains running when the
+script exits. If a different connection file already exists, preserve or remove
+it before using this flag; the script will not overwrite it. Docker container
+configuration also contains the broker credentials.
+
 The script creates `.venv` if needed and installs Flamethrower if its import
 check fails. You do not need to activate the environment. If you omit the
 project argument, it uses your current working directory, not the script's
@@ -44,7 +63,7 @@ before starting the worker or UI. A migration failure aborts startup. Migrations
 use the application lock, so stop an existing instance for that project first.
 Direct launcher startup also applies migrations before serving requests.
 
-On the first run, enter the RabbitMQ connection string when prompted.
+Without `--rabbit`, enter the RabbitMQ connection string when prompted on the first run.
 The URL has the form
 `amqps://<user>:<password>@<broker>:5671/<project-vhost>`.
 URL-encode credential and virtual-host components when needed. Use the same

@@ -37,6 +37,9 @@ class TaskSearchTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "No active tasks")
+        self.assertContains(response, "No finished or abandoned tasks")
+        self.assertContains(response, "<thead>", count=1)
+        self.assertContains(response, "<tbody>", count=2)
 
     def test_search_shows_empty_message(self):
         Task.objects.create(title="Unfinished export", request="request")
@@ -45,6 +48,7 @@ class TaskSearchTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "No matching active tasks")
+        self.assertContains(response, "No matching finished or abandoned tasks")
 
     def test_task_list_keeps_board_and_quick_task_without_acp_card(self):
         response = self.client.get(reverse("task_list"))
@@ -372,8 +376,11 @@ class TaskIndexTests(TestCase):
         self.assertEqual(response.context["items"][0]["attention"], "Permission required")
         self.assertContains(response, 'class="summary-task-row stage-review ')
         self.assertContains(response, 'class="summary-task-row stage-finished ')
-        self.assertContains(response, 'aria-label="Finished and abandoned tasks"')
-        self.assertContains(response, "<thead>", count=2)
+        self.assertContains(response, 'aria-label="Top-level tasks"')
+        self.assertContains(response, "<thead>", count=1)
+        self.assertContains(response, "<tbody>", count=2)
+        self.assertContains(response, '<th scope="rowgroup" colspan="5">Active tasks</th>', html=True)
+        self.assertContains(response, '<th scope="rowgroup" colspan="5">Finished and abandoned tasks</th>', html=True)
         self.assertNotContains(response, 'class="child-count"')
         self.assertNotContains(response, f'Move task #{finished.pk} up')
         self.assertNotContains(response, f'Move task #{abandoned.pk} up')
@@ -406,13 +413,13 @@ class TaskIndexTests(TestCase):
                     page = self.client.get(reverse("task_list"), {"q": "work", "sort": column, "direction": direction})
                     self.assertEqual([item["task"].pk for item in page.context["active_items"]], [task.pk for task in order])
                     self.assertEqual([item["task"].pk for item in page.context["closed_items"]], [closed.pk])
-                    self.assertContains(page, f'aria-sort="{"ascending" if direction == "asc" else "descending"}"', count=2)
+                    self.assertContains(page, f'aria-sort="{"ascending" if direction == "asc" else "descending"}"', count=1)
                     self.assertNotContains(page, "data-priority-row")
                     next_direction = "desc" if direction == "asc" else "asc"
                     self.assertContains(page, f"?sort={column}&amp;direction={next_direction}&amp;q=work")
         page = self.client.get(reverse("task_list"), {"sort": "title"})
         html = page.content.decode()
-        active_table, closed_table = html.split('<h2>Finished and abandoned tasks</h2>', 1)
+        active_table, closed_table = html.split('<th scope="rowgroup" colspan="5">Finished and abandoned tasks</th>', 1)
         self.assertLess(active_table.index("Alpha work"), active_table.index("Beta work"))
         self.assertNotIn("Closed work", active_table)
         self.assertIn("Closed work", closed_table)

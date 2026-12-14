@@ -8,7 +8,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .detail import task_link_context
 from ..forms import LinkedTaskCreateForm, TaskLinkForm
 from ..models import DismissedSuggestion, LinkType, Task, TaskLink
-from ..similarity import settings_instance, suggestions, valid_embedding
+from ..similarity import settings_instance, suggestions
 
 
 @xframe_options_sameorigin
@@ -92,22 +92,6 @@ def retry_indexing(request, task_id):
         relates_indexing=Task.IndexingStatus.PENDING, indexing_revision=F("indexing_revision") + 1,
         indexing_error="", embedding=None,
     )
-    return redirect("task_detail", task_id=task_id)
-
-
-@require_POST
-def retry_work_type_suggestion(request, task_id):
-    task = get_object_or_404(Task, pk=task_id)
-    pending = Task.objects.filter(
-        pk=task_id, relates_indexing=Task.IndexingStatus.DONE, indexing_revision=task.indexing_revision,
-    ).exclude(work_type_suggestion_error="")
-    values = {"work_type_suggestion_signature": "", "work_type_suggestion_error": "", "suggested_work_type": None}
-    if not valid_embedding(task.embedding):
-        values.update(
-            relates_indexing=Task.IndexingStatus.PENDING, indexing_revision=F("indexing_revision") + 1,
-            indexing_error="", embedding=None,
-        )
-    pending.update(**values)
     return redirect("task_detail", task_id=task_id)
 
 

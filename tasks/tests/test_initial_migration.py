@@ -1,17 +1,89 @@
-from django.test import TestCase
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 
-from ..models import AcpEndpoint, LinkType, RepositorySettings, WorkType
+from django.test import SimpleTestCase, TestCase
+
+from ..models import AcpEndpoint, LinkType, RepositorySettings
+
+
+class WorkTypeRemovalMigrationTests(SimpleTestCase):
+    def test_existing_tasks_runs_and_links_survive_removal(self):
+        script = """
+import django
+django.setup()
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+
+old = ('tasks', '0035_agentquestion_completion_override')
+new = ('tasks', '0036_remove_work_types')
+executor = MigrationExecutor(connection)
+executor.migrate([old])
+apps = executor.loader.project_state([old]).apps
+Task = apps.get_model('tasks', 'Task')
+WorkType = apps.get_model('tasks', 'WorkType')
+Run = apps.get_model('tasks', 'AgentRun')
+Link = apps.get_model('tasks', 'TaskLink')
+LinkType = apps.get_model('tasks', 'LinkType')
+work_type = WorkType.objects.get(title='Bug')
+first = Task.objects.create(title='Existing task', request='Keep this', work_type=work_type, severity='critical')
+second = Task.objects.create(title='Other', request='Keep this too', work_type=work_type)
+Link.objects.create(source=first, target=second, link_type=LinkType.objects.get(name='Relates'))
+Run.objects.create(task=first, task_version=first.version, request_snapshot='Keep this', plan_snapshot='')
+executor = MigrationExecutor(connection)
+executor.migrate([new])
+apps = executor.loader.project_state([new]).apps
+Task = apps.get_model('tasks', 'Task')
+assert Task.objects.get(pk=first.pk).severity == 'critical'
+assert Task.objects.get(pk=first.pk).request == 'Keep this'
+assert apps.get_model('tasks', 'TaskLink').objects.filter(source_id=first.pk, target_id=second.pk).exists()
+assert apps.get_model('tasks', 'AgentRun').objects.filter(task_id=first.pk).exists()
+assert 'tasks_worktype' not in connection.introspection.table_names()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / ".flamethrower").mkdir()
+            env = {**os.environ, "DJANGO_SETTINGS_MODULE": "flamethrower.settings", "FLAMETHROWER_PROJECT": directory}
+            result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_brave_mode_migrates_only_active_runs(self):
+        script = """
+import django
+django.setup()
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+
+old = ('tasks', '0036_remove_work_types')
+new = ('tasks', '0037_run_brave_mode')
+executor = MigrationExecutor(connection)
+executor.migrate([old])
+apps = executor.loader.project_state([old]).apps
+Task = apps.get_model('tasks', 'Task')
+Run = apps.get_model('tasks', 'AgentRun')
+task = Task.objects.create(title='Existing task', request='r', brave_mode=True)
+active = Run.objects.create(task=task, task_version=0, status='waiting')
+done = Run.objects.create(task=task, task_version=0, status='completed')
+cancelled = Run.objects.create(task=task, task_version=0, status='running', cancel_requested=True)
+project = Run.objects.create(stage='project', task_version=0, status='running')
+executor = MigrationExecutor(connection)
+executor.migrate([new])
+Run = executor.loader.project_state([new]).apps.get_model('tasks', 'AgentRun')
+assert Run.objects.get(pk=active.pk).brave_mode
+assert not Run.objects.get(pk=done.pk).brave_mode
+assert not Run.objects.get(pk=cancelled.pk).brave_mode
+assert not Run.objects.get(pk=project.pk).brave_mode
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / ".flamethrower").mkdir()
+            env = {**os.environ, "DJANGO_SETTINGS_MODULE": "flamethrower.settings", "FLAMETHROWER_PROJECT": directory}
+            result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class InitialDataTests(TestCase):
-    def test_default_work_types_and_settings_are_available(self):
-        self.assertEqual(
-            list(WorkType.objects.order_by("id").values_list("title", flat=True)),
-            ["Bug", "Enabler", "Story", "Improvement", "Task", "Sub-task",
-             "Test", "Test Plan", "Test Execution", "Event"],
-        )
-        self.assertFalse(WorkType.objects.filter(description="").exists())
-        self.assertEqual(WorkType.objects.get(is_default=True).title, "Task")
+    def test_default_settings_are_available(self):
         self.assertEqual(LinkType.objects.count(), 4)
         self.assertTrue(RepositorySettings.objects.filter(pk=1).exists())
         self.assertIn({"server": "flamethrower", "tool": None}, RepositorySettings.objects.get(pk=1).allowed_mcp_tools)

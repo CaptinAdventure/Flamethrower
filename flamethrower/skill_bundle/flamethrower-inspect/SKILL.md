@@ -36,7 +36,6 @@ marked `?` are optional query parameters; omit absent values. Lists accept `limi
 | `/api/tasks/{task_id}/architect-checks/{check_id}/text/`           | `field`, `limit?`, `offset?`; see fields below                                                           |
 | `/api/tasks/{task_id}/similar-tasks/`                              | Pagination; includes indexing status                                                                     |
 | `/api/relationship-types/`                                         | Pagination; IDs and outward/inward descriptions                                                          |
-| `/api/work-types/`                                                 | Pagination                                                                                               |
 | `/api/tasks/{task_id}/links/`                                      | Pagination                                                                                               |
 
 For check text, `field` is `question`, `context`, `decision_note` (also provide `decision_id`), `investigation_direction`, or `investigation_answer` (both require the

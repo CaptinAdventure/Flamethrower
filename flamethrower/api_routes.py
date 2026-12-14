@@ -33,7 +33,6 @@ RESOURCES = (
     ("architect_plan_acceptance", "tasks/{task_id}/architect-plan-acceptance/", {"POST": "accept_plan"}),
     ("external_work_proposals", "tasks/{task_id}/external-work-proposals/", {"POST": "propose_external_work"}),
     ("relationship_types", "relationship-types/", {"GET": "relationship_types"}),
-    ("work_types", "work-types/", {"GET": "list_work_types"}),
 )
 
 

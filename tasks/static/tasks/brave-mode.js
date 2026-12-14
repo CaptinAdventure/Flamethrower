@@ -7,7 +7,7 @@
         const dialog = form.closest("#brave-mode-settings").querySelector("[data-brave-mode-dialog]");
         if (typeof dialog.showModal === "function") {
             dialog.showModal();
-        } else if (window.confirm("Enable Brave Mode for this task and all its children? All permission prompts, including pending prompts, will be allowed without asking you.")) {
+        } else if (window.confirm("Enable Brave Mode for this run? Permission prompts, including pending prompts, will be allowed without asking you. Directly automatic task continuations inherit this setting.")) {
             form.elements.confirmed.value = "true";
             form.requestSubmit();
         }

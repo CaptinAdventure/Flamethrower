@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
-# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: ./run-flamethrower-ui.sh [project-path]
+# Starts the Flamethrower launcher UI plus a worker for the same project; the worker stops when the UI exits. Usage: ./run-flamethrower-ui.sh [--rabbit] [project-path]
 set -euo pipefail
 
+rabbit=0
+arguments=()
+for argument in "$@"; do
+    if [ "$argument" = "--rabbit" ]; then rabbit=1; else arguments+=("$argument"); fi
+done
+set -- ${arguments[@]+"${arguments[@]}"}
+if [ "$#" -gt 1 ]; then
+    echo "Usage: $0 [--rabbit] [project-path]" >&2
+    exit 1
+fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project="$(cd "${1:-$PWD}" && pwd)"
 
@@ -30,6 +40,9 @@ fi
 if [ ! -e "$connection_file" ] && [ -f "$project/.amqpconnection" ] && [ ! -L "$project/.amqpconnection" ]; then
     mv "$project/.amqpconnection" "$connection_file"
     chmod 600 "$connection_file"
+fi
+if [ "$rabbit" -eq 1 ]; then
+    "$venv_python" -m flamethrower.local_rabbit --project "$project"
 fi
 url=""
 [ -f "$connection_file" ] && url="$(tr -d '\r\n' < "$connection_file")"

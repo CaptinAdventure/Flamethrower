@@ -9,7 +9,7 @@ from django.views.decorators.http import require_POST
 
 from ..db import is_sqlite_busy
 from ..forms import StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm
-from ..models import AcpEndpoint, Task, WorkerPresence
+from ..models import AcpEndpoint, AgentRun, RunEvent, Task, WorkerPresence
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ def task_settings_context(task, *, metadata_form=None, acp_form=None, model_form
         "settings_metadata_form": metadata_form if metadata_form is not None else TaskMetadataForm(
             task=task, initial={
                 "status": task.status, "severity": task.severity,
-                "work_type": task.work_type_id, "blocked_reason": task.blocked_reason,
+                "blocked_reason": task.blocked_reason,
             }, auto_id="settings_%s",
         ),
         "settings_acp_form": acp_form if acp_form is not None else TaskAcpForm(instance=task, auto_id="acp_%s"),
@@ -143,7 +143,7 @@ def set_task_acp(request, task_id):
 
 
 @require_POST
-def set_brave_mode(request, task_id):
+def set_brave_mode(request, run_id):
     enabled = request.POST.get("enabled")
     previous = request.POST.get("previous")
     if enabled not in ("true", "false") or previous not in ("true", "false"):
@@ -154,25 +154,32 @@ def set_brave_mode(request, task_id):
         with transaction.atomic():
             if connection.vendor == "sqlite":
                 # Acquire the write lock before reading, so SQLite can wait for another writer.
-                Task.objects.filter(pk=task_id).update(brave_mode=F("brave_mode"))
-            task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
-            task.refresh_from_db(fields=["brave_mode"])
-            if task.brave_mode != (previous == "true"):
+                AgentRun.objects.filter(pk=run_id).update(brave_mode=F("brave_mode"))
+            run = get_object_or_404(AgentRun.objects.select_for_update(), pk=run_id)
+            if (
+                    run.status not in AgentRun.ACTIVE or run.cancel_requested
+                    or (run.task_id and run.task.runs.first().pk != run.pk)
+            ):
+                return render(request, "tasks/error.html", {"message": "This run is no longer available."}, status=409)
+            if run.brave_mode != (previous == "true"):
                 return render(request, "tasks/error.html", {
-                    "message": "Brave Mode changed. Reload the task settings before trying again.",
+                    "message": "Brave Mode changed. Reload the run before trying again.",
                 }, status=409)
-            affected = {task.pk}
-            children = [task.pk]
-            while children:
-                children = list(Task.objects.filter(parent_id__in=children).exclude(pk__in=affected).values_list("pk", flat=True))
-                affected.update(children)
-            Task.objects.filter(pk__in=affected).update(brave_mode=enabled == "true", updated_at=timezone.now())
+            if run.brave_mode != (enabled == "true"):
+                run.brave_mode = enabled == "true"
+                run.save(update_fields=["brave_mode"])
+                RunEvent.objects.create(
+                    run=run, kind="human brave mode",
+                    content=f"Human {'enabled' if run.brave_mode else 'disabled'} Brave Mode for this run.",
+                )
     except OperationalError as error:
         if not is_sqlite_busy(error):
             raise
-        logger.warning("Database busy while changing Brave Mode for task %s", task_id)
+        logger.warning("Database busy while changing Brave Mode for run %s", run_id)
         return render(request, "tasks/error.html", {
             "message": "The database is busy. Brave Mode was not changed; reload and try again.",
         }, status=503)
-    messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this task and its children.")
-    return redirect(reverse("task_detail", args=[task.pk]) + "#settings")
+    messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this run.")
+    if run.task_id:
+        return redirect(reverse("task_detail", args=[run.task_id]) + "#settings")
+    return redirect("project_run_detail", run_id=run.pk)
