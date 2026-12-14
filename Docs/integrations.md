@@ -62,9 +62,10 @@ Managed task agents receive instructions for the curl-based helper. Workers
 also attach a `flamethrower` MCP server to every ACP session, pointed at the
 worker's project and its per-session gateway; it overrides any global MCP entry
 with the same name (for Copilot, through `--additional-mcp-config`). Through
-that gateway, project-wide task information is read-only and conversation
-writes are limited to the run's own task and its direct parent Epic, if any.
-Child agents are instructed to coordinate shared files in the Epic conversation;
+that gateway, managed agents can read project-wide task information and join,
+read, and write conversations on any project task.
+Developer agents are instructed to discover other running work and coordinate
+shared files through task conversations; child agents also use the Epic conversation.
 this is not a lock and cannot guarantee agents avoid conflicting edits. An explicitly selected
 project planning run can create Ready work, approve its request and plan, edit
 task content, and create links. It can approve only work created in that run;
@@ -108,7 +109,13 @@ Alternatively, run the script directly with the project's Python environment:
 set `command` to `/absolute/path/to/Flamethrower/.venv/bin/python` and `args` to
 `["/absolute/path/to/Flamethrower/flamethrower/mcp_stdio.py"]`.
 
-`search_task` searches titles, requests and plans. `list_tasks`, `get_task`,
+`search_task` searches titles, requests and plans. `get_running_tasks` lists
+executing project and task runs, including runs starting, waiting, or being
+cancelled. It identifies the current managed run and returns task IDs and titles
+for coordination; queued and interrupted runs are not included. Results are
+snapshots of runs managed by this Flamethrower project, not file locks or a
+guarantee that no external agent or other process is editing.
+`list_tasks`, `get_task`,
 `get_task_text`, `list_task_runs`, `get_run`, `get_run_error`, `get_run_event`,
 `list_task_gate_decisions`, `get_gate_text`, and `find_similar_tasks` expose
 task and run information. Paginated calls return `offset` and `has_more`, and truncated event or gate
@@ -154,9 +161,8 @@ that task when supplied. Standalone MCP calls do not require an originating run.
 Managed task runs may use this tool too: the source is automatically their
 current task, and any supplied `source_task_id` must match it. Their drafts are
 attributed to that run and share its 20-draft limit with structured reports.
-Cancelled, completed, or stale runs cannot create drafts; other managed task
-writes remain restricted to the run's conversation and its direct parent Epic's
-conversation, if any. Search before
+Cancelled, completed, or stale runs cannot create drafts. Managed agents can
+write to any task conversation; other task mutations remain restricted. Search before
 creating or retrying, especially if a connection error leaves the result
 unknown; submitting the same discovery through MCP and a structured report can
 create duplicates.

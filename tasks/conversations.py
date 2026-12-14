@@ -16,7 +16,7 @@ def conversation_instructions(task_id):
         "From the worker's local project root run "
         "`python -m flamethrower.api_client --project . METHOD /api/...`. "
         "The worker supplies its gateway automatically through FLAMETHROWER_API_CONNECTION. "
-        "Managed runs can use their task's conversation and, for an epic child, its parent epic's conversation. "
+        "Managed runs can use conversations on any project task. "
         "Do not copy server credentials or runtime files between machines. "
         "Use POST /api/tasks/{task_id}/participants/ with {} to obtain a nickname; "
         "POST /api/tasks/{task_id}/comments/read/ with {\"nickname\":\"...\"} to read; "

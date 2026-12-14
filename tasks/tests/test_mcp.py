@@ -24,7 +24,7 @@ from ..models import AcpEndpoint, AgentRun, Approval, ArchitectCheck, ArchitectC
 
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 EXPECTED_TOOLS = {
-    "create_deferred_task", "search_task", "list_tasks", "get_task", "get_task_text", "get_run", "get_run_error", "get_run_event",
+    "create_deferred_task", "search_task", "list_tasks", "get_running_tasks", "get_task", "get_task_text", "get_run", "get_run_error", "get_run_event",
     "find_similar_tasks", "create_task", "update_task", "update_task_metadata", "list_work_types",
     "list_task_runs", "list_task_gate_decisions", "get_gate_text",
     "list_relationship_types", "list_task_links", "link_tasks", "unlink_tasks",
@@ -209,6 +209,41 @@ class McpApiTests(TestCase):
         self.assertIn(child.pk, {first["results"][0]["id"], second["results"][0]["id"]})
         self.assertEqual(self.operation("list_tasks", parent_id="bad").status_code, 400)
         self.assertEqual(self.operation("list_tasks", kind="bad").status_code, 400)
+
+    def test_running_tasks_include_executing_runs_and_project_sessions(self):
+        runs = []
+        for status in AgentRun.Status.values:
+            runs.append(AgentRun.objects.create(
+                task=self.source, task_version=0, status=status,
+                request_snapshot="r", plan_snapshot="p", cancel_requested=status == AgentRun.Status.RUNNING,
+            ))
+        project = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, task_version=0, status=AgentRun.Status.RUNNING,
+            request_snapshot="project work", plan_snapshot="",
+        )
+        results = []
+        offset = 0
+        while True:
+            response = self.operation("get_running_tasks", limit=2, offset=offset)
+            self.assertEqual(response.status_code, 200)
+            data = response.json()
+            results.extend(data["results"])
+            if not data["has_more"]:
+                break
+            offset += 2
+        self.assertEqual(
+            {item["id"] for item in results},
+            {run.pk for run in runs if run.status in AgentRun.EXECUTING} | {project.pk},
+        )
+        task_run = next(item for item in results if item["status"] == AgentRun.Status.RUNNING and item["task_id"])
+        self.assertEqual((task_run["task_id"], task_run["task_title"]), (self.source.pk, self.source.title))
+        self.assertTrue(task_run["cancel_requested"])
+        self.assertIsNone(task_run["is_current_run"])
+        project_run = next(item for item in results if item["id"] == project.pk)
+        self.assertIsNone(project_run["task_id"])
+        self.assertEqual(project_run["request"], "project work")
+        self.assertEqual(self.operation("get_running_tasks", limit=0).status_code, 400)
+        self.assertEqual(self.operation("get_running_tasks", offset=-1).status_code, 400)
 
     def test_edit_rejects_run_started_after_initial_activity_check(self):
         original_is_valid = TaskForm.is_valid
@@ -642,6 +677,9 @@ main()
                             await session.initialize()
                             tools = await session.list_tools()
                             self.assertEqual({tool.name for tool in tools.tools}, EXPECTED_TOOLS)
+                            running = await session.call_tool("get_running_tasks", {"limit": 1})
+                            self.assertFalse(running.isError)
+                            self.assertEqual(json.loads(running.content[0].text)["results"], [])
                             result = await session.call_tool("get_task", {"task_id": skill_task["id"]})
                             self.assertFalse(result.isError)
                             self.assertEqual(json.loads(result.content[0].text)["title"], "Skill task")

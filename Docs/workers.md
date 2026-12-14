@@ -231,8 +231,9 @@ it, verifies the local checkout identity, and relays permitted operations
 through RabbitMQ. No launcher API credential or runtime record is copied.
 Active runs can search and read tasks across the project, including plans,
 unapproved Architect proposals, links, runs, decisions, and conversations.
-Conversation writes are limited to the current run's task and its direct parent
-Epic, if any; other task
+They can join and write conversations on any task and use `get_running_tasks`
+or `GET /api/tasks/running/` to discover executing work. The results are a
+snapshot, not a file lock; other task
 mutations, approvals, and permission changes are not exposed through this
 gateway. It is unavailable after the run disconnects.
 Nicknames remain public identifiers, not authentication.

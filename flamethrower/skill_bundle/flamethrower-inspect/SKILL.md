@@ -14,6 +14,7 @@ marked `?` are optional query parameters; omit absent values. Lists accept `limi
 |--------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
 | `/api/`                                                            | Discover resources and methods                                                                           |
 | `/api/tasks/`                                                      | `status?`, `stage?`, pagination                                                                          |
+| `/api/tasks/running/`                                              | Executing task and project runs, including waiting and cancellation-requested runs; pagination           |
 | `/api/tasks/search/`                                               | `query` (1-200 characters), pagination; searches titles, requests and plans                              |
 | `/api/tasks/{task_id}/`                                            | Task, versions, recent runs, decisions, links, current Architect proposal                                |
 | `/api/tasks/{task_id}/comments/`                                   | Paginated conversation history and read receipts (GET); post a comment (POST)                            |
@@ -45,6 +46,7 @@ actor when absent. Gate decisions separately include `recorded_by` and `automati
 
 Text reads page by character offsets (limit up to 20,000); other lists page by item. Read truncated content before making decisions, and compare task versions or proposal
 hashes across pages if content may have changed.
+Running work is a snapshot, not a file lock; queued and interrupted runs are not listed.
 
 ## Task conversations
 

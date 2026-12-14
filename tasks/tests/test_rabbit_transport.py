@@ -278,13 +278,26 @@ class RabbitConversationTests(TestCase):
                 self.assertEqual(result["content"], text[3:8])
                 self.assertTrue(result["has_more"])
 
-    def test_project_run_can_read_but_cannot_write_conversations(self):
+    def test_project_run_can_use_task_conversations(self):
         self.run.task = None
         self.run.stage = AgentRun.PROJECT
         self.run.save(update_fields=["task", "stage"])
         self.assertEqual(self.operation("get_task", task_id=self.task.pk)[0], 200)
-        self.assertEqual(self.call("POST", "participants/", {})[0], 403)
+        self.assertEqual(self.call("POST", "participants/", {})[0], 200)
         self.assertEqual(self.operation("create_deferred_task", title="Later", request="Separate work")[0], 403)
+
+    def test_running_tasks_are_visible_to_managed_agents_with_current_run_identity(self):
+        other = Task.objects.create(title="Other", request="r")
+        run = AgentRun.objects.create(
+            task=other, stage=other.stage, task_version=other.version,
+            status=AgentRun.Status.WAITING, request_snapshot="r", plan_snapshot="p",
+        )
+        status, data = self.operation("get_running_tasks")
+        self.assertEqual(status, 200)
+        found = {item["id"]: item for item in data["results"]}
+        self.assertTrue(found[self.run.pk]["is_current_run"])
+        self.assertFalse(found[run.pk]["is_current_run"])
+        self.assertEqual(found[run.pk]["task_title"], "Other")
 
     def test_managed_mcp_can_create_reviewable_drafts_for_its_current_task(self):
         before = (self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state)
@@ -512,7 +525,7 @@ class RabbitConversationTests(TestCase):
         })
         self.assertEqual((reused["run_id"], reused["is_current_run"]), (later.pk, True))
 
-    def test_epic_conversation_access_is_limited_to_direct_parent(self):
+    def test_conversation_access_extends_to_all_tasks(self):
         grandparent = Task.objects.create(title="Grandparent", request="r", kind=Task.Kind.EPIC)
         epic = Task.objects.create(title="Epic", request="r", kind=Task.Kind.EPIC, parent=grandparent)
         sibling = Task.objects.create(title="Sibling", request="r", parent=epic)
@@ -521,7 +534,16 @@ class RabbitConversationTests(TestCase):
         self.task.save(update_fields=["parent"])
         for other in (grandparent, sibling, other_epic):
             with self.subTest(task=other.pk):
-                self.assertEqual(self.operation("join_conversation", task_id=other.pk)[0], 403)
+                status, joined = self.operation("join_conversation", task_id=other.pk)
+                self.assertEqual(status, 200)
+                status, message = self.operation(
+                    "post_comment", task_id=other.pk, nickname=joined["nickname"], subject="Files", body="Coordinating",
+                )
+                self.assertEqual(status, 201)
+                self.assertEqual(message["run_id"], self.run.pk)
+                status, received = self.operation("read_comments", task_id=other.pk, nickname=joined["nickname"])
+                self.assertEqual(status, 200)
+                self.assertEqual(received["results"][0]["id"], message["id"])
         self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 200)
         for endpoint, payload, expected in (
                 (f"/api/tasks/{epic.pk}/comments/", {"task_id": sibling.pk}, 400),
@@ -537,12 +559,12 @@ class RabbitConversationTests(TestCase):
         self.run.save(update_fields=["cancel_requested"])
         self.task.parent = sibling
         self.task.save(update_fields=["parent"])
-        self.assertEqual(self.operation("join_conversation", task_id=sibling.pk)[0], 403)
-        self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 403)
+        self.assertEqual(self.operation("join_conversation", task_id=sibling.pk)[0], 200)
+        self.assertEqual(self.operation("join_conversation", task_id=epic.pk)[0], 200)
+        self.assertEqual(self.operation("join_conversation", task_id=999999)[0], 404)
 
     def test_gateway_rejects_other_tasks_mutations_and_inactive_runs(self):
         for endpoint in (
-                f"/api/tasks/{self.task.pk + 1}/comments/",
                 f"/api/tasks/{self.task.pk}/request-approval/",
                 "http://example.test/api/tasks/1/comments/",
         ):

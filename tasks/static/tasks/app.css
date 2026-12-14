@@ -1247,6 +1247,10 @@ tbody > tr:hover > :is(td, th) {
     white-space: nowrap;
 }
 
+.task-kind .muted, .task-kind-secondary {
+    font-size: .8rem;
+}
+
 .summary-task-row .task-summary {
     width: 100%;
     min-width: 10rem;

@@ -1,4 +1,4 @@
-"""Project-wide reads, task and parent-epic conversations, and unapproved deferred drafts."""
+"""Project-wide reads and conversations, plus restricted task mutations."""
 
 import json
 import re
@@ -15,7 +15,7 @@ from .mcp_tasks import McpInputError
 from .models import AgentRun, LinkType, RunEvent, Task
 
 READ_OPERATIONS = frozenset({
-    "search_task", "list_tasks", "get_task", "get_task_text", "list_task_runs",
+    "search_task", "list_tasks", "get_running_tasks", "get_task", "get_task_text", "list_task_runs",
     "get_run", "get_run_error", "get_run_event", "list_task_decisions",
     "get_task_decision_text", "list_gate_decisions", "get_gate_text",
     "list_architect_checks", "get_architect_check", "list_architect_check_decisions",
@@ -167,13 +167,10 @@ def conversation_request(run_id, message):
             return response.status_code, body
 
     match = re.fullmatch(r"/api/tasks/([1-9][0-9]*)/(participants/|comments/|comments/read/)", parts.path)
-    allowed_tasks = {run.task_id}
-    if task and task.parent_id and task.parent.kind == Task.Kind.EPIC:
-        allowed_tasks.add(task.parent_id)
-    if not match or int(match[1]) not in allowed_tasks:
+    if not match:
         return 403, {"error": (
-            "Managed agents can read project tasks; writes are limited to this run's task and parent epic "
-            "conversations and unapproved deferred drafts."
+            "Managed agents can read project tasks and use project task conversations; "
+            "other writes are restricted."
         )}
     operations = {
         ("POST", "participants/"): conversations.join,

@@ -198,6 +198,15 @@ def list_tasks(limit: int = 20, offset: int = 0, status: str | None = None, stag
 
 
 @server.tool()
+def get_running_tasks(limit: int = 20, offset: int = 0) -> dict:
+    """List executing agent runs across the project, including project runs; paginate with offset and has_more.
+
+    Starting and waiting runs and cancellation requests are included. Results are a snapshot, not a file lock.
+    """
+    return task_operation("get_running_tasks", limit=limit, offset=offset)
+
+
+@server.tool()
 def get_task(task_id: int) -> dict:
     """Get a task, revisions, recent runs and gate decisions, links, and any current Architect proposal."""
     return task_operation("get_task", task_id=task_id)

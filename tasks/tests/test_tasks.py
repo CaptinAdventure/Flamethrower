@@ -326,7 +326,7 @@ class TaskIndexTests(TestCase):
         page = self.client.get(reverse("task_list"))
         self.assertContains(
             page,
-            f'<td class="task-kind">{task.get_kind_display()}<div class="muted">{task.get_stage_display()}</div></td>',
+            f'<td class="task-kind">{task.get_stage_display()}<div class="muted">{task.get_kind_display()}</div></td>',
             html=True,
         )
         self.assertNotContains(page, 'class="task-row-stage"')
@@ -334,7 +334,7 @@ class TaskIndexTests(TestCase):
         self.assertContains(page, "?sort=stage&amp;direction=asc")
         for column in ("kind", "stage"):
             page = self.client.get(reverse("task_list"), {"sort": column})
-            self.assertContains(page, f'aria-label="Kind and stage, sorted by {column} ascending"')
+            self.assertContains(page, f'aria-label="Stage and kind, sorted by {column} ascending"')
 
     def test_top_level_tasks_do_not_show_child_status_counts(self):
         epic = Task.objects.create(title="Epic", request="request", kind=Task.Kind.EPIC)

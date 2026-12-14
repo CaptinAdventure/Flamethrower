@@ -4,6 +4,7 @@ from urllib.parse import urlencode
 RESOURCES = (
     ("task_search", "tasks/search/", {"GET": "search_task"}),
     ("deferred_tasks", "tasks/deferred/", {"POST": "create_deferred_task"}),
+    ("running_tasks", "tasks/running/", {"GET": "get_running_tasks"}),
     ("tasks", "tasks/", {"GET": "list_tasks", "POST": "create_task"}),
     ("task", "tasks/{task_id}/", {"GET": "get_task", "PATCH": "update_task"}),
     ("task_comments", "tasks/{task_id}/comments/", {"GET": "list_comments", "POST": "post_comment"}),

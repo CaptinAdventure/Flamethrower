@@ -176,6 +176,34 @@ def list_tasks(request, data):
     return JsonResponse({"results": results, **page_info})
 
 
+def get_running_tasks(request, data):
+    fields(data, set(), ("limit", "offset"))
+    limit, offset = page(data)
+    runs, page_info = paged(
+        AgentRun.objects.filter(status__in=AgentRun.EXECUTING).select_related("task").order_by("-id"),
+        limit, offset,
+    )
+    current_run = getattr(request, "_managed_run", None)
+    results = []
+    for run in runs:
+        task = run.task
+        item = {
+            **run_data(run), "task_id": run.task_id,
+            "task_title": task.title if task else None,
+            "parent_id": task.parent_id if task else None,
+            "cancel_requested": run.cancel_requested,
+            "is_current_run": run.pk == current_run.pk if current_run else None,
+        }
+        if task is None:
+            item.update({
+                "project_mode": run.project_mode,
+                "request": run.request_snapshot[:1000],
+                "request_truncated": len(run.request_snapshot) > 1000,
+            })
+        results.append(item)
+    return JsonResponse({"results": results, **page_info})
+
+
 def read_task(request, data):
     fields(data, {"task_id"})
     task = get_task(data["task_id"])
@@ -742,6 +770,7 @@ OPERATIONS = {
     "search_task": search_task,
     "create_deferred_task": create_deferred_task,
     "list_tasks": list_tasks,
+    "get_running_tasks": get_running_tasks,
     "get_task": read_task,
     "get_task_text": read_task_text,
     "list_task_runs": list_task_runs,
