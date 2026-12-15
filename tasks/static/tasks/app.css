@@ -1212,8 +1212,40 @@ tbody > tr:hover > :is(td, th) {
     vertical-align: middle;
 }
 
-.index-task-list .summary-task-row.needs-attention {
+.summary-task-row.needs-attention {
     background: var(--warning-bg);
+}
+
+.summary-task-row.needs-attention.stage-draft {
+    background: color-mix(in srgb, #788496 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-architect {
+    background: color-mix(in srgb, #9c58cf 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-breakdown {
+    background: color-mix(in srgb, #4875de 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-implementation {
+    background: color-mix(in srgb, #148aaf 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-developer {
+    background: color-mix(in srgb, #b77c15 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-testing {
+    background: color-mix(in srgb, #159477 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-review {
+    background: color-mix(in srgb, #d75c82 22%, var(--surface));
+}
+
+.summary-task-row.needs-attention.stage-finished {
+    background: color-mix(in srgb, #65a332 22%, var(--surface));
 }
 
 .index-task-list .summary-task-row.needs-attention td:first-child {
