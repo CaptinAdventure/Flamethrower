@@ -16,7 +16,7 @@
     <p><a href="{% url 'project_runs' %}">Back to project runs</a></p>
     <p id="live-status" role="status" class="muted"></p>
     <div id="session-activity-page" data-active="{% if should_poll %}true{% else %}false{% endif %}">
-        {% include "tasks/components/brave_mode.html" with brave_run=run brave_editable=should_poll only %}
+        {% include "tasks/components/brave_mode.html" with brave_run=run brave_editable=should_poll csrf_token=csrf_token only %}
         {% if run.status == "interrupted" %}
             <section class="card"><p>The run was interrupted; inspect the agent and project before acknowledging it.</p>
                 <form method="post" action="{% url 'acknowledge_run' run.id %}">{% csrf_token %}

@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from threading import Event
@@ -78,6 +79,26 @@ class BraveModeTests(TestCase):
         page = self.client.get(reverse("project_run_detail", args=[self.other.pk]))
         self.assertContains(page, reverse("set_brave_mode", args=[self.other.pk]))
         self.assertContains(page, "brave-mode.js")
+
+    def test_rendered_controls_submit_with_csrf_protection(self):
+        client = Client(enforce_csrf_checks=True)
+        for page_url, run in (
+            (reverse("task_detail", args=[self.task.pk]), self.run),
+            (reverse("project_run_detail", args=[self.other.pk]), self.other),
+        ):
+            with self.subTest(run=run.pk):
+                page = client.get(page_url)
+                form = re.search(r'<form\b[^>]*data-brave-mode-form[^>]*>(.*?)</form>',
+                                 page.content.decode(), re.DOTALL)
+                self.assertIsNotNone(form)
+                token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', form.group(1))
+                self.assertIsNotNone(token)
+                response = client.post(reverse("set_brave_mode", args=[run.pk]), {
+                    **self.enable, "csrfmiddlewaretoken": token.group(1),
+                })
+                self.assertEqual(response.status_code, 302)
+                run.refresh_from_db()
+                self.assertTrue(run.brave_mode)
 
     def test_database_busy_reports_failure_and_rolls_back(self):
         if connection.vendor != "sqlite":
