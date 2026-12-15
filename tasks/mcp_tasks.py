@@ -63,7 +63,7 @@ def task_data(task):
         "kind": task.kind, "parent_id": task.parent_id,
         "status": task.status, "stage": task.stage, "state": task.approval_state,
         "version": task.version, "stage_version": task.stage_version, "work_cycle": task.work_cycle,
-        "severity": task.severity,
+        "severity": task.severity, "manual_paused": task.manual_paused,
         "priority": task.priority, "finished": task.finished,
         "indexing_status": task.relates_indexing, "indexing_revision": task.indexing_revision,
         "updated_at": task.updated_at.isoformat(),

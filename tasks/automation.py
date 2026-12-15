@@ -14,10 +14,12 @@ def gate_advance_stage(task):
 
 
 def workflow_action_blocked(task):
-    return not task.automatic_pause_reason and task.approval_state == Task.ApprovalState.PLAN_APPROVED
+    return not task.manual_paused and not task.automatic_pause_reason and task.approval_state == Task.ApprovalState.PLAN_APPROVED
 
 
 def workflow_continue_block_reason(task, current_run):
+    if task.manual_paused:
+        return "Resume the paused workflow before continuing."
     if task.finished or task.status != Task.Status.READY:
         return "Set the task to Ready before continuing the workflow."
     if current_run:
@@ -147,6 +149,8 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
     run_to_launch = None
     with transaction.atomic():
         task = Task.objects.select_for_update().get(pk=task_id)
+        if task.manual_paused:
+            return
         retire_epic_testing(task)
         if (
                 task.automatic_pause_reason or task.finished
@@ -339,7 +343,7 @@ def continue_automatic_run(run_id):
         task = Task.objects.select_for_update().get(pk=run.task_id)
         if run.automation_processed_at:
             return
-        if task.automatic_pause_reason or task.finished or task.status != Task.Status.READY:
+        if task.manual_paused or task.automatic_pause_reason or task.finished or task.status != Task.Status.READY:
             return
         if run.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
             if run.status == AgentRun.Status.COMPLETED:

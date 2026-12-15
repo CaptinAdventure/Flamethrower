@@ -91,6 +91,7 @@ urlpatterns = [
     path("tasks/<int:task_id>/finish/", views.finish_task, name="finish_task"),
     path("tasks/<int:task_id>/reopen/", views.reopen_task, name="reopen_task"),
     path("tasks/<int:task_id>/continue/", views.continue_task, name="continue_task"),
+    path("tasks/<int:task_id>/pause/", views.set_workflow_pause, name="set_workflow_pause"),
     path("runs/<int:run_id>/cancel/", views.cancel_run, name="cancel_run"),
     path("runs/<int:run_id>/acknowledge/", views.acknowledge_run, name="acknowledge_run"),
     path("permissions/<int:permission_id>/", views.resolve_permission, name="resolve_permission"),

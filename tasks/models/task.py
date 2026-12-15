@@ -1,6 +1,6 @@
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
-from django.db.models import Max
+from django.db import connection, models, transaction
+from django.db.models import F, Max
 
 
 def completion_updates(values):
@@ -81,6 +81,7 @@ class Task(models.Model):
     work_cycle = models.PositiveIntegerField(default=0)
     rework_note = models.TextField(blank=True)
     automatic_pause_reason = models.TextField(blank=True)
+    manual_paused = models.BooleanField(default=False)
     automatic_gate_returns = models.JSONField(default=dict, blank=True)
     selected_acp_endpoint = models.ForeignKey(
         "tasks.AcpEndpoint", null=True, blank=True, on_delete=models.PROTECT, related_name="selected_tasks",
@@ -152,6 +153,11 @@ class Task(models.Model):
             kwargs["update_fields"] = set(kwargs["update_fields"]) | {"stage"}
         if self._state.adding:
             with transaction.atomic():
+                if self.parent_id:
+                    if connection.vendor == "sqlite":
+                        Task.objects.filter(pk=self.parent_id).update(manual_paused=F("manual_paused"))
+                    parent = Task.objects.select_for_update().get(pk=self.parent_id)
+                    self.manual_paused = self.manual_paused or parent.manual_paused
                 if not self.priority:
                     self.priority = next_priority()
                 return super().save(*args, **kwargs)

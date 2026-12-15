@@ -78,6 +78,7 @@ class Approval(models.Model):
         COMBINED = "combined", "Request and plan"
         FINISH = "finish", "Task finished"
         STAGE = "stage", "Stage transition"
+        PAUSE = "pause", "Workflow pause"
 
     task = models.ForeignKey(Task, related_name="approvals", on_delete=models.CASCADE)
     kind = models.CharField(max_length=16, choices=Kind.choices)

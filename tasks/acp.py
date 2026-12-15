@@ -40,6 +40,8 @@ def create_run(task, **values):
             task = Task.objects.select_for_update().get(pk=task.pk)
             if connection.vendor == "sqlite":
                 Task.objects.filter(pk=task.pk).update(priority=F("priority"))
+            if task.manual_paused:
+                raise AcpUnavailable("Resume the paused workflow before starting a run.")
             stage = values.get("stage")
             if task.kind == Task.Kind.TASK and stage in (Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW):
                 from .dependencies import execution_block_reason

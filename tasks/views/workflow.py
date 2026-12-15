@@ -16,6 +16,61 @@ from ..models import AgentRun, Approval, GateDecision, Task
 from ..recommendations import final_agent_report, recommendation_evidence
 
 
+@require_POST
+def set_workflow_pause(request, task_id):
+    form = StageForm(request.POST)
+    desired = request.POST.get("paused")
+    if not form.is_valid() or desired not in ("0", "1"):
+        return action_error(request, "Invalid workflow pause request.", 400)
+    paused = desired == "1"
+    with transaction.atomic():
+        if connection.vendor == "sqlite":
+            Task.objects.filter(pk=task_id).update(stage_version=F("stage_version"))
+        task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+        if task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"]) or task.manual_paused == paused:
+            return action_error(request, "The task changed. Reload before changing its pause.", 409)
+        if not paused:
+            parent_id = task.parent_id
+            seen = {task.pk}
+            while parent_id and parent_id not in seen:
+                seen.add(parent_id)
+                parent = Task.objects.get(pk=parent_id)
+                if parent.manual_paused:
+                    return action_error(request, f"Resume parent task #{parent.pk} first.", 409)
+                parent_id = parent.parent_id
+        ids = [task.pk]
+        seen = set(ids)
+        frontier = ids[:]
+        while frontier:
+            children = list(Task.objects.select_for_update().filter(parent_id__in=frontier).order_by("pk"))
+            frontier = [child.pk for child in children if child.pk not in seen]
+            seen.update(frontier)
+            ids.extend(frontier)
+        changed_ids = list(Task.objects.filter(pk__in=ids).exclude(manual_paused=paused).values_list("pk", flat=True))
+        Task.objects.filter(pk__in=changed_ids).update(
+            manual_paused=paused, stage_version=F("stage_version") + 1, updated_at=timezone.now(),
+        )
+        action = "paused" if paused else "resumed"
+        Approval.objects.bulk_create([
+            Approval(task_id=pk, kind=Approval.Kind.PAUSE, content=f"Workflow {action} by human on task #{task.pk}.")
+            for pk in changed_ids
+        ])
+        if not paused:
+            def resume_workflows():
+                from ..agent_scheduler import wake_scheduler
+                from ..automation import continue_automatic_task
+
+                wake_scheduler()
+                changed_set = set(changed_ids)
+                for pk in ids:
+                    if pk in changed_set:
+                        latest_run = AgentRun.objects.filter(task_id=pk).first()
+                        continue_automatic_task(pk, inherited_run_id=latest_run.pk if latest_run else None)
+
+            transaction.on_commit(resume_workflows)
+    return redirect("task_detail", task_id=task_id)
+
+
 def completed_developer_run(task, run):
     return bool(
         task.stage == Task.Stage.DEVELOPER and task.approval_state == Task.ApprovalState.PLAN_APPROVED
@@ -109,6 +164,8 @@ def continue_task(request, task_id):
         task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
         if task.is_stale(form.cleaned_data["version"], form.cleaned_data["stage_version"]):
             return render(request, "tasks/error.html", {"message": "The task changed. Reload before continuing the workflow."}, status=409)
+        if task.manual_paused:
+            return render(request, "tasks/error.html", {"message": "Resume the paused workflow before continuing."}, status=409)
         retire_epic_testing(task)
         current_run = task.runs.first()
         reason = workflow_continue_block_reason(task, current_run)

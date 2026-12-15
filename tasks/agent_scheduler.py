@@ -57,6 +57,8 @@ def claim_next_run():
                 status=AgentRun.Status.PENDING, cancel_requested=False,
         ).filter(Q(dispatch_after__isnull=True) | Q(dispatch_after__lte=now)).select_related("task").order_by("id"):
             task = run.task
+            if task is not None and task.manual_paused:
+                continue
             if task is not None and task.kind == Task.Kind.EPIC and run.stage == Task.Stage.TESTING:
                 run.status = AgentRun.Status.CANCELLED
                 run.error = "Epic Testing was removed; continuing to Review instead."

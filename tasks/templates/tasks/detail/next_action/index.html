@@ -1,6 +1,9 @@
 <div id="next-action"
      data-active="{% if should_poll %}true{% else %}false{% endif %}"
      aria-live="polite">
+    {% if task.manual_paused %}
+        <p role="status">Workflow paused. Active runs continue; queued work and automatic progression wait until resumed.</p>
+    {% endif %}
     {% if review_summary_run %}
         {% include "tasks/detail/next_action/review_summary.html" %}
     {% endif %}

@@ -58,7 +58,7 @@ def child_attention(child):
         return "Accept task"
     if child.status == Task.Status.BLOCKED:
         return "Blocked"
-    if child.automatic_pause_reason:
+    if child.manual_paused or child.automatic_pause_reason:
         return "Workflow paused"
     return ""
 
@@ -71,7 +71,7 @@ def task_list(request, *, quick_form=None, status=200):
     sort_direction = "desc" if sort_column and request.GET.get("direction") == "desc" else "asc"
     tasks = (search_tasks(search_query) if search_query else Task.objects.all()).filter(parent__isnull=True)
     items = []
-    children = Task.objects.only("id", "parent_id", "status", "automatic_pause_reason").order_by("pk").prefetch_related(
+    children = Task.objects.only("id", "parent_id", "status", "manual_paused", "automatic_pause_reason").order_by("pk").prefetch_related(
         child_runs_prefetch(),
     )
     for task in tasks.order_by("priority", "pk").prefetch_related(
@@ -90,10 +90,12 @@ def task_list(request, *, quick_form=None, status=200):
             attention = "Permission required"
         elif run and run.status == AgentRun.Status.WAITING_ANSWER:
             attention = "Answer required"
-        elif run and run.status in AgentRun.ACTIVE:
-            attention = ""
         elif run and run.status == AgentRun.Status.INTERRUPTED:
             attention = "Inspect interruption"
+        elif task.manual_paused and not task.finished:
+            attention = "Workflow paused"
+        elif run and run.status in AgentRun.ACTIVE:
+            attention = ""
         elif task.status == Task.Status.NON_ACCEPTED:
             attention = "Accept task"
         elif task.status == Task.Status.BLOCKED:

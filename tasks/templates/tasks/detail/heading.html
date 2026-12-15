@@ -29,11 +29,19 @@
         <span class="badge">{{ task.get_kind_display }}</span>
         <span class="badge">{{ task.get_stage_display }}</span>
         <span class="badge">{{ task.get_status_display }}</span>
+        {% if task.manual_paused %}<span class="badge">Workflow paused</span>{% endif %}
         <span class="badge">Priority {{ task.priority }}</span>
         {% if current_run_active and current_run.brave_mode %}<a class="badge danger" href="#settings">Brave Mode on</a>{% endif %}
     </div>
 
     <div class="actions heading-actions hide-popover">
+        <form method="post" action="{% url 'set_workflow_pause' task.id %}">
+            {% csrf_token %}
+            <input type="hidden" name="version" value="{{ task.version }}">
+            <input type="hidden" name="stage_version" value="{{ task.stage_version }}">
+            <input type="hidden" name="paused" value="{% if task.manual_paused %}0{% else %}1{% endif %}">
+            <button type="submit" class="secondary">{% if task.manual_paused %}Resume workflow{% else %}Pause workflow{% endif %}</button>
+        </form>
         {% if current_run_active and not current_run.cancel_requested %}
             <form method="post" action="{% url 'cancel_run' current_run.id %}">
                 {% csrf_token %}

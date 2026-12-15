@@ -16,5 +16,5 @@ from .settings import refresh_task_models, set_brave_mode, set_task_acp, set_tas
 from .workflow import (
     accept_recommendation, advance_stage, approve_plan, approve_request,
     finish_task, record_gate, refuse_developer, reopen_task, return_to_developer,
-    continue_task, start_run,
+    continue_task, set_workflow_pause, start_run,
 )
