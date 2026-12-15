@@ -65,7 +65,7 @@ class Task(models.Model):
 
     kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.TASK)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
-    inherit_brave_mode_to_children = models.BooleanField(default=False)
+    brave_mode = models.BooleanField(default=False)
     title = models.CharField(max_length=200)
     priority = models.PositiveIntegerField(default=0)
     severity = models.CharField(max_length=16, choices=Severity.choices, default=Severity.MAJOR)
@@ -159,6 +159,7 @@ class Task(models.Model):
                         Task.objects.filter(pk=self.parent_id).update(manual_paused=F("manual_paused"))
                     parent = Task.objects.select_for_update().get(pk=self.parent_id)
                     self.manual_paused = self.manual_paused or parent.manual_paused
+                    self.brave_mode = parent.brave_mode
                 if not self.priority:
                     self.priority = next_priority()
                 return super().save(*args, **kwargs)

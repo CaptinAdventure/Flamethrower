@@ -8,6 +8,9 @@
     {% if tool_summary.status %}
         <p><strong>Status:</strong> {{ tool_summary.status }}</p>
     {% endif %}
+    {% if tool_summary.outcome %}
+        <p><strong>Outcome:</strong> {{ tool_summary.outcome }}</p>
+    {% endif %}
 {% endif %}
 
 <p class="permission-category">Agent reports: {{ tool_summary.category }}</p>
@@ -37,11 +40,6 @@
     <p><strong>Input:</strong></p>
     <pre class="content permission-details">{{ tool_summary.input_text }}</pre>
 {% endif %}
-
-{% for output in tool_summary.output %}
-    <p><strong>Output:</strong></p>
-    <pre class="content permission-details">{{ output }}</pre>
-{% endfor %}
 
 {% if permission_prompt and not tool_summary.command and not tool_summary.paths and not tool_summary.input_text and not tool_summary.url %}
     <p>The agent did not provide a command or path in the summary. Check the full details before deciding.</p>

@@ -88,6 +88,13 @@ REVIEW_SUMMARY_INSTRUCTIONS = (
 )
 
 DEVELOPER_COMPLETE_INSTRUCTIONS = (
+    "\n\nAt startup and meaningful milestones, report your estimated progress in a non-final message "
+    "using this exact block. Use an integer percentage from 0 to 100 and a short current step "
+    "(at most 200 characters); escape text as JSON. Include a newline immediately before the "
+    "opening marker and immediately after the closing marker, even at message boundaries. "
+    "This is an estimate, not a completion signal:\n"
+    'FLAMETHROWER_DEVELOPER_PROGRESS\n{"percent":0,"step":"Starting work"}\n'
+    "END_FLAMETHROWER_DEVELOPER_PROGRESS\n"
     "\nWhen the approved implementation is complete, end with this final completion signal:\n"
     "FLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE"
 )

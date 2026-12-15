@@ -58,6 +58,7 @@ urlpatterns = [
     path("tasks/<int:task_id>/request/", views.update_task_request, name="update_task_request"),
     path("tasks/<int:task_id>/plan/", views.update_task_plan, name="update_task_plan"),
     path("tasks/<int:task_id>/metadata/", views.set_task_metadata, name="set_task_metadata"),
+    path("tasks/<int:task_id>/brave-mode/", views.set_task_brave_mode, name="set_task_brave_mode"),
     path("runs/<int:run_id>/brave-mode/", views.set_brave_mode, name="set_brave_mode"),
     path("tasks/<int:task_id>/acp/", views.set_task_acp, name="set_task_acp"),
     path("tasks/<int:task_id>/model/", views.set_task_model, name="set_task_model"),

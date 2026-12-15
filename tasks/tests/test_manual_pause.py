@@ -119,7 +119,7 @@ class ManualPauseTests(TestCase):
         AcpEndpoint.objects.create(name="Worker", worker_id="test-manual-pause")
         task = Task.objects.create(
             title="Implementation", request="Work", plan="Plan",
-            stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED,
+            stage=Task.Stage.DEVELOPER, approval_state=Task.ApprovalState.PLAN_APPROVED, brave_mode=True,
         )
         run = AgentRun.objects.create(
             task=task, stage=task.stage, status=AgentRun.Status.RUNNING, brave_mode=True,

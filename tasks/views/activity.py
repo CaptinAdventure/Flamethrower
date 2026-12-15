@@ -1,6 +1,7 @@
 import json
 
 from ..mcp_permissions import reported_mcp_tool
+from ..tool_activity import sanitize_permission_decision, sanitize_tool_event
 
 ACTIVITY_HEADINGS = {
     "message": "Message",
@@ -41,11 +42,11 @@ def tool_call_summary(tool_call):
         "category_class": category_class,
         "title": tool_call.get("title", "") if isinstance(tool_call.get("title"), str) else "",
         "status": tool_call.get("status", "") if isinstance(tool_call.get("status"), str) else "",
+        "outcome": tool_call.get("outcome", "") if isinstance(tool_call.get("outcome"), str) else "",
         "command": "",
         "url": raw.get("url", "") if kind == "fetch" and isinstance(raw, dict) and isinstance(raw.get("url"), str) else "",
         "paths": [],
         "input_text": "",
-        "output": [],
     }
     mcp_tool = reported_mcp_tool(tool_call)
     if mcp_tool:
@@ -78,25 +79,6 @@ def tool_call_summary(tool_call):
             path = raw.get(key)
             if isinstance(path, str) and path not in summary["paths"]:
                 summary["paths"].append(path)
-    output = tool_call.get("rawOutput")
-    if isinstance(output, str):
-        summary["output"].append(output)
-    elif isinstance(output, dict):
-        for key in ("message", "text", "stdout", "stderr"):
-            if isinstance(output.get(key), str) and output[key] not in summary["output"]:
-                summary["output"].append(output[key])
-    content = tool_call.get("content")
-    if isinstance(content, list):
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "diff" and isinstance(item.get("path"), str) and item["path"] not in summary["paths"]:
-                summary["paths"].append(item["path"])
-            block = item.get("content")
-            if item.get("type") == "content" and isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text")
-                if isinstance(text, str) and text not in summary["output"]:
-                    summary["output"].append(text)
     return summary
 
 
@@ -114,8 +96,13 @@ def format_activity(events):
             "created_at": event.created_at,
         }
         if event.kind in ("tool", "permission decision"):
+            safe_content = (
+                sanitize_tool_event(event.content) if event.kind == "tool"
+                else sanitize_permission_decision(event.content)
+            )
+            item["content"] = safe_content
             try:
-                data = json.loads(event.content)
+                data = json.loads(safe_content)
             except json.JSONDecodeError:
                 data = None
             if event.kind == "permission decision" and isinstance(data, dict):
@@ -128,8 +115,11 @@ def format_activity(events):
                         f"Automatically approved: {option.get('name', '')}"
                         if item["automatic"] else option.get("name", "")
                     )
+                elif data.get("redacted") is True:
+                    item["summary"] = tool_call_summary({})
+                    item["decision"] = "Malformed permission details were redacted."
             elif event.kind == "tool" and isinstance(data, dict) and any(
-                    key in data for key in ("toolCallId", "title", "kind", "status", "rawInput", "rawOutput", "content", "locations")
+                    key in data for key in ("toolCallId", "title", "kind", "status", "rawInput", "locations", "redacted")
             ):
                 tool_id = data.get("toolCallId")
                 if isinstance(tool_id, str) and tool_id:

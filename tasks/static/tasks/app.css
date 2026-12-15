@@ -1741,6 +1741,19 @@ main summary {
     font-size: .8rem;
 }
 
+.developer-progress {
+    margin-top: .5rem;
+}
+
+.developer-progress progress {
+    max-width: 100%;
+}
+
+.developer-progress-step {
+    display: block;
+    overflow-wrap: anywhere;
+}
+
 .swimlane-empty {
     font-size: .8rem;
 }

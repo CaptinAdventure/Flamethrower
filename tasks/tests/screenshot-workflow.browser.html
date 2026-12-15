@@ -1,0 +1,184 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="result">RUNNING</pre>
+<iframe id="app" style="width: 1200px; height: 900px"></iframe>
+<script>
+(async () => {
+    const frame = document.getElementById("app");
+    const result = document.getElementById("result");
+    const assert = (condition, message) => { if (!condition) throw new Error(message); };
+    const wait = async (condition, message) => {
+        for (let i = 0; i < 500; i++) {
+            if (condition()) return;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error(message);
+    };
+    const navigate = async (url) => {
+        const loaded = new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+        frame.src = url;
+        await loaded;
+    };
+    const submit = async (form) => {
+        assert(form.checkValidity(), `Invalid form: ${form.querySelector(":invalid")?.validationMessage}`);
+        const loaded = new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+        form.requestSubmit();
+        await loaded;
+    };
+    let imageColor = 0;
+    const transfer = async () => {
+        const win = frame.contentWindow;
+        const canvas = win.document.createElement("canvas");
+        canvas.width = 200;
+        canvas.height = 120;
+        imageColor += 20;
+        canvas.getContext("2d").fillStyle = `rgb(${imageColor}, ${imageColor}, ${imageColor})`;
+        canvas.getContext("2d").fillRect(0, 0, 200, 120);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        const data = new win.DataTransfer();
+        data.items.add(new win.File([blob], "source.png", {type: "image/png"}));
+        return data;
+    };
+    const attach = async (form, method, field) => {
+        const win = frame.contentWindow;
+        const data = await transfer();
+        if (method === "select") {
+            const input = form.querySelector(`[name="${field}"]`);
+            input.files = data.files;
+            input.dispatchEvent(new win.Event("change", {bubbles: true}));
+        } else if (method === "paste") {
+            form.dispatchEvent(new win.ClipboardEvent("paste", {clipboardData: data, bubbles: true, cancelable: true}));
+        } else {
+            form.dispatchEvent(new win.DragEvent("drop", {dataTransfer: data, bubbles: true, cancelable: true}));
+        }
+        await wait(() => {
+            const editor = form.querySelector("[data-screenshot-editor]");
+            const canvas = editor.querySelector("canvas");
+            return !editor.hidden && canvas.getContext("2d").getImageData(120, 100, 1, 1).data[0] === imageColor;
+        }, `${method} did not load`);
+    };
+    const annotate = (form, description) => {
+        const win = frame.contentWindow;
+        const canvas = form.querySelector("canvas");
+        const bounds = canvas.getBoundingClientRect();
+        assert(bounds.width && bounds.height, "Annotation canvas is not visible");
+        form.querySelector("[data-tool]").value = "box";
+        canvas.setPointerCapture = () => {};
+        const event = (type, x, y) => canvas.dispatchEvent(new win.PointerEvent(type, {
+            button: 0, pointerId: 1, clientX: bounds.left + x * bounds.width / 200,
+            clientY: bounds.top + y * bounds.height / 120,
+        }));
+        event("pointerdown", 20, 20);
+        event("pointermove", 80, 80);
+        event("pointerup", 80, 80);
+        const area = form.querySelector("[data-areas] textarea");
+        assert(area, "Numbered box description missing");
+        area.value = description;
+        area.dispatchEvent(new win.Event("input", {bubbles: true}));
+    };
+    const inline = async (selector) => {
+        const image = frame.contentDocument.querySelector(selector);
+        assert(image, `Inline image missing: ${selector}`);
+        await wait(() => image.complete, "Inline image did not load");
+        assert(image.naturalWidth === 200 && image.naturalHeight === 120, "Inline image could not be decoded");
+        const canvas = frame.contentDocument.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d");
+        context.drawImage(image, 0, 0);
+        const pixel = context.getImageData(20, 20, 1, 1).data;
+        assert(pixel[0] > 100 && pixel[1] < 100 && pixel[2] < 100, "Inline image lost its annotation");
+    };
+    const api = async (url, body) => {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "Authorization": "Bearer test-token-with-at-least-thirty-two-characters"},
+            body: JSON.stringify(body),
+        });
+        assert(response.ok, `Agent API returned ${response.status}`);
+        return response.json();
+    };
+
+    await navigate("/tasks/new/");
+    let doc = frame.contentDocument;
+    let form = doc.querySelector('form[action="/tasks/new/"]');
+    form.querySelector('[name="title"]').value = "Browser screenshot workflow";
+    form.querySelector('[name="request"]').value = "Initial request";
+    await attach(form, "select", "request_image");
+    annotate(form, "Created area");
+    await submit(form);
+    doc = frame.contentDocument;
+    const taskPath = frame.contentWindow.location.pathname;
+    assert(/^\/tasks\/\d+\/$/.test(taskPath), "Task creation did not redirect");
+    await inline('img[alt="Screenshot attached to the task request"]');
+    assert(doc.body.textContent.includes("Area 1: Created area"), "Created request notes missing");
+
+    doc.querySelector("[data-request-display]").click();
+    form = doc.querySelector("[data-request-editor]");
+    await attach(form, "paste", "request_image");
+    await attach(form, "drop", "request_image");
+    annotate(form, "Edited area");
+    await submit(form);
+    doc = frame.contentDocument;
+    await inline('img[alt="Screenshot attached to the task request"]');
+    assert(doc.body.textContent.includes("Area 1: Edited area"), "Edited request notes missing");
+
+    await navigate(`${taskPath}conversation/`);
+    doc = frame.contentDocument;
+    form = doc.querySelector("[data-conversation-form]");
+    form.querySelector('[name="subject"]').value = "Annotated feedback";
+    form.querySelector('[name="body"]').value = "Please inspect this.";
+    await attach(form, "drop", "image");
+    await attach(form, "paste", "image");
+    annotate(form, "Feedback area");
+    await submit(form);
+    doc = frame.contentDocument;
+    const root = doc.querySelector('#conversation-comments article');
+    const rootId = Number(root.id.replace("comment-", ""));
+    assert(root.textContent.includes("Area 1: Feedback area"), "Feedback notes missing");
+    await inline(`#comment-${rootId} img`);
+
+    const joined = await api(`/api${taskPath}participants/`, {});
+    const clarification = await api(`/api${taskPath}comments/`, {
+        nickname: joined.nickname, subject: "Clarification", body: "Which control in area 1?", reply_to: rootId,
+    });
+    await navigate(`${taskPath}conversation/`);
+    doc = frame.contentDocument;
+    assert(doc.querySelector(`#comment-${clarification.id}`).textContent.includes(`Reply to #${rootId}`), "Clarification thread missing");
+    doc.querySelector(`[data-comment-reply="${clarification.id}"]`).click();
+    form = doc.querySelector("[data-conversation-form]");
+    assert(Number(form.querySelector('[name="reply_to"]').value) === clarification.id, "Text reply target missing");
+    form.querySelector('[name="body"]').value = "The upper control.";
+    await submit(form);
+    doc = frame.contentDocument;
+    doc.querySelector(`[data-comment-reply="${clarification.id}"]`).click();
+    form = doc.querySelector("[data-conversation-form]");
+    form.querySelector('[name="body"]').value = "See this detail.";
+    await attach(form, "select", "image");
+    annotate(form, "Reply area");
+    await submit(form);
+    doc = frame.contentDocument;
+    const images = doc.querySelectorAll('#conversation-comments img');
+    assert(images.length === 2, "Reply image missing from conversation");
+    await inline(`#${images[1].closest("article").id} img`);
+    form = doc.querySelector("[data-conversation-form]");
+    form.querySelector('[name="subject"]').value = "Text only";
+    form.querySelector('[name="body"]').value = "Plain feedback";
+    await submit(form);
+    assert(frame.contentDocument.body.textContent.includes("Plain feedback"), "Text-only comment missing");
+
+    await navigate("/tasks/new/");
+    doc = frame.contentDocument;
+    form = doc.querySelector('form[action="/tasks/new/"]');
+    form.querySelector('[name="title"]').value = "Browser text-only workflow";
+    form.querySelector('[name="request"]').value = "Plain request";
+    await submit(form);
+    doc = frame.contentDocument;
+    doc.querySelector("[data-request-display]").click();
+    form = doc.querySelector("[data-request-editor]");
+    form.querySelector('[name="request"]').value = "Edited plain request";
+    await submit(form);
+    assert(frame.contentDocument.body.textContent.includes("Edited plain request"), "Text-only request edit missing");
+    result.textContent = "PASS";
+})().catch(error => { document.getElementById("result").textContent = `FAIL: ${error.stack}`; });
+</script>

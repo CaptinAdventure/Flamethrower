@@ -1,3 +1,5 @@
+import json
+
 from acp.schema import AgentThoughtChunk
 from asgiref.sync import async_to_sync
 from datetime import datetime, timedelta, timezone
@@ -5,7 +7,7 @@ from decimal import Decimal
 from django.test import TestCase
 from django.urls import reverse
 
-from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, RunEvent, Task
+from ..models import ACPUsageSnapshot, AcpEndpoint, AgentRun, PermissionRequest, RunEvent, Task
 from ..views.activity import format_activity
 
 
@@ -82,7 +84,11 @@ class RunActivityPageTests(TestCase):
     def test_activity_page_renders_formatted_and_unformatted_tool_events(self):
         RunEvent.objects.create(
             run=self.run, kind="tool",
-            content='{"kind":"execute","rawInput":{"command":"echo safe"}}',
+            content=json.dumps({
+                "kind": "execute", "rawInput": {"command": "echo safe"},
+                "rawOutput": {"stdout": "private output"},
+                "content": [{"type": "content", "content": {"type": "text", "text": "private content"}}],
+            }),
         )
         RunEvent.objects.create(run=self.run, kind="tool", content="<script>unsafe()</script>")
 
@@ -91,8 +97,10 @@ class RunActivityPageTests(TestCase):
         self.assertContains(response, "<h2>Tool activity</h2>", html=True)
         self.assertContains(response, "<strong>Command:</strong>", html=True)
         self.assertContains(response, "echo safe")
-        self.assertContains(response, "Unable to format tool activity")
-        self.assertContains(response, "&lt;script&gt;unsafe()&lt;/script&gt;")
+        self.assertNotContains(response, "private output")
+        self.assertNotContains(response, "private content")
+        self.assertNotContains(response, "unsafe()")
+        self.assertNotContains(response, "Unable to format tool activity")
 
     def test_activity_page_shows_reported_usage_and_marks_missing_values(self):
         response = self.client.get(self.activity_url)
@@ -126,6 +134,102 @@ class RunActivityPageTests(TestCase):
         after = content.index("<em>After</em>")
         self.assertLess(before, tool)
         self.assertLess(tool, after)
+
+    def test_tool_events_and_permissions_store_inputs_and_outcomes_only(self):
+        from asgiref.sync import async_to_sync
+        from ..agent import RunClient
+        from ..command_permissions import reported_commands
+
+        client = RunClient(self.run.pk)
+        for update in (
+                {
+                    "sessionUpdate": "tool_call", "toolCallId": "call-1", "kind": "execute",
+                    "title": "Run command", "rawInput": {"command": "echo safe input"},
+                    "rawOutput": {"stdout": "private output"}, "status": "in_progress",
+                    "locations": [{"path": "safe.py", "content": "private location content"}],
+                    "content": [{"type": "content", "content": {"type": "text", "text": "private content"}}],
+                },
+                {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "call-1",
+                    "status": "completed", "rawOutput": "another private output",
+                },
+        ):
+            async_to_sync(client.session_update)(
+                "session-identifier", type("Update", (), {"model_dump": lambda self, **kwargs: update})(),
+            )
+
+        tool_events = list(self.run.events.filter(kind="tool"))
+        self.assertEqual(len(tool_events), 2)
+        self.assertLess(tool_events[0].pk, tool_events[1].pk)
+        first, second = [json.loads(event.content) for event in tool_events]
+        self.assertEqual(first["toolCallId"], "call-1")
+        self.assertEqual(first["rawInput"], {"command": "echo safe input"})
+        self.assertEqual(first["status"], "in_progress")
+        self.assertEqual(first["outcome"], "in_progress")
+        self.assertEqual(first["locations"], [{"path": "safe.py"}])
+        self.assertEqual(second["status"], "completed")
+        self.assertEqual(second["outcome"], "completed")
+        for event in tool_events:
+            self.assertNotIn("rawOutput", event.content)
+            self.assertNotIn('"content"', event.content)
+            self.assertNotIn("private", event.content)
+
+        permission = PermissionRequest.objects.create(
+            run=self.run,
+            tool_call={
+                "toolCallId": "permission-1", "kind": "execute", "title": "Run command",
+                "rawInput": {"command": "echo safe input"}, "status": "completed",
+                "rawOutput": "private output", "content": [{"text": "private content"}],
+                "locations": [{"path": "safe.py", "content": "private location content"}],
+                "originToolCall": {
+                    "kind": "execute", "title": "Run command", "rawInput": {"command": "echo safe input"},
+                    "rawOutput": "private origin output",
+                },
+            },
+            options=[{"optionId": "allow", "kind": "allow_once"}],
+        )
+        self.assertEqual(permission.tool_call["rawInput"], {"command": "echo safe input"})
+        self.assertEqual(reported_commands(permission.tool_call), [["echo", "safe", "input"]])
+        self.assertEqual(permission.tool_call["outcome"], "completed")
+        self.assertEqual(permission.tool_call["originToolCall"]["rawInput"], {"command": "echo safe input"})
+        self.assertNotIn("rawOutput", permission.tool_call)
+        self.assertNotIn("content", permission.tool_call)
+        self.assertEqual(permission.tool_call["locations"], [{"path": "safe.py"}])
+        self.assertNotIn("rawOutput", permission.tool_call["originToolCall"])
+
+        malformed_permission = PermissionRequest.objects.create(
+            run=self.run, tool_call=["private malformed permission"], options=[],
+        )
+        self.assertEqual(malformed_permission.tool_call, {"redacted": True, "outcome": "unknown"})
+
+        decision = RunEvent.objects.create(
+            run=self.run, kind="permission decision", content=json.dumps({
+                "toolCall": {
+                    "toolCallId": "permission-1", "kind": "execute",
+                    "rawInput": {"command": "echo safe input"}, "rawOutput": "private output",
+                    "content": [{"text": "private content"}],
+                },
+                "automatic": False, "reason": "User approved.",
+                "selectedOption": {
+                    "optionId": "allow", "name": "Allow once", "content": "private option content",
+                },
+                "rawOutput": "private decision output",
+            }),
+        )
+        decision_data = json.loads(decision.content)
+        self.assertEqual(decision_data["selectedOption"]["optionId"], "allow")
+        self.assertEqual(decision_data["toolCall"]["rawInput"], {"command": "echo safe input"})
+        self.assertNotIn("rawOutput", decision_data)
+        self.assertNotIn("rawOutput", decision_data["toolCall"])
+        self.assertNotIn("content", decision_data["toolCall"])
+        self.assertNotIn("content", decision_data["selectedOption"])
+        malformed_decision = RunEvent.objects.create(
+            run=self.run, kind="permission decision", content="private malformed decision",
+        )
+        self.assertEqual(
+            json.loads(malformed_decision.content),
+            {"redacted": True, "decision": "unknown"},
+        )
 
     def test_acp_thought_updates_are_persisted_and_visible_in_activity(self):
         from ..agent import RunClient

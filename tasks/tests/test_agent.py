@@ -1468,7 +1468,7 @@ class AgentIntegrationTests(TransactionTestCase):
                 self.start_automatic_run(task)
                 self.wait_for(lambda: PermissionRequest.objects.filter(run__task=task, resolved=False).exists())
                 run = task.runs.first()
-                self.assertEqual(self.client.post(reverse("set_brave_mode", args=[run.pk]), {
+                self.assertEqual(self.client.post(reverse("set_task_brave_mode", args=[task.pk]), {
                     "enabled": "true", "previous": "false", "confirmed": "true",
                 }).status_code, 302)
                 self.wait_for(lambda: task.runs.filter(status=AgentRun.Status.COMPLETED).exists())

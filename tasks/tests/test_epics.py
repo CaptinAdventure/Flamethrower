@@ -584,7 +584,7 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
-    def test_child_runs_inherit_epic_brave_mode_only_when_created(self, wake):
+    def test_child_runs_follow_epic_brave_mode_changes(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.save()
@@ -592,12 +592,12 @@ class EpicWorkflowTests(TestCase):
             task=self.epic, stage=Task.Stage.IMPLEMENTATION, task_version=self.epic.version,
             request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.RUNNING,
         )
-        toggle_url = reverse("set_brave_mode", args=[epic_run.pk])
+        toggle_url = reverse("set_task_brave_mode", args=[self.epic.pk])
         self.assertEqual(self.client.post(toggle_url, {
             "enabled": "true", "previous": "false", "confirmed": "true",
         }).status_code, 302)
         self.epic.refresh_from_db()
-        self.assertTrue(self.epic.inherit_brave_mode_to_children)
+        self.assertTrue(self.epic.brave_mode)
 
         existing_child = Task.objects.create(
             title="Already running", request="Work", plan="Plan", parent=self.epic,
@@ -619,11 +619,11 @@ class EpicWorkflowTests(TestCase):
             "enabled": "false", "previous": "true",
         }).status_code, 302)
         self.epic.refresh_from_db()
-        self.assertFalse(self.epic.inherit_brave_mode_to_children)
+        self.assertFalse(self.epic.brave_mode)
         existing_run.refresh_from_db()
         enabled_child_run.refresh_from_db()
-        self.assertTrue(existing_run.brave_mode)
-        self.assertTrue(enabled_child_run.brave_mode)
+        self.assertFalse(existing_run.brave_mode)
+        self.assertFalse(enabled_child_run.brave_mode)
 
         disabled_child = Task.objects.create(
             title="Future disabled", request="Work", plan="Plan", parent=self.epic,
@@ -962,7 +962,7 @@ class EpicWorkflowTests(TestCase):
         prerequisite.refresh_from_db()
         self.assertEqual(prerequisite.status, Task.Status.DONE)
 
-    def test_epic_gate_cannot_be_waived(self):
+    def test_epic_gate_cannot_be_waived_without_a_recorded_failure(self):
         self.epic.stage = Task.Stage.REVIEW
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.epic.automatic_pause_reason = "Review gate"
@@ -989,7 +989,99 @@ class EpicWorkflowTests(TestCase):
             "version": self.epic.version, "stage_version": self.epic.stage_version,
             "result": "passed", "evidence": "Pass", "action": "advance",
         })
-        self.assertContains(response, "Amend or add child tasks before passing it.", status_code=409)
+        self.assertContains(response, "Reconcile the breakdown or record a human waiver.", status_code=409)
+
+    @patch("tasks.dependencies.wake_dependents")
+    def test_human_can_waive_failed_epic_review_with_reason(self, wake):
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review gate"
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, stage=Task.Stage.FINISHED)
+        original = GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
+            work_cycle=self.epic.work_cycle, result=GateDecision.Result.FAILED, evidence="Review findings",
+            advanced=False, automatic=True,
+        )
+        url = reverse("record_gate", args=[self.epic.pk])
+        values = {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "gate_action": "waiver", "result": "failed", "evidence": "Review findings",
+            "waiver": "Accepted the identified risks", "action": "advance",
+        }
+        missing_reason = self.client.post(url, {**values, "waiver": ""})
+        self.assertEqual(missing_reason.status_code, 400)
+        self.assertEqual(self.epic.gate_decisions.count(), 1)
+        response = self.client.post(url, values)
+        self.assertRedirects(response, reverse("task_detail", args=[self.epic.pk]), fetch_redirect_response=False)
+        self.epic.refresh_from_db()
+        self.assertEqual((self.epic.status, self.epic.stage), (Task.Status.DONE, Task.Stage.FINISHED))
+        decision = self.epic.gate_decisions.first()
+        self.assertEqual((decision.result, decision.waiver, decision.recorded_by, decision.advanced),
+                         ("failed", "Accepted the identified risks", "human", True))
+        self.assertTrue(self.epic.gate_decisions.filter(pk=original.pk, result="failed").exists())
+        wake.assert_called_once_with(self.epic.pk)
+
+    def test_failed_epic_waiver_cannot_be_recorded_by_mcp_or_as_unverified(self):
+        from ..forms import GateDecisionForm
+        from ..views.workflow import save_gate_decision
+
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, stage=Task.Stage.FINISHED)
+        GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
+            work_cycle=self.epic.work_cycle, result="failed", evidence="Review findings", advanced=False,
+        )
+        values = {
+            "version": self.epic.version, "stage_version": self.epic.stage_version,
+            "gate_action": "waiver", "result": "failed", "evidence": "Review findings",
+            "waiver": "Accept risk", "action": "advance",
+        }
+        form = GateDecisionForm(values)
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIn("Only a human", save_gate_decision(self.epic, form, actor="mcp"))
+        form = GateDecisionForm({**values, "result": "unverified"})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIn("preserve the failed result", save_gate_decision(self.epic, form))
+        form = GateDecisionForm({**values, "gate_action": ""})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIn("Select Waiver / Force", save_gate_decision(self.epic, form))
+        self.assertEqual(self.epic.gate_decisions.count(), 1)
+
+    def test_failed_epic_gate_shows_waiver_instead_of_pass_or_rerun(self):
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review gate"
+        self.epic.save()
+        Task.objects.create(title="Child", request="Work", parent=self.epic, status=Task.Status.DONE, stage=Task.Stage.FINISHED)
+        GateDecision.objects.create(
+            task=self.epic, stage=Task.Stage.REVIEW, task_version=self.epic.version,
+            work_cycle=self.epic.work_cycle, result="failed", evidence="Review findings", advanced=False,
+        )
+        url = reverse("task_detail", args=[self.epic.pk])
+        page = self.client.get(url)
+        self.assertContains(page, "?next_action=waiver#next-action")
+        self.assertNotContains(page, "?next_action=pass#next-action")
+        self.assertNotContains(page, "?next_action=run#next-action")
+        waiver = self.client.get(url, {"next_action": "waiver"})
+        self.assertContains(waiver, 'name="result" value="failed"')
+        self.assertContains(waiver, "Waiver reason (required)")
+        stale = self.client.get(url, {"next_action": "pass"})
+        self.assertNotContains(stale, f'action="{reverse("record_gate", args=[self.epic.pk])}"')
+        stale = self.client.get(url, {"next_action": "run"})
+        self.assertNotContains(stale, f'action="{reverse("start_run", args=[self.epic.pk])}"')
+
+    def test_epic_gate_does_not_offer_actions_when_child_is_unfinished(self):
+        self.epic.stage = Task.Stage.REVIEW
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.automatic_pause_reason = "Review gate"
+        self.epic.save()
+        Task.objects.create(title="Unfinished", request="Work", parent=self.epic)
+        page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
+        self.assertContains(page, "Finish or abandon all child tasks and resolve prerequisites")
+        self.assertNotContains(page, "?next_action=pass#next-action")
 
     @patch("tasks.dependencies.wake_dependents")
     @patch("tasks.automation.continue_automatic_task")

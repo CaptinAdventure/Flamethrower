@@ -143,7 +143,7 @@ def set_task_acp(request, task_id):
 
 
 @require_POST
-def set_brave_mode(request, run_id):
+def set_task_brave_mode(request, task_id):
     enabled = request.POST.get("enabled")
     previous = request.POST.get("previous")
     if enabled not in ("true", "false") or previous not in ("true", "false"):
@@ -153,19 +153,63 @@ def set_brave_mode(request, run_id):
     try:
         with transaction.atomic():
             if connection.vendor == "sqlite":
-                # Acquire the write lock before reading, so SQLite can wait for another writer.
+                Task.objects.filter(pk=task_id).update(brave_mode=F("brave_mode"))
+            task = get_object_or_404(Task.objects.select_for_update(), pk=task_id)
+            if task.brave_mode != (previous == "true"):
+                return render(request, "tasks/error.html", {
+                    "message": "Brave Mode changed. Reload the task before trying again.",
+                }, status=409)
+            ids = [task.pk]
+            seen = set(ids)
+            frontier = ids[:]
+            while frontier:
+                children = list(Task.objects.select_for_update().filter(parent_id__in=frontier).order_by("pk"))
+                frontier = [child.pk for child in children if child.pk not in seen]
+                seen.update(frontier)
+                ids.extend(frontier)
+            value = enabled == "true"
+            Task.objects.filter(pk__in=ids).update(brave_mode=value)
+            runs = list(AgentRun.objects.select_for_update().filter(
+                task_id__in=ids, status__in=AgentRun.ACTIVE,
+            ).exclude(brave_mode=value))
+            AgentRun.objects.filter(pk__in=[run.pk for run in runs]).update(brave_mode=value)
+            RunEvent.objects.bulk_create([
+                RunEvent(
+                    run=run, kind="human brave mode",
+                    content=f"Human {'enabled' if value else 'disabled'} Brave Mode via task #{task.pk}.",
+                )
+                for run in runs
+            ])
+    except OperationalError as error:
+        if not is_sqlite_busy(error):
+            raise
+        logger.warning("Database busy while changing Brave Mode for task %s", task_id)
+        return render(request, "tasks/error.html", {
+            "message": "The database is busy. Brave Mode was not changed; reload and try again.",
+        }, status=503)
+    messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this task and its descendants.")
+    return redirect(reverse("task_detail", args=[task_id]) + "#settings")
+
+
+@require_POST
+def set_brave_mode(request, run_id):
+    run_reference = get_object_or_404(AgentRun.objects.only("pk", "task_id"), pk=run_id)
+    if run_reference.task_id:
+        return render(request, "tasks/error.html", {
+            "message": "Brave Mode now affects this task and its descendants. Reload the task before changing it.",
+        }, status=409)
+    enabled = request.POST.get("enabled")
+    previous = request.POST.get("previous")
+    if enabled not in ("true", "false") or previous not in ("true", "false"):
+        return render(request, "tasks/error.html", {"message": "Invalid Brave Mode setting."}, status=400)
+    if enabled == "true" and request.POST.get("confirmed") != "true":
+        return render(request, "tasks/error.html", {"message": "Confirm before enabling Brave Mode."}, status=400)
+    try:
+        with transaction.atomic():
+            if connection.vendor == "sqlite":
                 AgentRun.objects.filter(pk=run_id).update(brave_mode=F("brave_mode"))
-            run_reference = get_object_or_404(AgentRun.objects.only("pk", "task_id"), pk=run_id)
-            task = None
-            if run_reference.task_id:
-                task_reference = Task.objects.filter(pk=run_reference.task_id).only("pk", "kind").first()
-                if task_reference and task_reference.kind == Task.Kind.EPIC:
-                    task = Task.objects.select_for_update().get(pk=run_reference.task_id)
             run = get_object_or_404(AgentRun.objects.select_for_update(), pk=run_id)
-            if (
-                    run.status not in AgentRun.ACTIVE or run.cancel_requested
-                    or (run.task_id and run.task.runs.first().pk != run.pk)
-            ):
+            if run.status not in AgentRun.ACTIVE or run.cancel_requested:
                 return render(request, "tasks/error.html", {"message": "This run is no longer available."}, status=409)
             if run.brave_mode != (previous == "true"):
                 return render(request, "tasks/error.html", {
@@ -174,15 +218,9 @@ def set_brave_mode(request, run_id):
             if run.brave_mode != (enabled == "true"):
                 run.brave_mode = enabled == "true"
                 run.save(update_fields=["brave_mode"])
-                if task is not None:
-                    task.inherit_brave_mode_to_children = run.brave_mode
-                    task.save(update_fields=["inherit_brave_mode_to_children"])
                 RunEvent.objects.create(
                     run=run, kind="human brave mode",
-                    content=(
-                        f"Human {'enabled' if run.brave_mode else 'disabled'} Brave Mode for this run"
-                        f"{' and future child runs in this epic' if task is not None else ''}."
-                    ),
+                    content=f"Human {'enabled' if run.brave_mode else 'disabled'} Brave Mode for this run.",
                 )
     except OperationalError as error:
         if not is_sqlite_busy(error):
@@ -191,11 +229,5 @@ def set_brave_mode(request, run_id):
         return render(request, "tasks/error.html", {
             "message": "The database is busy. Brave Mode was not changed; reload and try again.",
         }, status=503)
-    messages.success(
-        request,
-        f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this run"
-        f"{' and future child-task runs in this epic' if task is not None else ''}.",
-    )
-    if run.task_id:
-        return redirect(reverse("task_detail", args=[run.task_id]) + "#settings")
+    messages.success(request, f"Brave Mode {'enabled' if enabled == 'true' else 'disabled'} for this run.")
     return redirect("project_run_detail", run_id=run.pk)

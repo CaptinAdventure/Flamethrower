@@ -81,6 +81,42 @@ assert not Run.objects.get(pk=project.pk).brave_mode
             result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_task_brave_mode_migrates_active_runs_and_child_inheritance(self):
+        script = """
+import django
+django.setup()
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+
+old = ('tasks', '0040_epic_brave_mode_inheritance')
+new = ('tasks', '0041_task_brave_mode')
+executor = MigrationExecutor(connection)
+executor.migrate([old])
+apps = executor.loader.project_state([old]).apps
+Task = apps.get_model('tasks', 'Task')
+Run = apps.get_model('tasks', 'AgentRun')
+epic = Task.objects.create(title='Epic', request='r', kind='epic', inherit_brave_mode_to_children=True)
+idle = Task.objects.create(title='Idle child', request='r', parent=epic)
+active_off = Task.objects.create(title='Active child', request='r', parent=epic)
+Run.objects.create(task=active_off, task_version=0, status='running', brave_mode=False)
+grandchild = Task.objects.create(title='Grandchild', request='r', parent=active_off)
+independent = Task.objects.create(title='Independent', request='r')
+Run.objects.create(task=independent, task_version=0, status='waiting', brave_mode=True)
+executor = MigrationExecutor(connection)
+executor.migrate([new])
+Task = executor.loader.project_state([new]).apps.get_model('tasks', 'Task')
+assert Task.objects.get(pk=epic.pk).brave_mode
+assert Task.objects.get(pk=idle.pk).brave_mode
+assert not Task.objects.get(pk=active_off.pk).brave_mode
+assert not Task.objects.get(pk=grandchild.pk).brave_mode
+assert Task.objects.get(pk=independent.pk).brave_mode
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / ".flamethrower").mkdir()
+            env = {**os.environ, "DJANGO_SETTINGS_MODULE": "flamethrower.settings", "FLAMETHROWER_PROJECT": directory}
+            result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class InitialDataTests(TestCase):
     def test_default_settings_are_available(self):

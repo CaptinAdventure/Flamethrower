@@ -8,11 +8,11 @@
         if (typeof dialog.showModal === "function") {
             dialog.showModal();
         } else {
-            const scope = form.dataset.braveModeEpic === "true"
-                ? " Future child-task runs in this epic will also start with Brave Mode enabled; existing child runs are unchanged."
-                : " Directly automatic task continuations inherit this setting.";
+            const scope = form.dataset.braveModeTask === "true"
+                ? " This immediately affects active runs and future runs for this task and all descendants. New child tasks inherit this setting."
+                : " This affects this project run only, not tasks it creates.";
             const warning = "Permission prompts, including pending prompts, will be allowed without asking you, even for destructive operations.";
-            if (!window.confirm(`Enable Brave Mode for this run? ${warning}${scope}`)) return;
+            if (!window.confirm(`Enable Brave Mode? ${warning}${scope}`)) return;
             form.elements.confirmed.value = "true";
             form.requestSubmit();
         }

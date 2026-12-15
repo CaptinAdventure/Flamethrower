@@ -1,4 +1,4 @@
-{% include "tasks/components/brave_mode.html" with brave_run=current_run brave_editable=current_run_active csrf_token=csrf_token only %}
+{% include "tasks/components/brave_mode.html" with brave_task=task csrf_token=csrf_token only %}
 {% if task.status == "non_accepted" %}
     <section class="card">
         <h2>Accept task</h2>

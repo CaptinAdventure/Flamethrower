@@ -144,7 +144,7 @@ def _launch(run):
         _pause(run.task_id, "The agent worker could not start. Inspect the error before continuing.")
 
 
-def continue_automatic_task(task_id, *, inherited_run_id=None):
+def continue_automatic_task(task_id):
     run_to_process = None
     run_to_launch = None
     with transaction.atomic():
@@ -198,23 +198,6 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
             _pause(task.pk, "The latest agent run was interrupted. Inspect and acknowledge it before continuing.")
             return
 
-        same_task_continuation = bool(
-            inherited_run_id and current_run and current_run.pk == inherited_run_id
-            and current_run.status == AgentRun.Status.COMPLETED
-            and current_run.task_version == task.version
-            and (
-                current_run.work_cycle == task.work_cycle
-                or (
-                    current_run.stage == Task.Stage.TESTING and task.stage == Task.Stage.DEVELOPER
-                    and current_run.work_cycle + 1 == task.work_cycle
-                )
-            )
-        )
-        inherited_brave_mode = bool(same_task_continuation and current_run.brave_mode)
-        if not same_task_continuation and task.parent_id:
-            inherited_brave_mode = Task.objects.filter(
-                pk=task.parent_id, kind=Task.Kind.EPIC, inherit_brave_mode_to_children=True,
-            ).exists()
         if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
             return
         if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
@@ -227,7 +210,6 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
             run_values = {
                 "stage": task.stage, "task_version": task.version, "work_cycle": task.work_cycle,
                 "request_snapshot": f"{task.title}\n\n{task.request}", "plan_snapshot": task.plan,
-                "brave_mode": inherited_brave_mode,
             }
             try:
                 run_to_launch = create_run(task, **run_values)
@@ -258,7 +240,6 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
                         request_snapshot=f"{task.title}\n\n{task.request}",
                         plan_snapshot=task.plan,
                         context_snapshot=_run_context(task),
-                        brave_mode=inherited_brave_mode,
                     )
                 except AcpUnavailable as error:
                     _pause(task.pk, str(error))
@@ -471,4 +452,4 @@ def continue_automatic_run(run_id):
             _pause(task.pk, "The workflow cannot continue from this task stage.")
 
     if should_continue:
-        continue_automatic_task(run.task_id, inherited_run_id=run.pk)
+        continue_automatic_task(run.task_id)

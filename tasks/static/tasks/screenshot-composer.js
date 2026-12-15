@@ -159,8 +159,10 @@
             if ([...event.dataTransfer.types].includes("Files")) event.preventDefault();
         });
         form.addEventListener("drop", (event) => {
-            event.preventDefault();
-            if (event.dataTransfer.files.length) select(event.dataTransfer.files[0]);
+            if (event.dataTransfer.files.length) {
+                event.preventDefault();
+                select(event.dataTransfer.files[0]);
+            }
         });
         form.addEventListener("paste", (event) => {
             const file = [...event.clipboardData.items].find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();

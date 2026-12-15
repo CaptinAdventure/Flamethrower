@@ -4,6 +4,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
+from ..tool_activity import sanitize_permission_decision, sanitize_tool_call, sanitize_tool_event
 from .task import Task
 
 
@@ -270,6 +271,18 @@ class RunEvent(models.Model):
     class Meta:
         ordering = ["id"]
 
+    def save(self, *args, **kwargs):
+        content = self.content
+        if self.kind == "tool":
+            self.content = sanitize_tool_event(self.content)
+        elif self.kind == "permission decision":
+            self.content = sanitize_permission_decision(self.content)
+        if self.content != content:
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"content"}
+        super().save(*args, **kwargs)
+
 
 class AgentLinkProposal(models.Model):
     class Outcome(models.TextChoices):
@@ -304,6 +317,15 @@ class PermissionRequest(models.Model):
     selected_option = models.CharField(max_length=255, blank=True)
     resolved = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        sanitized = sanitize_tool_call(self.tool_call)
+        if sanitized != self.tool_call:
+            self.tool_call = sanitized
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"tool_call"}
+        super().save(*args, **kwargs)
 
 
 class AgentQuestion(models.Model):

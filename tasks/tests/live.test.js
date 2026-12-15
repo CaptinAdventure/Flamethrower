@@ -75,6 +75,14 @@ test("linked task list refreshes from the link-management page", async () => {
     assert.equal(state.replaced, true);
 });
 
+test("developer progress regions refresh when new reports arrive", async () => {
+    for (const region of ["next-action", "epic-board"]) {
+        const state = setup({region});
+        await state.update();
+        assert.equal(state.replaced, true);
+    }
+});
+
 test("settings refresh uses the task detail URL even on an invalid POST response", async () => {
     const state = setup({
         fields: [{tagName: "SELECT", options: [{selected: true, defaultSelected: true}]}],

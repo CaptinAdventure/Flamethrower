@@ -25,6 +25,43 @@
     const transfer = () => { const data = new DataTransfer(); data.items.add(file); return data; };
     const request = document.getElementById("request");
     const requestInput = request.querySelector('[name="request_image"]');
+    const conversation = document.getElementById("conversation");
+    for (const [form, field, imageField] of [
+        [request, "request", "request_image"],
+        [conversation, "body", "image"],
+    ]) {
+        const text = form.querySelector(`[name="${field}"]`);
+        const input = form.querySelector(`[name="${imageField}"]`);
+        const original = text.value;
+        const textData = new DataTransfer();
+        textData.setData("text/plain", "Dropped text");
+        for (const type of ["dragover", "drop"]) {
+            const event = new DragEvent(type, {dataTransfer: textData, bubbles: true, cancelable: true});
+            text.dispatchEvent(event);
+            assert(!event.defaultPrevented, `${form.id} canceled a text ${type}`);
+        }
+        assert(text.value === original && !input.files.length, `${form.id} changed on a text drop`);
+
+        const imageData = transfer();
+        imageData.setData("text/plain", "Image description");
+        for (const type of ["dragover", "drop"]) {
+            const event = new DragEvent(type, {dataTransfer: imageData, bubbles: true, cancelable: true});
+            text.dispatchEvent(event);
+            assert(event.defaultPrevented, `${form.id} did not handle an image ${type}`);
+        }
+        await wait(() => !form.querySelector("[data-screenshot-editor]").hidden);
+        assert(input.files.length === 1 && input.files[0].name === file.name, `${form.id} did not load the dropped image`);
+        assert(text.value === original, `${form.id} changed text on an image drop`);
+        form.querySelector("[data-discard]").click();
+
+        const invalidData = new DataTransfer();
+        invalidData.items.add(new File(["not an image"], "invalid.txt", {type: "text/plain"}));
+        const invalidDrop = new DragEvent("drop", {dataTransfer: invalidData, bubbles: true, cancelable: true});
+        text.dispatchEvent(invalidDrop);
+        await wait(() => form.querySelector("[data-screenshot-status]").textContent.includes("Could not load screenshot"));
+        assert(invalidDrop.defaultPrevented && !input.files.length, `${form.id} did not reject an invalid file`);
+        form.querySelector("[data-discard]").click();
+    }
     const submit = async (form) => {
         assert(form.checkValidity(), `${form.id} unexpectedly invalid: ${form.querySelector(":invalid")?.validationMessage}`);
         let data;
@@ -141,7 +178,6 @@
     assert((await submit(request)).get("request") === requestText.value, "replacement changed legacy unmarked text");
     request.querySelector("[data-discard]").click();
 
-    const conversation = document.getElementById("conversation");
     document.querySelector("[data-comment-reply]").click();
     assert(conversation.querySelector('[name="reply_to"]').value === "7", "reply target missing");
     conversation.dispatchEvent(new ClipboardEvent("paste", {clipboardData: transfer(), bubbles: true, cancelable: true}));

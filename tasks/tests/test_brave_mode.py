@@ -11,6 +11,7 @@ from django.db.models import QuerySet
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 
+from ..acp import create_run
 from ..agent import RunClient, auto_approve_brave_operation
 from ..automation import continue_automatic_run, continue_automatic_task
 from ..models import AcpEndpoint, AgentRun, PermissionRequest, RepositorySettings, RunEvent, Task
@@ -21,7 +22,7 @@ class BraveModeTests(TestCase):
         self.task = Task.objects.create(title="Task", request="r")
         self.run = AgentRun.objects.create(task=self.task, task_version=0, status=AgentRun.Status.RUNNING)
         self.other = AgentRun.objects.create(stage=AgentRun.PROJECT, task_version=0, status=AgentRun.Status.RUNNING)
-        self.url = reverse("set_brave_mode", args=[self.run.pk])
+        self.url = reverse("set_task_brave_mode", args=[self.task.pk])
         self.enable = {"enabled": "true", "previous": "false", "confirmed": "true"}
 
     def test_confirmed_toggle_only_changes_selected_run(self):
@@ -48,30 +49,30 @@ class BraveModeTests(TestCase):
     def test_epic_toggle_updates_run_and_child_inheritance_setting(self):
         epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
         epic_run = AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
-        url = reverse("set_brave_mode", args=[epic_run.pk])
+        url = reverse("set_task_brave_mode", args=[epic.pk])
 
         self.assertRedirects(self.client.post(url, self.enable), reverse("task_detail", args=[epic.pk]) + "#settings")
         epic.refresh_from_db()
         epic_run.refresh_from_db()
         self.assertTrue(epic_run.brave_mode)
-        self.assertTrue(epic.inherit_brave_mode_to_children)
+        self.assertTrue(epic.brave_mode)
 
         self.assertEqual(self.client.post(url, {"enabled": "false", "previous": "true"}).status_code, 302)
         epic.refresh_from_db()
         epic_run.refresh_from_db()
         self.assertFalse(epic_run.brave_mode)
-        self.assertFalse(epic.inherit_brave_mode_to_children)
+        self.assertFalse(epic.brave_mode)
 
     def test_epic_toggle_rolls_back_run_and_inheritance_setting_together(self):
         epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
         epic_run = AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
-        with patch.object(RunEvent.objects, "create", side_effect=RuntimeError("audit failed")):
+        with patch.object(RunEvent.objects, "bulk_create", side_effect=RuntimeError("audit failed")):
             with self.assertRaisesMessage(RuntimeError, "audit failed"):
-                self.client.post(reverse("set_brave_mode", args=[epic_run.pk]), self.enable)
+                self.client.post(reverse("set_task_brave_mode", args=[epic.pk]), self.enable)
         epic.refresh_from_db()
         epic_run.refresh_from_db()
         self.assertFalse(epic_run.brave_mode)
-        self.assertFalse(epic.inherit_brave_mode_to_children)
+        self.assertFalse(epic.brave_mode)
 
     def test_toggle_requires_post_csrf_confirmation_and_current_value(self):
         self.assertEqual(self.client.get(self.url).status_code, 405)
@@ -82,18 +83,13 @@ class BraveModeTests(TestCase):
         self.assertEqual(self.client.post(self.url, self.enable).status_code, 302)
         self.assertEqual(self.client.post(self.url, self.enable).status_code, 409)
 
-    def test_cancelled_terminal_and_superseded_runs_cannot_be_changed(self):
-        self.run.cancel_requested = True
-        self.run.save(update_fields=["cancel_requested"])
-        self.assertEqual(self.client.post(self.url, self.enable).status_code, 409)
-        self.run.cancel_requested = False
-        self.run.status = AgentRun.Status.COMPLETED
-        self.run.save(update_fields=["cancel_requested", "status"])
-        self.assertEqual(self.client.post(self.url, self.enable).status_code, 409)
-        self.run.status = AgentRun.Status.RUNNING
-        self.run.save(update_fields=["status"])
-        AgentRun.objects.create(task=self.task, task_version=0, status=AgentRun.Status.PENDING)
-        self.assertEqual(self.client.post(self.url, self.enable).status_code, 409)
+    def test_old_run_form_cannot_enable_expanded_task_scope(self):
+        response = self.client.post(reverse("set_brave_mode", args=[self.run.pk]), self.enable)
+        self.assertContains(response, "Reload the task", status_code=409)
+        self.run.refresh_from_db()
+        self.task.refresh_from_db()
+        self.assertFalse(self.run.brave_mode)
+        self.assertFalse(self.task.brave_mode)
 
     def test_task_and_project_pages_show_run_controls(self):
         page = self.client.get(reverse("task_detail", args=[self.task.pk]))
@@ -112,16 +108,16 @@ class BraveModeTests(TestCase):
         epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
         AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
         page = self.client.get(reverse("task_detail", args=[epic.pk]))
-        self.assertContains(page, "Future child-task runs in this epic will inherit this setting")
-        self.assertContains(page, "Future child-task runs created for this epic will also start with Brave Mode enabled")
+        self.assertContains(page, "Applies immediately to active runs and to future runs")
+        self.assertContains(page, "This immediately affects active runs and future runs for this task and all descendants")
         self.assertContains(page, "destructive operations")
-        self.assertContains(page, "Existing child runs are unchanged")
+        self.assertContains(page, "New child tasks inherit this setting")
 
     def test_rendered_controls_submit_with_csrf_protection(self):
         client = Client(enforce_csrf_checks=True)
-        for page_url, run in (
-            (reverse("task_detail", args=[self.task.pk]), self.run),
-            (reverse("project_run_detail", args=[self.other.pk]), self.other),
+        for page_url, toggle_url, run in (
+            (reverse("task_detail", args=[self.task.pk]), reverse("set_task_brave_mode", args=[self.task.pk]), self.run),
+            (reverse("project_run_detail", args=[self.other.pk]), reverse("set_brave_mode", args=[self.other.pk]), self.other),
         ):
             with self.subTest(run=run.pk):
                 page = client.get(page_url)
@@ -130,12 +126,58 @@ class BraveModeTests(TestCase):
                 self.assertIsNotNone(form)
                 token = re.search(r'name="csrfmiddlewaretoken" value="([^"]+)"', form.group(1))
                 self.assertIsNotNone(token)
-                response = client.post(reverse("set_brave_mode", args=[run.pk]), {
+                response = client.post(toggle_url, {
                     **self.enable, "csrfmiddlewaretoken": token.group(1),
                 })
                 self.assertEqual(response.status_code, 302)
                 run.refresh_from_db()
                 self.assertTrue(run.brave_mode)
+
+    def test_idle_task_toggle_propagates_to_descendants_and_active_runs(self):
+        root = Task.objects.create(kind=Task.Kind.EPIC, title="Root", request="r")
+        child = Task.objects.create(kind=Task.Kind.EPIC, parent=root, title="Child", request="r")
+        grandchild = Task.objects.create(parent=child, title="Grandchild", request="r")
+        active = AgentRun.objects.create(task=grandchild, task_version=0, status=AgentRun.Status.WAITING)
+        historical = AgentRun.objects.create(task=child, task_version=0, status=AgentRun.Status.COMPLETED)
+        url = reverse("set_task_brave_mode", args=[root.pk])
+
+        page = self.client.get(reverse("task_detail", args=[root.pk]))
+        self.assertContains(page, url)
+        self.assertEqual(self.client.post(url, self.enable).status_code, 302)
+        for task in (root, child, grandchild):
+            task.refresh_from_db()
+            self.assertTrue(task.brave_mode)
+        active.refresh_from_db()
+        historical.refresh_from_db()
+        self.assertTrue(active.brave_mode)
+        self.assertFalse(historical.brave_mode)
+        self.assertTrue(active.events.filter(kind="human brave mode", content__contains="enabled").exists())
+        new_child = Task.objects.create(parent=grandchild, title="New child", request="r")
+        self.assertTrue(new_child.brave_mode)
+        self.assertFalse(self.task.brave_mode)
+
+        self.assertEqual(self.client.post(url, {"enabled": "false", "previous": "true"}).status_code, 302)
+        for task in (root, child, grandchild, new_child):
+            task.refresh_from_db()
+            self.assertFalse(task.brave_mode)
+        active.refresh_from_db()
+        self.assertFalse(active.brave_mode)
+        self.assertTrue(active.events.filter(kind="human brave mode", content__contains="disabled").exists())
+
+    def test_idle_task_toggle_requires_confirmation_and_rejects_stale_value(self):
+        url = reverse("set_task_brave_mode", args=[self.task.pk])
+        self.assertEqual(self.client.post(url, {"enabled": "true", "previous": "false"}).status_code, 400)
+        self.assertEqual(self.client.post(url, self.enable).status_code, 302)
+        self.assertEqual(self.client.post(url, self.enable).status_code, 409)
+
+    def test_new_independent_run_uses_task_setting(self):
+        task = Task.objects.create(title="Idle", request="r")
+        AcpEndpoint.objects.create(name="Worker", worker_id="brave-new-run")
+        url = reverse("set_task_brave_mode", args=[task.pk])
+        self.assertEqual(self.client.post(url, self.enable).status_code, 302)
+        run = create_run(task, stage=Task.Stage.ARCHITECT, task_version=0, request_snapshot="r", plan_snapshot="")
+        self.assertTrue(run.brave_mode)
+        self.assertTrue(run.events.filter(kind="human brave mode").exists())
 
     def test_database_busy_reports_failure_and_rolls_back(self):
         if connection.vendor != "sqlite":
@@ -175,13 +217,13 @@ class BraveModePersistenceTests(TransactionTestCase):
         original_update = QuerySet.update
 
         def observed_update(queryset, **kwargs):
-            if queryset.model is AgentRun and "brave_mode" in kwargs:
+            if queryset.model is Task and "brave_mode" in kwargs:
                 attempting_update.set()
             return original_update(queryset, **kwargs)
 
         def toggle():
             try:
-                return Client().post(reverse("set_brave_mode", args=[run.pk]), {
+                return Client().post(reverse("set_task_brave_mode", args=[task.pk]), {
                     "enabled": "true", "previous": "false", "confirmed": "true",
                 }).status_code
             finally:
@@ -189,7 +231,7 @@ class BraveModePersistenceTests(TransactionTestCase):
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             with transaction.atomic():
-                AgentRun.objects.filter(pk=run.pk).update(status=run.status)
+                Task.objects.filter(pk=task.pk).update(priority=task.priority)
                 with patch.object(QuerySet, "update", observed_update):
                     future = executor.submit(toggle)
                     self.assertTrue(attempting_update.wait(5))
@@ -283,7 +325,7 @@ class BraveContinuationTests(TestCase):
         AcpEndpoint.objects.create(name="Worker", worker_id="brave-continuation")
         self.task = Task.objects.create(
             title="Task", request="r", plan="p", approval_state=Task.ApprovalState.PLAN_APPROVED,
-            stage=Task.Stage.DEVELOPER,
+            stage=Task.Stage.DEVELOPER, brave_mode=True,
         )
         self.run = AgentRun.objects.create(
             task=self.task, stage=Task.Stage.DEVELOPER, task_version=0, status=AgentRun.Status.COMPLETED,
@@ -304,15 +346,14 @@ class BraveContinuationTests(TestCase):
         launch.assert_called_once()
 
     @patch("tasks.automation._launch")
-    def test_direct_continuation_keeps_run_setting_when_epic_inheritance_is_enabled(self, launch):
+    def test_direct_continuation_uses_task_setting_not_previous_run_or_parent(self, launch):
         epic = Task.objects.create(
             kind=Task.Kind.EPIC, title="Epic", request="r", stage=Task.Stage.IMPLEMENTATION,
-            approval_state=Task.ApprovalState.PLAN_APPROVED, inherit_brave_mode_to_children=True,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, brave_mode=True,
         )
         self.task.parent = epic
-        self.task.save(update_fields=["parent"])
-        self.run.brave_mode = False
-        self.run.save(update_fields=["brave_mode"])
+        self.task.brave_mode = False
+        self.task.save(update_fields=["parent", "brave_mode"])
 
         continue_automatic_run(self.run.pk)
 
@@ -321,7 +362,7 @@ class BraveContinuationTests(TestCase):
 
     @patch("tasks.automation._launch")
     def test_independent_continuation_starts_with_mode_off(self, launch):
-        Task.objects.filter(pk=self.task.pk).update(stage=Task.Stage.TESTING)
+        Task.objects.filter(pk=self.task.pk).update(stage=Task.Stage.TESTING, brave_mode=False)
         continue_automatic_task(self.task.pk)
         self.assertFalse(self.task.runs.first().brave_mode)
         launch.assert_called_once()

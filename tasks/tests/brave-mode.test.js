@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const script = await readFile(new URL("../static/tasks/brave-mode.js", import.meta.url), "utf8");
 
-function setup(enabled = "true", epic = false, modal = true) {
+function setup(enabled = "true", task = false, modal = true) {
     const handlers = {};
     const dialog = {
         opened: false,
@@ -26,7 +26,7 @@ function setup(enabled = "true", epic = false, modal = true) {
     const card = {querySelector: (selector) => selector === "[data-brave-mode-dialog]" ? dialog : form};
     const form = {
         elements: {enabled: {value: enabled}, confirmed: {value: "false"}},
-        dataset: {braveModeEpic: epic ? "true" : "false"},
+        dataset: {braveModeTask: task ? "true" : "false"},
         matches: () => true,
         closest: () => card,
         querySelector: () => toggle,
@@ -94,10 +94,10 @@ test("disabling submits without a confirmation", () => {
     assert.equal(state.dialog.opened, false);
 });
 
-test("fallback confirmation explains epic child-run scope and destructive permission bypass", () => {
+test("fallback confirmation explains task and descendant scope and destructive permission bypass", () => {
     const state = setup("true", true, false);
     assert.equal(state.submit().prevented, true);
-    assert.match(state.confirmationMessage, /Future child-task runs in this epic/);
+    assert.match(state.confirmationMessage, /active runs and future runs for this task and all descendants/);
     assert.match(state.confirmationMessage, /even for destructive operations/);
     assert.equal(state.form.submitted, true);
 });

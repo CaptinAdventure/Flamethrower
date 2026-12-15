@@ -64,8 +64,7 @@ def set_workflow_pause(request, task_id):
                 changed_set = set(changed_ids)
                 for pk in ids:
                     if pk in changed_set:
-                        latest_run = AgentRun.objects.filter(task_id=pk).first()
-                        continue_automatic_task(pk, inherited_run_id=latest_run.pk if latest_run else None)
+                        continue_automatic_task(pk)
 
             transaction.on_commit(resume_workflows)
     return redirect("task_detail", task_id=task_id)
@@ -349,13 +348,22 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
 
         if not epic_gate_ready(task):
             return "Every child task must be finished or abandoned before recording the epic gate."
-        if advance and form.cleaned_data["result"] != GateDecision.Result.PASSED:
-            return "An epic can only advance with a passed result; it cannot be waived."
-        if advance and task.gate_decisions.filter(
+        failed = task.gate_decisions.filter(
                 stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
                 result=GateDecision.Result.FAILED, advanced=False,
-        ).exists():
-            return "This epic failed the gate. Amend or add child tasks before passing it."
+        ).exists()
+        if advance:
+            if form.cleaned_data["result"] == GateDecision.Result.PASSED:
+                if failed:
+                    return "This epic failed the gate. Reconcile the breakdown or record a human waiver."
+            elif actor != "human":
+                return "Only a human can waive a recorded failed epic gate."
+            elif not failed:
+                return "Only a recorded failed epic gate can be waived."
+            elif form.cleaned_data["result"] != GateDecision.Result.FAILED:
+                return "The waiver must preserve the failed result."
+            elif form.cleaned_data["gate_action"] != "waiver":
+                return "Select Waiver / Force to accept the failed result."
     else:
         from ..dependencies import execution_block_reason
 

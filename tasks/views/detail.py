@@ -14,6 +14,7 @@ from ..agent import protected_read_directories
 from ..architect_checks import checks_for_display
 from ..automation import workflow_action_blocked, workflow_continue_block_reason
 from ..command_permissions import command_tokens, reported_command_path_commands, reported_commands
+from ..developer_progress import developer_progress
 from ..forms import ArchitectRefinementForm, GateDecisionForm, RecommendationForm, ReworkForm, StageForm
 from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
@@ -173,7 +174,7 @@ def _child_lane(child):
     return "development"
 
 
-def _epic_swimlanes(children):
+def _epic_swimlanes(children, progress):
     """Group an epic's children into status lanes with their attention and live run state."""
     from .board import child_attention
 
@@ -184,6 +185,7 @@ def _epic_swimlanes(children):
             "task": child,
             "attention": child_attention(child),
             "run_status": run.get_status_display() if run and run.status in AgentRun.ACTIVE else "",
+            "developer_progress": progress.get(child.pk),
         })
     return list(lanes.values())
 
@@ -349,13 +351,27 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     latest_decision = task.gate_decisions.filter(
         stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
     ).first()
+    epic_gate_is_ready = True
+    epic_gate_results = []
+    if task.kind == Task.Kind.EPIC and task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
+        from ..dependencies import epic_gate_ready
+
+        epic_gate_is_ready = epic_gate_ready(task)
+        epic_gate_results = list(task.gate_decisions.filter(
+            stage=task.stage, task_version=task.version, work_cycle=task.work_cycle, advanced=False,
+        ).values_list("result", flat=True))
     workflow_action = _requested_workflow_action(request, task, gate_form, rework_form, architect_refinement_form)
     gate_initial, rework_initial = _gate_initial_values(stage_initial, latest_decision, current_report, workflow_action)
     indexing_active = Task.objects.filter(
         relates_indexing__in=[Task.IndexingStatus.PENDING, Task.IndexingStatus.IN_PROGRESS],
     ).exists()
     current_run_active = bool(current_run and current_run.status in AgentRun.ACTIVE)
-    epic_swimlanes = _epic_swimlanes(children) if task.kind == Task.Kind.EPIC else None
+    progress_tasks = children if task.kind == Task.Kind.EPIC and task.stage == Task.Stage.IMPLEMENTATION else []
+    if (task.stage == Task.Stage.DEVELOPER and current_run_active and current_run.stage == Task.Stage.DEVELOPER
+            and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle):
+        progress_tasks = [task]
+    progress = developer_progress(progress_tasks)
+    epic_swimlanes = _epic_swimlanes(children, progress) if task.kind == Task.Kind.EPIC else None
     children_active = any(item["run_status"] for lane in epic_swimlanes or () for item in lane["children"])
     show_next_action_request = (
             not current_run_active
@@ -396,6 +412,9 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "workflow_action": workflow_action,
         "workflow_continue_block_reason": workflow_continue_block_reason(task, current_run),
         "manual_workflow_actions_available": not workflow_action_blocked(task),
+        "epic_gate_is_ready": epic_gate_is_ready,
+        "epic_gate_has_recorded_result": bool(epic_gate_results),
+        "epic_gate_has_failed": "failed" in epic_gate_results,
         **task_link_context(task),
         "workflow_steps": _workflow_steps(task),
         "stage_form": StageForm(initial=stage_initial),
@@ -411,6 +430,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
         "review_summary_run": review_summary_run,
         "latest_decision": latest_decision,
         "developer_report": developer_report,
+        "developer_progress": progress.get(task.pk),
         **architect,
         "approvals": task.approvals.all(),
         "external_work_records": task.external_work_records.all()[:50],

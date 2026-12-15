@@ -169,5 +169,5 @@
         </div>
     </section>
 {% else %}
-    <!-- Agent is working -->
+    {% if developer_progress %}{% include "tasks/components/developer_progress.html" with progress=developer_progress only %}{% endif %}
 {% endif %}

@@ -76,6 +76,7 @@ def create_run(task, **values):
                 raise AcpUnavailable("This task already has an active run or an interruption awaiting acknowledgement.")
             run = AgentRun.objects.create(
                 acp_endpoint=endpoint, task=task, model_id=task.model_id,
+                brave_mode=task.brave_mode,
                 default_models_snapshot=(
                     None if task.model_id else default_model_snapshot(stage, automatic_routing=endpoint is None)
                 ), **values,

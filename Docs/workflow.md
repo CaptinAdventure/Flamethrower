@@ -165,18 +165,19 @@ worker is a sandbox.
 
 ### Brave Mode
 
-**Brave Mode** is stored per run in the project's SQLite database. New task and
-project runs start with it off, except that a directly automatic continuation of
-the same task inherits the preceding run's value. Task settings and project-run
-pages allow changing an active run; project runs can also enable it at creation.
-Enabling it
+**Brave Mode** is a persistent setting on each task in the project's SQLite database.
+It can be changed at any time and applies immediately to active runs and to future
+runs of that task and all its descendants. New child tasks inherit their parent's
+setting. A child can subsequently be changed independently; changing the parent
+again updates all its descendants. Project runs have a separate per-run setting
+and can enable it at creation or while active. Enabling it
 requires confirmation and automatically selects the agent's one-time allow
 option for every permission request, regardless of tool, command, path or kind.
 This includes pending permission requests, without saving repository-wide rules.
 Decisions are recorded in run history. Agents that offer no one-time allow option
 still cannot be approved automatically.
 
-The setting does not propagate to child tasks or work created by a project run.
+Project-run settings do not propagate to work created by a project run.
 Turning it off restores normal permission policies for future
 decisions; actions already allowed cannot be undone. Questions, request and plan
 approvals, workflow gates, cancellation, and gateway authorization are unchanged.
@@ -206,10 +207,14 @@ also be entered and approved manually. After Epic plan approval, an agent
 proposes Tasks and links. Review and edit the JSON breakdown or ask the agent
 to refine it; approval creates the children and links atomically. The approved
 Epic plan and child scope authorize each child to run Developer and Testing.
-The Epic displays its child statuses. After all children are Done or Abandoned, Epic Review
+The Epic displays its child statuses and any valid Developer progress estimates.
+During an active Developer run, the task's Next action also shows the estimate
+when no action is required. Estimates may be absent and 100% does not mean the
+work is complete. After all children are Done or Abandoned, Epic Review
 assesses the entire request and plan; there is no separate Epic Testing stage. Abandoned work is not
 evidence that the request was implemented. If an Epic gate fails, reconcile
-the breakdown to amend or add Tasks before rerunning the Epic gates.
+the breakdown to amend or add Tasks before rerunning the Epic gates, or record
+an explicit human waiver accepting the failed result and its risks.
 Unchanged children retain their progress and evidence. Changed unfinished children
 restart at Developer; changed completed children remain Done and create separate
 follow-up tasks. Links in the proposal that reference a changed completed child
@@ -358,7 +363,8 @@ side effect; use **Continue workflow** on an eligible idle task after upgrading.
 Task Testing and Epic Review can use manual evidence, separate Copilot ACP sessions, or
 both. When automation pauses at a gate, record a human result and evidence; a
 failed or NOT_YET_VERIFIED Task result requires an explicit recorded waiver to
-advance. Epic gates require a passing result and cannot be waived. Saving results without advancing is supported. A completed agent
+advance. A failed Epic gate can be advanced only by a human waiver with a reason;
+the failed result remains in the history. Saving results without advancing is supported. A completed agent
 turn does not prove the gate passed. Review sessions use the same configured server: independent
 review and read-only enforcement are NOT_YET_VERIFIED. Testing and review
 agents can modify files or execute commands; the server is trusted, not

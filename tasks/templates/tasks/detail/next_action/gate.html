@@ -111,7 +111,14 @@
 <section class="card">
     <h2>{{ task.get_stage_display }} decision</h2>
 
-    {% if manual_workflow_actions_available %}
+    {% if manual_workflow_actions_available and task.kind == "epic" and not epic_gate_is_ready %}
+        <p role="status">Finish or abandon all child tasks and resolve prerequisites before recording an Epic gate.</p>
+    {% elif manual_workflow_actions_available %}
+        {% if task.kind == "epic" and epic_gate_has_failed %}
+            <p>A failed Epic review cannot be passed or rerun without reconciliation. You can instead accept the failure with a recorded human waiver.</p>
+        {% elif task.kind == "epic" and epic_gate_has_recorded_result %}
+            <p>Reconcile the Epic breakdown before rerunning this gate, or record your assessment below.</p>
+        {% endif %}
         <p>Assess the {{ task.get_stage_display|lower }} evidence for version {{ task.version }}, work cycle {{ task.work_cycle }}. This does not reapprove the request or
             plan.</p>
     {% else %}
@@ -119,8 +126,10 @@
             passing result.</p>
     {% endif %}
 
-    {% if manual_workflow_actions_available %}
-        {% if workflow_action == "pass" or workflow_action == "fail" or workflow_action == "hold" or workflow_action == "waiver" %}
+    {% if manual_workflow_actions_available and epic_gate_is_ready %}
+        {% if task.kind == "epic" and workflow_action == "pass" and epic_gate_has_failed or task.kind == "epic" and workflow_action == "run" and epic_gate_has_recorded_result or task.kind == "epic" and workflow_action == "waiver" and not epic_gate_has_failed %}
+            <p role="status">This action is unavailable for the current Epic gate. Reload and select an available action.</p>
+        {% elif workflow_action == "pass" or workflow_action == "fail" or workflow_action == "hold" or workflow_action == "waiver" %}
             <div data-action-editor>
                 <h3>{% if workflow_action == "pass" %}Pass {{ task.get_stage_display }}{% elif workflow_action == "fail" %}Fail
                     {{ task.get_stage_display }}{% elif workflow_action == "hold" %}Hold {{ task.get_stage_display }}{% else %}Waiver / Force{% endif %}</h3>
@@ -144,7 +153,11 @@
                     {{ gate_form.non_field_errors }}
 
                     {% if workflow_action == "waiver" %}
-                        <div class="field">
+                        {% if task.kind == "epic" %}
+                            <p>Actual result: <strong>Failed</strong>. The failed result and waiver will be retained in the Epic history.</p>
+                            <input type="hidden" name="result" value="failed">
+                            {{ gate_form.result.errors }}
+                        {% else %}<div class="field">
                             <label for="{{ gate_form.result.id_for_label }}">Actual result</label>
                             <select name="result" id="{{ gate_form.result.id_for_label }}" required>
                                 <option value="unverified"{% if gate_form.result.value == "unverified" %} selected{% endif %}>Not yet verified</option>
@@ -152,7 +165,7 @@
                             </select>
 
                             {{ gate_form.result.errors }}
-                        </div>
+                        </div>{% endif %}
                     {% else %}
                         {{ gate_form.result.as_hidden }}
                         {{ gate_form.result.errors }}
@@ -207,7 +220,7 @@
                     {% if current_report.recommendation.recommendation == 'rework' %} (Agent recommended){% endif %}
                 </a>{% endif %}
 
-                {% if not acp_issue %}
+                {% if not acp_issue and not epic_gate_has_recorded_result %}
                     <a class="button secondary" href="?next_action=run#next-action">
                         {% if current_run.stage == task.stage %}
                             Rerun
@@ -217,15 +230,15 @@
                     </a>
                 {% endif %}
 
-                <a class="button secondary {% if current_report.recommendation.recommendation == 'advance' %} button-recommended{% endif %}"
+                {% if not epic_gate_has_failed %}<a class="button secondary {% if current_report.recommendation.recommendation == 'advance' %} button-recommended{% endif %}"
                    href="?next_action=pass#next-action">
                     Pass
                     {% if current_report.recommendation.recommendation == 'advance' %} (Agent recommended){% endif %}
-                </a>
+                </a>{% endif %}
                 <a class="button secondary" href="?next_action=fail#next-action">Fail</a>
                 <a class="button secondary{% if current_report.recommendation.recommendation == 'hold' %} button-recommended{% endif %}"
                    href="?next_action=hold#next-action">Hold{% if current_report.recommendation.recommendation == 'hold' %} (Agent recommended){% endif %}</a>
-                {% if task.kind != "epic" %}<a class="button secondary" href="?next_action=waiver#next-action">Waiver / Force</a>{% endif %}
+                {% if task.kind != "epic" or epic_gate_has_failed %}<a class="button secondary" href="?next_action=waiver#next-action">Waiver / Force</a>{% endif %}
             </div>
         {% endif %}
     {% endif %}
