@@ -27,6 +27,7 @@
         </div>
         {% if inline_title_edit %}<p class="task-title-status muted" role="status" data-title-status aria-live="polite"></p>{% endif %}
         <span class="badge">{{ task.get_kind_display }}</span>
+        <span class="badge">#{{ task.id }}</span>
         <span class="badge">{{ task.get_stage_display }}</span>
         <span class="badge">{{ task.get_status_display }}</span>
         {% if task.manual_paused %}<span class="badge">Workflow paused</span>{% endif %}

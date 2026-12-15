@@ -11,8 +11,10 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from .board import task_list
 from ..breakdown import EPIC_CHILD_REVISION_PAUSE
+from ..attachments import request_attachment, request_attachment_will_change, set_request_attachment
 from ..forms import QuickTaskForm, StageForm, TaskForm, TaskMetadataForm
-from ..models import AgentRun, Approval, Task
+from ..forms.task import ImageUploadField
+from ..models import AgentRun, Approval, RunEvent, Task
 from ..title_generation import UnusableTitleError, generate_title
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,8 @@ class TaskTitleForm(forms.Form):
 
 class TaskRequestForm(forms.Form):
     request = forms.CharField(widget=forms.Textarea)
+    request_image = ImageUploadField(label="Request screenshot")
+    remove_request_image = forms.BooleanField(label="Remove request screenshot", required=False)
 
 
 class TaskPlanForm(forms.Form):
@@ -58,7 +62,11 @@ def edit_task_content(request, task_id, *, field):
 
     task = get_object_or_404(Task, pk=task_id)
     form_class = TaskRequestForm if field == "request" else TaskPlanForm
-    form = form_class(request.POST if request.method == "POST" else None, initial={field: getattr(task, field)})
+    form = form_class(
+        request.POST if request.method == "POST" else None,
+        request.FILES if request.method == "POST" else None,
+        initial={field: getattr(task, field)},
+    )
     revision = StageForm(request.POST if request.method == "POST" else None, initial={
         "version": task.version, "stage_version": task.stage_version,
     })
@@ -83,7 +91,12 @@ def edit_task_content(request, task_id, *, field):
                     values[field] = form.cleaned_data[field]
                     if field == "request":
                         values["plan"] = ""
-                    if not persist_task_content(task.pk, task, values, **revision.cleaned_data):
+                    request_image = form.cleaned_data.get("request_image")
+                    remove_request_image = form.cleaned_data.get("remove_request_image", False)
+                    if not persist_task_content(
+                            task.pk, task, values, **revision.cleaned_data,
+                            request_image=request_image, remove_request_image=remove_request_image,
+                    ):
                         form.add_error(None, "The task or its Epic changed. Resolve related runs and reload before revising.")
                         status = 409
                     else:
@@ -115,6 +128,7 @@ def edit_task_content(request, task_id, *, field):
             form.add_error(None, "Invalid task revision. Reload before revising.")
     return render(request, "tasks/content_edit.html", {
         "task": task, "form": form, "version_form": revision, "field": field, "block_reason": block_reason,
+        "request_attachment": request_attachment(task),
     }, status=status)
 
 
@@ -122,10 +136,14 @@ def edit_task_content(request, task_id, *, field):
 def persist_task_content(
         task_id, original, values, version, stage_version, *,
         acp_selection=None, selected_acp_endpoint=None, update_acp=False,
+        request_image=None, remove_request_image=False,
 ):
+    attachment_changed = request_attachment_will_change(
+        original, request_image, remove=remove_request_image,
+    )
     content_changed = any(
         values[key] != getattr(original, key) for key in ("title", "request", "plan")
-    )
+    ) or attachment_changed
     from ..dependencies import has_running_dependents
 
     if content_changed and original.parent_id:
@@ -161,7 +179,7 @@ def persist_task_content(
         ))
 
     approval_state = original.approval_state
-    if values["title"] != original.title or values["request"] != original.request:
+    if attachment_changed or values["title"] != original.title or values["request"] != original.request:
         approval_state = Task.ApprovalState.DRAFT
         stage = Task.Stage.DRAFT
     elif values["plan"] != original.plan and approval_state == Task.ApprovalState.PLAN_APPROVED:
@@ -169,7 +187,9 @@ def persist_task_content(
         stage = Task.Stage.ARCHITECT
     else:
         stage = original.stage
-    request_changed = values["title"] != original.title or values["request"] != original.request
+    request_changed = (
+        values["title"] != original.title or values["request"] != original.request or attachment_changed
+    )
     plan_changed = values["plan"] != original.plan
     pause_reason = original.automatic_pause_reason
     gate_returns = original.automatic_gate_returns
@@ -198,6 +218,8 @@ def persist_task_content(
         **indexing_updates,
         **acp_update,
     )
+    if changed and attachment_changed:
+        set_request_attachment(original, request_image, remove=remove_request_image)
     if changed and original.kind == Task.Kind.EPIC and original.children.exists():
         original.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).update(
             automatic_pause_reason=EPIC_CHILD_REVISION_PAUSE,
@@ -245,9 +267,11 @@ def quick_task(request):
 
 @require_http_methods(["GET", "POST"])
 def task_create(request):
-    form = TaskForm(request.POST or None)
+    form = TaskForm(request.POST or None, request.FILES or None)
     if request.method == "POST" and form.is_valid():
-        task = form.save()
+        with transaction.atomic():
+            task = form.save()
+            set_request_attachment(task, form.cleaned_data.get("request_image"))
         return redirect("task_detail", task_id=task.pk)
     return render(request, "tasks/form.html", {"form": form, "creating": True})
 
@@ -283,7 +307,16 @@ def set_task_metadata(request, task_id):
 
         if task.status == Task.Status.ABANDONED and status != Task.Status.ABANDONED and has_running_dependents(task):
             return action_error(request, "A dependent task is running. Stop it before reopening this prerequisite.", 409)
-        if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED) and task.runs.filter(status__in=AgentRun.ACTIVE).exists():
+        managed_run = getattr(request, "_managed_run", None)
+        blocking_run = None
+        if status != task.status and status == Task.Status.BLOCKED and managed_run:
+            blocking_run = task.runs.select_for_update().filter(
+                pk=managed_run.pk, status__in=AgentRun.EXECUTING, cancel_requested=False,
+            ).first()
+        active_runs = task.runs.filter(status__in=AgentRun.ACTIVE)
+        if blocking_run:
+            active_runs = active_runs.exclude(pk=blocking_run.pk)
+        if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED) and active_runs.exists():
             return action_error(request, "Finish or cancel the active run before blocking or abandoning this task.", 409)
         if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED) and task.kind == Task.Kind.EPIC and task.children.filter(
                 runs__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED),
@@ -296,7 +329,7 @@ def set_task_metadata(request, task_id):
         if status != Task.Status.READY and not pause_reason:
             pause_reason = "Task status prevents advancement. Set it to Ready before continuing the workflow."
         candidates = Task.objects.filter(pk=task.pk, version=task.version, stage_version=task.stage_version)
-        if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED):
+        if status != task.status and status in (Task.Status.BLOCKED, Task.Status.ABANDONED) and not blocking_run:
             candidates = candidates.exclude(runs__status__in=AgentRun.ACTIVE)
         changed = candidates.update(
             status=status, severity=form.cleaned_data["severity"], blocked_reason=reason,
@@ -304,6 +337,12 @@ def set_task_metadata(request, task_id):
         )
         if not changed:
             return action_error(request, "The task changed. Reload before changing its details.", 409)
+        if blocking_run:
+            blocking_run.cancel_requested = True
+            blocking_run.save(update_fields=["cancel_requested"])
+            RunEvent.objects.create(
+                run=blocking_run, kind="status", content="Cancellation requested because the agent blocked this task.",
+            )
         if status != task.status and status == Task.Status.ABANDONED:
             from ..dependencies import wake_dependents
 
@@ -328,7 +367,8 @@ def task_edit(request, task_id):
         from .api_support import action_error
 
         return action_error(request, "Cannot edit a task while its agent is running.", 409)
-    form = TaskForm(request.POST or None, instance=task)
+    files = None if getattr(request, "_mcp_action", False) else request.FILES or None
+    form = TaskForm(request.POST or None, files, instance=task)
     version_form = StageForm(request.POST or None, initial={"version": task.version, "stage_version": task.stage_version})
     if request.method == "POST" and form.is_valid() and version_form.is_valid():
         # ModelForm validation mutates its instance; fetch the persisted values separately.
@@ -341,11 +381,14 @@ def task_edit(request, task_id):
             return action_error(request, "This task changed in another view. Reload before editing.", 409, errors=form.errors)
         acp_selection = values["acp_selection"]
         selected_acp_endpoint = values["selected_acp_endpoint"]
+        request_image = values.get("request_image")
+        remove_request_image = values.get("remove_request_image", False)
         if persist_task_content(
                 task_id, original, values,
                 version_form.cleaned_data["version"], version_form.cleaned_data["stage_version"],
                 acp_selection=acp_selection, selected_acp_endpoint=selected_acp_endpoint,
                 update_acp=not getattr(request, "_mcp_action", False),
+                request_image=request_image, remove_request_image=remove_request_image,
         ):
             return redirect("task_detail", task_id=task_id)
         form.add_error(None, "This task changed in another view. Reload before editing.")
@@ -452,7 +495,7 @@ def update_task_title(request, task_id):
 
 @require_POST
 def update_task_request(request, task_id):
-    request_form = TaskRequestForm(request.POST)
+    request_form = TaskRequestForm(request.POST, request.FILES)
     version_form = StageForm(request.POST)
     if not request_form.is_valid() or not version_form.is_valid():
         errors = {}
@@ -471,7 +514,12 @@ def update_task_request(request, task_id):
         if task.is_stale(version, stage_version):
             return JsonResponse({"error": "This task changed in another view. Reload before editing."}, status=409)
         values = {"title": task.title, "request": request_form.cleaned_data["request"], "plan": task.plan}
-        if not persist_task_content(task_id, task, values, version, stage_version):
+        request_image = request_form.cleaned_data.get("request_image")
+        remove_request_image = request_form.cleaned_data.get("remove_request_image", False)
+        if not persist_task_content(
+                task_id, task, values, version, stage_version,
+                request_image=request_image, remove_request_image=remove_request_image,
+        ):
             return JsonResponse({"error": "This task changed in another view. Reload before editing."}, status=409)
         task.refresh_from_db()
 

@@ -5,6 +5,4 @@
     <p><a href="{% url 'task_detail' task.pk %}#conversation">← {{ task.title }}</a></p>
     <h1>Task conversation</h1>
     {% include "tasks/detail/conversation.html" %}
-    {% if not request.GET.page %}
-        <script src="{% static 'tasks/conversation.js' %}" defer></script>{% endif %}
 {% endblock %}

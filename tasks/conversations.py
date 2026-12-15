@@ -3,6 +3,7 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 
+from .attachments import attachment_data
 from .models import CommentReceipt, ConversationParticipant, Task, TaskComment
 
 MAX_BYTES = 4096
@@ -21,6 +22,10 @@ def conversation_instructions(task_id):
         "Use POST /api/tasks/{task_id}/participants/ with {} to obtain a nickname; "
         "POST /api/tasks/{task_id}/comments/read/ with {\"nickname\":\"...\"} to read; "
         "POST /api/tasks/{task_id}/comments/ with nickname, subject, body and optional reply_to to post. "
+        "Screenshot metadata identifies attachments: inspect them with read_task_attachment_image, or use "
+        "stage_task_attachment_image and an image viewer if image tool content is unavailable. If an annotation "
+        "is ambiguous, ask a focused question as a reply_to the relevant comment; do not guess. "
+        "If you cannot inspect images, say so and ask for a text description. "
         "Replace {task_id} with the task number. Pipe each JSON object into the helper. "
         "Nicknames are public identifiers, not authentication. Poll reads if waiting; do not loop indefinitely. "
         "Only read or write if your available tools and permissions allow it."
@@ -47,9 +52,11 @@ def participant_data(participant, current_run=None):
 
 
 def comment_data(comment, current_run=None):
+    attachment = getattr(comment, "attachment", None)
     return {
         "id": comment.pk, "sender": comment.sender, "subject": comment.subject,
         "body": comment.body, "reply_to": comment.reply_to_id, "created_at": comment.created_at.isoformat(),
+        "attachment": attachment_data(attachment) if attachment else None,
         **run_identity(comment.run, current_run),
         "seen_by": [
             {"nickname": receipt.participant.nickname, "read_at": receipt.read_at.isoformat()}
@@ -59,7 +66,9 @@ def comment_data(comment, current_run=None):
 
 
 def comments_query(task):
-    return task.comments.select_related("reply_to", "run").prefetch_related("receipts__participant").order_by("id")
+    return task.comments.select_related("reply_to", "run", "attachment").prefetch_related(
+        "receipts__participant",
+    ).order_by("id")
 
 
 def validate_comment(sender, subject, body):

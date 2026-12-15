@@ -1,6 +1,9 @@
 import uuid
 
 from django.db import models
+from django.db.models import Q
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 
 
 def new_nickname():
@@ -38,3 +41,34 @@ class CommentReceipt(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["comment", "participant"], name="unique_comment_receipt")]
+
+
+def attachment_upload_path(instance, filename):
+    return f"task-attachments/{instance.task_id}/{uuid.uuid4().hex}.png"
+
+
+class TaskVisualAttachment(models.Model):
+    task = models.ForeignKey("tasks.Task", on_delete=models.CASCADE, related_name="visual_attachments")
+    comment = models.OneToOneField(
+        TaskComment, null=True, blank=True, on_delete=models.CASCADE, related_name="attachment",
+    )
+    image = models.ImageField(upload_to=attachment_upload_path)
+    width = models.PositiveIntegerField()
+    height = models.PositiveIntegerField()
+    byte_size = models.PositiveIntegerField()
+    sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["task"], condition=Q(comment__isnull=True), name="unique_task_request_attachment",
+            ),
+        ]
+
+
+@receiver(post_delete, sender=TaskVisualAttachment)
+def remove_task_visual_attachment_file(sender, instance, **kwargs):
+    from ..attachments import delete_attachment_file
+
+    delete_attachment_file(instance)

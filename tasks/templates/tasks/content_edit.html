@@ -13,13 +13,18 @@
         {% endif %}
         {% if task.kind == "epic" %}<p>Unfinished child tasks are paused until the revised Epic breakdown is approved.</p>{% endif %}
         {% if block_reason %}<p role="alert">{{ block_reason }}</p>{% endif %}
-        <form method="post">
+        <form method="post" enctype="multipart/form-data">
             {% csrf_token %}
             {{ version_form }}
             {{ form.non_field_errors }}
             {% for form_field in form %}
-                <div class="field">{{ form_field.label_tag }} {{ form_field }} {{ form_field.errors }}</div>
+                <div class="field">{{ form_field.label_tag }} {{ form_field }} {{ form_field.errors }}
+                    {% if form_field.help_text %}<p class="muted">{{ form_field.help_text }}</p>{% endif %}</div>
             {% endfor %}
+            {% if field == "request" and request_attachment %}
+                <p>Current request screenshot: <a href="{% url 'task_attachment_image' task.id request_attachment.id %}">View screenshot</a></p>
+            {% endif %}
+            <p class="muted">Visual interpretation requires an image-capable ACP/model. Include a text description if yours cannot inspect screenshots.</p>
             <button type="submit"{% if block_reason %} disabled{% endif %}>{% if field == "request" %}Send back to architect{% else %}Approve plan and
                 resume{% endif %}</button>
         </form>

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from flamethrower.rabbit_transport import MAX_MESSAGE
 from . import conversations, local_api
-from .mcp_tasks import McpInputError
+from .mcp_tasks import MAX_ID, McpInputError
 from .models import AgentRun, LinkType, RunEvent, Task
 
 READ_OPERATIONS = frozenset({
@@ -20,7 +20,7 @@ READ_OPERATIONS = frozenset({
     "get_task_decision_text", "list_gate_decisions", "get_gate_text",
     "list_architect_checks", "get_architect_check", "list_architect_check_decisions",
     "list_architect_check_investigations", "get_architect_check_text", "similar_tasks",
-    "list_links", "list_comments", "list_participants", "relationship_types",
+    "list_links", "list_comments", "list_participants", "get_task_attachment_image", "relationship_types",
 })
 PROJECT_PLANNING_WRITES = frozenset({"create_task", "update_task", "link_task", "approve_request", "approve_plan"})
 MAX_API_RESPONSE_BYTES = MAX_MESSAGE - 65536
@@ -116,6 +116,57 @@ def conversation_request(run_id, message):
             if response.status_code < 400:
                 RunEvent.objects.create(run=run, kind="task protocol", content=response.content.decode("utf-8"))
         return response.status_code, json.loads(response.content)
+
+    if task is not None:
+        try:
+            match = resolve(parts.path)
+        except Resolver404:
+            match = None
+        operation = match.kwargs.get("operations", {}).get(method) if match and match.func is local_api.resource else None
+        if operation in ("link_task", "update_metadata"):
+            data = message.get("payload")
+            if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
+                return 400, {"error": "Expected a JSON object without query parameters."}
+            if match.kwargs.get("task_id") != task.pk:
+                return 403, {"error": "A managed run may block only its own task."}
+            if operation == "link_task" and (
+                    data.get("direction") != "in"
+                    or type(data.get("link_type_id")) is not int
+                    or not 1 <= data["link_type_id"] <= MAX_ID
+                    or not LinkType.objects.filter(pk=data.get("link_type_id"), is_dependency=True).exists()
+            ):
+                return 403, {"error": "A managed run may only add a prerequisite to its own task."}
+            if operation == "update_metadata" and (
+                    data.get("status") != Task.Status.BLOCKED or "severity" in data
+            ):
+                return 403, {"error": "A managed run may only block its own task."}
+            with transaction.atomic():
+                if connection.vendor == "sqlite":
+                    AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
+                run = AgentRun.objects.select_for_update().get(pk=run_id)
+                if run.status not in AgentRun.EXECUTING or run.cancel_requested or run.task_id != task.pk:
+                    return 403, {"error": "This run is no longer active."}
+                task = Task.objects.select_for_update().get(pk=run.task_id)
+                if (
+                        task.version != run.task_version or task.stage != run.stage
+                        or task.work_cycle != run.work_cycle or task.finished
+                ):
+                    return 409, {"error": "The run no longer matches the task."}
+                request = HttpRequest()
+                request.method = method
+                request.content_type = "application/json"
+                request._body = json.dumps(data).encode("utf-8")
+                request._managed_run = run
+                response = local_api.dispatch_resource(
+                    request, {method: operation}, task_id=task.pk,
+                )
+                body = json.loads(response.content)
+                if response.status_code < 400:
+                    RunEvent.objects.create(
+                        run=run, kind="task protocol",
+                        content=json.dumps({"operation": operation, "result": body}, ensure_ascii=False),
+                    )
+            return response.status_code, body
 
     if run.task_id is None and run.stage == AgentRun.PROJECT and run.project_mode == AgentRun.ProjectMode.PLANNING:
         try:

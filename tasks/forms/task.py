@@ -1,8 +1,27 @@
 from django import forms
+from django.core.exceptions import ValidationError
 from django.db.models import Q
 
+from ..attachments import normalize_image
 from .widgets import SeveritySelect
 from ..models import AcpEndpoint, Task
+
+
+class ImageUploadField(forms.FileField):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("help_text", "BMP, GIF, JPEG, PNG, or WebP; up to 5 MiB and 20 million pixels.")
+        kwargs.setdefault("widget", forms.FileInput(attrs={"accept": "image/bmp,image/gif,image/jpeg,image/png,image/webp"}))
+        super().__init__(*args, **kwargs)
+
+    def clean(self, data, initial=None):
+        upload = super().clean(data, initial)
+        if upload is None:
+            return None
+        try:
+            return normalize_image(upload)
+        except ValidationError as error:
+            raise forms.ValidationError(error.messages) from error
 
 
 class QuickTaskForm(forms.Form):
@@ -79,9 +98,12 @@ class TaskAcpForm(forms.ModelForm):
 
 class TaskForm(TaskAcpForm):
     kind = forms.ChoiceField(choices=Task.Kind.choices, initial=Task.Kind.EPIC, required=False)
+    request_image = ImageUploadField(label="Request screenshot", required=False)
+    remove_request_image = forms.BooleanField(label="Remove request screenshot", required=False)
+
     class Meta:
         model = Task
-        fields = ["kind", "title", "request", "plan"]
+        fields = ["kind", "title", "request", "plan", "request_image", "remove_request_image"]
         labels = {"request": "Requested change", "plan": "Plan"}
         widgets = {
             "request": forms.Textarea(attrs={"rows": 7}),
@@ -92,6 +114,8 @@ class TaskForm(TaskAcpForm):
         super().__init__(*args, **kwargs)
         if self.instance and self.instance.pk:
             self.fields.pop("kind")
+        else:
+            self.fields.pop("remove_request_image")
 
     def clean_kind(self):
         return self.cleaned_data.get("kind") or Task.Kind.EPIC

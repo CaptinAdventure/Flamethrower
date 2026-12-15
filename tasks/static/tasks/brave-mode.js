@@ -7,7 +7,12 @@
         const dialog = form.closest("#brave-mode-settings").querySelector("[data-brave-mode-dialog]");
         if (typeof dialog.showModal === "function") {
             dialog.showModal();
-        } else if (window.confirm("Enable Brave Mode for this run? Permission prompts, including pending prompts, will be allowed without asking you. Directly automatic task continuations inherit this setting.")) {
+        } else {
+            const scope = form.dataset.braveModeEpic === "true"
+                ? " Future child-task runs in this epic will also start with Brave Mode enabled; existing child runs are unchanged."
+                : " Directly automatic task continuations inherit this setting.";
+            const warning = "Permission prompts, including pending prompts, will be allowed without asking you, even for destructive operations.";
+            if (!window.confirm(`Enable Brave Mode for this run? ${warning}${scope}`)) return;
             form.elements.confirmed.value = "true";
             form.requestSubmit();
         }

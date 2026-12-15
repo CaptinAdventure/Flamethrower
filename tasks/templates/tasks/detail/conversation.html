@@ -16,6 +16,10 @@
                             (task #{{ comment.run.task_id }}, {{ comment.run.get_status_display }}){% endif %}
                         {% if comment.reply_to_id %} · Reply to #{{ comment.reply_to_id }}{% endif %}</p>
                     <div class="content">{{ comment.body }}</div>
+                    {% if comment.attachment %}
+                        <img class="task-attachment-image" src="{% url 'task_attachment_image' task.id comment.attachment.id %}" alt="Screenshot attached to comment #{{ comment.pk }}">
+                    {% endif %}
+                    <button type="button" class="secondary" data-comment-reply="{{ comment.pk }}" data-comment-subject="{{ comment.subject }}">Reply</button>
                     {% if comment.receipts.all %}
                         <p class="muted">Seen by
                             {% for receipt in comment.receipts.all %}{{ receipt.participant.nickname }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
@@ -29,10 +33,11 @@
         </section>
         <section class="card">
             <h2>Add comment</h2>
-            <form method="post" action="{% if embedded %}{% url 'task_detail' task.pk %}#conversation{% else %}{% url 'task_conversation' task.pk %}{% endif %}">
+            <form method="post" data-conversation-form enctype="multipart/form-data" action="{% if embedded %}{% url 'task_detail' task.pk %}#conversation{% else %}{% url 'task_conversation' task.pk %}{% endif %}">
                 {% csrf_token %}
                 {% if embedded %}<input type="hidden" name="return_to" value="detail"><input type="hidden" name="conversation_submit" value="1">{% endif %}
                 {{ form.as_p }}
+                <p class="muted">Visual interpretation requires an image-capable ACP/model. Include a text description if yours cannot inspect screenshots.</p>
                 <button type="submit">Post comment</button>
             </form>
         </section>

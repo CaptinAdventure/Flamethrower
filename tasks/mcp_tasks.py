@@ -1,13 +1,16 @@
+import base64
+
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import F, Q
 from django.http import JsonResponse, QueryDict
 
+from .attachments import attachment_data, request_attachment
 from .architect_checks import investigation_answer
 from .deferred import create_deferred_task as create_deferred, create_run_deferred_tasks, validate_deferred_task
 from .external_work import ExternalWorkConflict, propose_external_work
 from .forms import TaskForm, TaskLinkForm
-from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink
+from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink, TaskVisualAttachment
 from .search import search_tasks
 from .similarity import settings_instance, suggestions
 from .views import editing, planning, workflow
@@ -72,6 +75,8 @@ def task_data(task):
                       ("blocked_reason", task.blocked_reason), ("pause_reason", task.automatic_pause_reason)):
         result[key] = text[:TEXT_PREVIEW]
         result[f"{key}_truncated"] = len(text) > TEXT_PREVIEW
+    attachment = request_attachment(task)
+    result["request_attachment"] = attachment_data(attachment) if attachment else None
     return result
 
 
@@ -258,6 +263,20 @@ def read_task_text(request, data):
     if proposal:
         result["report_hash"] = proposal["hash"]
     return JsonResponse(result)
+
+
+def get_task_attachment_image(request, data):
+    fields(data, {"task_id", "attachment_id"})
+    task_id = integer(data["task_id"], "task_id")
+    attachment_id = integer(data["attachment_id"], "attachment_id")
+    attachment = TaskVisualAttachment.objects.filter(task_id=task_id, pk=attachment_id).first()
+    if attachment is None:
+        return JsonResponse({"error": "Attachment not found for this task."}, status=404)
+    with attachment.image.open("rb") as image_file:
+        return JsonResponse({
+            "content_type": "image/png",
+            "image_data": base64.b64encode(image_file.read()).decode("ascii"),
+        })
 
 
 def list_task_runs(request, data):
@@ -649,7 +668,15 @@ def link_task(request, data):
         source, target = target, source
     try:
         with transaction.atomic():
-            link, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
+            managed_run = getattr(request, "_managed_run", None)
+            if managed_run and link_type.is_dependency and target.pk == managed_run.task_id:
+                link = TaskLink.objects.filter(link_type=link_type, source=source, target=target).first()
+                created = link is None
+                if created:
+                    link = TaskLink(link_type=link_type, source=source, target=target)
+                    link.save(blocking_run_id=managed_run.pk)
+            else:
+                link, created = TaskLink.objects.get_or_create(link_type=link_type, source=source, target=target)
     except ValidationError as error:
         return JsonResponse({"error": "; ".join(error.messages)}, status=409)
     if not created:
@@ -754,6 +781,7 @@ OPERATIONS = {
     "read_comments": conversations.read,
     "list_participants": conversations.list_participants,
     "join_conversation": conversations.join,
+    "get_task_attachment_image": get_task_attachment_image,
     "search_task": search_task,
     "create_deferred_task": create_deferred_task,
     "list_tasks": list_tasks,

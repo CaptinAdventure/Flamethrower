@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from flamethrower.launcher import prepare_storage
 from ..models import AgentQuestion, AgentRun, GateDecision, LinkType, PermissionRequest, RunEvent, Task, TaskLink, TaskLinkEvent
+from ..views.board import priority_order_token
 
 
 class TaskSearchTests(TestCase):
@@ -36,10 +37,11 @@ class TaskSearchTests(TestCase):
         response = self.client.get(reverse("task_list"))
 
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No draft tasks")
         self.assertContains(response, "No active tasks")
         self.assertContains(response, "No finished or abandoned tasks")
         self.assertContains(response, "<thead>", count=1)
-        self.assertContains(response, "<tbody>", count=2)
+        self.assertContains(response, "<tbody>", count=3)
 
     def test_search_shows_empty_message(self):
         Task.objects.create(title="Unfinished export", request="request")
@@ -47,6 +49,7 @@ class TaskSearchTests(TestCase):
         response = self.client.get(reverse("task_list"), {"q": "missing"})
 
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No matching draft tasks")
         self.assertContains(response, "No matching active tasks")
         self.assertContains(response, "No matching finished or abandoned tasks")
 
@@ -372,13 +375,15 @@ class TaskIndexTests(TestCase):
         response = self.client.get(reverse("task_list"))
         self.assertEqual([item["task"].pk for item in response.context["items"]], [ready.pk, abandoned.pk, finished.pk])
         self.assertEqual([item["task"].pk for item in response.context["active_items"]], [ready.pk])
+        self.assertFalse(response.context["draft_items"])
         self.assertEqual([item["task"].pk for item in response.context["closed_items"]], [abandoned.pk, finished.pk])
         self.assertEqual(response.context["items"][0]["attention"], "Permission required")
         self.assertContains(response, 'class="summary-task-row stage-review ')
         self.assertContains(response, 'class="summary-task-row stage-finished ')
         self.assertContains(response, 'aria-label="Top-level tasks"')
         self.assertContains(response, "<thead>", count=1)
-        self.assertContains(response, "<tbody>", count=2)
+        self.assertContains(response, "<tbody>", count=3)
+        self.assertContains(response, '<th scope="rowgroup" colspan="5">Draft tasks</th>', html=True)
         self.assertContains(response, '<th scope="rowgroup" colspan="5">Active tasks</th>', html=True)
         self.assertContains(response, '<th scope="rowgroup" colspan="5">Finished and abandoned tasks</th>', html=True)
         self.assertNotContains(response, 'class="child-count"')
@@ -388,10 +393,37 @@ class TaskIndexTests(TestCase):
         self.assertContains(response, 'name="csrfmiddlewaretoken"')
         self.assertContains(response, f'name="order_token" value="{response.context["order_token"]}"')
 
+    def test_draft_section_uses_status_not_stage(self):
+        non_accepted = Task.objects.create(
+            title="Awaiting acceptance", request="r", stage=Task.Stage.IMPLEMENTATION,
+            status=Task.Status.NON_ACCEPTED,
+        )
+        ready_draft = Task.objects.create(title="Ready draft-stage task", request="r", stage=Task.Stage.DRAFT)
+        blocked_draft = Task.objects.create(
+            title="Blocked draft-stage task", request="r", stage=Task.Stage.DRAFT,
+            status=Task.Status.BLOCKED,
+        )
+
+        page = self.client.get(reverse("task_list"))
+
+        self.assertEqual([item["task"].pk for item in page.context["draft_items"]], [non_accepted.pk])
+        self.assertEqual(
+            [item["task"].pk for item in page.context["active_items"]],
+            [ready_draft.pk, blocked_draft.pk],
+        )
+        self.assertEqual(page.context["closed_items"], [])
+        html = page.content.decode()
+        draft_rows, remaining_rows = html.split('<th scope="rowgroup" colspan="5">Active tasks</th>', 1)
+        self.assertIn("Awaiting acceptance", draft_rows)
+        self.assertNotIn("Ready draft-stage task", draft_rows)
+        self.assertIn("Ready draft-stage task", remaining_rows)
+        self.assertIn("Blocked draft-stage task", remaining_rows)
+
     def test_column_sorting_and_search_preserve_separate_lists(self):
         a = Task.objects.create(title="Beta work", request="r", stage=Task.Stage.TESTING)
         b = Task.objects.create(title="Alpha work", request="r", kind=Task.Kind.EPIC, stage=Task.Stage.ARCHITECT, status=Task.Status.BLOCKED)
         c = Task.objects.create(title="Charlie work", request="r", stage=Task.Stage.DEVELOPER, status=Task.Status.NON_ACCEPTED)
+        d = Task.objects.create(title="Delta work", request="r", stage=Task.Stage.DRAFT)
         closed = Task.objects.create(title="Closed work", request="r", status=Task.Status.DONE)
         for parent, status, count in (
             (a, Task.Status.BLOCKED, 1), (a, Task.Status.DONE, 1),
@@ -401,17 +433,18 @@ class TaskIndexTests(TestCase):
             for index in range(count):
                 Task.objects.create(title=f"Child {index}", request="r", parent=parent, status=status)
         expected = {
-            "id": ([a, b, c], [c, b, a]),
-            "title": ([b, a, c], [c, a, b]),
-            "kind": ([b, a, c], [a, c, b]),
-            "stage": ([b, c, a], [a, c, b]),
-            "status": ([b, c, a], [a, c, b]),
+            "id": ([a, b, d], [d, b, a]),
+            "title": ([b, a, d], [d, a, b]),
+            "kind": ([b, a, d], [a, d, b]),
+            "stage": ([b, d, a], [a, d, b]),
+            "status": ([b, a, d], [a, d, b]),
         }
         for column, orders in expected.items():
             for direction, order in zip(("asc", "desc"), orders):
                 with self.subTest(column=column, direction=direction):
                     page = self.client.get(reverse("task_list"), {"q": "work", "sort": column, "direction": direction})
                     self.assertEqual([item["task"].pk for item in page.context["active_items"]], [task.pk for task in order])
+                    self.assertEqual([item["task"].pk for item in page.context["draft_items"]], [c.pk])
                     self.assertEqual([item["task"].pk for item in page.context["closed_items"]], [closed.pk])
                     self.assertContains(page, f'aria-sort="{"ascending" if direction == "asc" else "descending"}"', count=1)
                     self.assertNotContains(page, "data-priority-row")
@@ -419,8 +452,14 @@ class TaskIndexTests(TestCase):
                     self.assertContains(page, f"?sort={column}&amp;direction={next_direction}&amp;q=work")
         page = self.client.get(reverse("task_list"), {"sort": "title"})
         html = page.content.decode()
-        active_table, closed_table = html.split('<th scope="rowgroup" colspan="5">Finished and abandoned tasks</th>', 1)
+        draft_table, remaining_table = html.split('<th scope="rowgroup" colspan="5">Active tasks</th>', 1)
+        active_table, closed_table = remaining_table.split(
+            '<th scope="rowgroup" colspan="5">Finished and abandoned tasks</th>', 1,
+        )
+        self.assertIn("Charlie work", draft_table)
+        self.assertNotIn("Alpha work", draft_table)
         self.assertLess(active_table.index("Alpha work"), active_table.index("Beta work"))
+        self.assertLess(active_table.index("Beta work"), active_table.index("Delta work"))
         self.assertNotIn("Closed work", active_table)
         self.assertIn("Closed work", closed_table)
         self.assertNotIn("Beta work", closed_table)
@@ -428,6 +467,54 @@ class TaskIndexTests(TestCase):
         page = self.client.get(reverse("task_list"))
         self.assertIn(closed.pk, [item["task"].pk for item in page.context["active_items"]])
         self.assertFalse(page.context["closed_items"])
+
+    def test_arrow_and_drag_reordering_stay_within_each_section(self):
+        draft_first = Task.objects.create(title="Draft first", request="r", status=Task.Status.NON_ACCEPTED)
+        ready_draft = Task.objects.create(title="Ready draft-stage task", request="r", stage=Task.Stage.DRAFT)
+        draft_second = Task.objects.create(title="Draft second", request="r", status=Task.Status.NON_ACCEPTED)
+        blocked = Task.objects.create(title="Blocked task", request="r", status=Task.Status.BLOCKED)
+        closed = Task.objects.create(title="Closed task", request="r", status=Task.Status.DONE)
+
+        def reorder(task, direction, target=None):
+            tasks = list(Task.objects.filter(parent__isnull=True).order_by("priority", "pk"))
+            data = {"order_token": priority_order_token(tasks), "direction": direction}
+            if target is not None:
+                data["target"] = target.pk
+            return self.client.post(reverse("reorder_task", args=[task.pk]), data)
+
+        def section_order(statuses):
+            return list(
+                Task.objects.filter(parent__isnull=True, status__in=statuses)
+                .order_by("priority", "pk").values_list("pk", flat=True)
+            )
+
+        self.assertEqual(reorder(draft_second, "up").status_code, 302)
+        self.assertEqual(
+            section_order([Task.Status.NON_ACCEPTED]),
+            [draft_second.pk, draft_first.pk],
+        )
+        self.assertEqual(reorder(draft_first, "before", draft_second).status_code, 302)
+        self.assertEqual(
+            section_order([Task.Status.NON_ACCEPTED]),
+            [draft_first.pk, draft_second.pk],
+        )
+
+        self.assertEqual(reorder(blocked, "up").status_code, 302)
+        self.assertEqual(
+            section_order([Task.Status.READY, Task.Status.BLOCKED]),
+            [blocked.pk, ready_draft.pk],
+        )
+        self.assertEqual(reorder(blocked, "after", ready_draft).status_code, 302)
+        self.assertEqual(
+            section_order([Task.Status.READY, Task.Status.BLOCKED]),
+            [ready_draft.pk, blocked.pk],
+        )
+        self.assertEqual(reorder(draft_first, "after", ready_draft).status_code, 400)
+        self.assertEqual(reorder(ready_draft, "before", draft_second).status_code, 400)
+        self.assertEqual(
+            Task.objects.get(pk=closed.pk).status,
+            Task.Status.DONE,
+        )
 
     def test_column_sort_disables_priority_controls(self):
         Task.objects.create(title="Task", request="r")

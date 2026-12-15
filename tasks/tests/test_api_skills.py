@@ -32,6 +32,9 @@ class Handler(BaseHTTPRequestHandler):
             ).hexdigest()
             result = {"pid": os.getpid(), "project_proof": proof}
             status = 200
+        elif self.path in ("/api/tasks/1/attachments/2/", "/api/large/") and self.headers.get("Authorization") == f"Bearer {TOKEN}":
+            result = {"content_type": "image/png", "image_data": "A" * ((5 * 1024 * 1024 + 2) // 3 * 4)}
+            status = 200
         elif self.headers.get("Authorization") == f"Bearer {TOKEN}" and self.path == "/api/error/":
             result = {"error": "Invalid request."}
             status = 400
@@ -114,6 +117,18 @@ class ApiSkillsTests(SimpleTestCase):
                 self.assertEqual(json.loads(result.stdout), {"method": method, "path": path, "payload": payload})
                 self.assertNotIn(TOKEN.encode(), result.stdout + result.stderr)
                 self.assertEqual(server.calls[-1], (method, path, payload, f"Bearer {TOKEN}"))
+
+    def test_attachment_read_accepts_an_image_sized_response_only_on_its_route(self):
+        server = self.serve(self.project)
+        self.record(self.project, server)
+
+        result = self.run_helper(self.project, "GET", "/api/tasks/1/attachments/2/")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(json.loads(result.stdout)["image_data"]), (5 * 1024 * 1024 + 2) // 3 * 4)
+
+        result = self.run_helper(self.project, "GET", "/api/large/")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"oversized response", result.stderr)
 
     def test_copied_runtime_record_cannot_target_another_project(self):
         other = self.root / "other"

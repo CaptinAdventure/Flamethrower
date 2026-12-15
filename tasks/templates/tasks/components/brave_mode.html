@@ -3,8 +3,13 @@
     <p>Brave Mode automatically allows permission requests, including pending requests. It is not a sandbox and can allow destructive commands, sensitive data access,
         and network operations. Questions and workflow approvals still require your input.</p>
     {% if brave_run and brave_editable and not brave_run.cancel_requested %}
-        <p>Applies to run #{{ brave_run.id }} and directly automatic continuations of the same task, not child or project-created runs.</p>
-        <form method="post" action="{% url 'set_brave_mode' brave_run.id %}" data-brave-mode-form>
+        {% if brave_run.task.kind == "epic" %}
+            <p>Applies to run #{{ brave_run.id }} and directly automatic continuations of this epic. Future child-task runs in this epic will inherit this setting; existing child runs are unchanged.</p>
+        {% else %}
+            <p>Applies to run #{{ brave_run.id }} and directly automatic continuations of the same task, not child or project-created runs.</p>
+        {% endif %}
+        <form method="post" action="{% url 'set_brave_mode' brave_run.id %}" data-brave-mode-form
+              {% if brave_run.task.kind == "epic" %}data-brave-mode-epic="true"{% endif %}>
             {% csrf_token %}
             <input type="hidden" name="previous" value="{{ brave_run.brave_mode|yesno:'true,false' }}">
             <input type="hidden" name="enabled" value="{{ brave_run.brave_mode|yesno:'false,true' }}">
@@ -17,8 +22,11 @@
         </form>
         <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
             <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
-            <p>Permission prompts for this run, including pending prompts, will be automatically allowed. Agents may run commands, change or delete files, access
+            <p>Permission prompts for this run, including pending prompts, will be automatically allowed. This bypasses permission prompts even for destructive operations. Agents may run commands, change or delete files, access
                 sensitive data, and use network or MCP tools without asking you. Directly automatic continuations of this task will inherit this setting.</p>
+            {% if brave_run.task.kind == "epic" %}
+                <p>Future child-task runs created for this epic will also start with Brave Mode enabled. Existing child runs are unchanged.</p>
+            {% endif %}
             <p>Permissions do not sandbox agents. Only enable this for work and workers you trust.</p>
             <div class="actions">
                 <button type="button" class="secondary" data-brave-mode-cancel autofocus>Cancel</button>

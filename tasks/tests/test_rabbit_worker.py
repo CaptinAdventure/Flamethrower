@@ -179,6 +179,26 @@ class RabbitWorkerExpirationTests(TestCase):
 
 
 class RabbitWorkerGatewayTests(IsolatedAsyncioTestCase):
+    async def test_close_removes_only_the_session_image_directory(self):
+        with TemporaryDirectory() as directory:
+            worker = RabbitWorker("worker", directory, ["agent"], session_limit=1)
+            path = Path(directory) / "connection.json"
+            path.write_text("{}")
+            images = Path(directory) / ".flamethrower-images-test"
+            images.mkdir()
+            (images / "attachment.png").write_bytes(b"image")
+            unrelated = Path(directory) / "keep.png"
+            unrelated.write_bytes(b"keep")
+            channel_id = str(uuid.uuid4())
+            worker.channels[channel_id] = Channel(
+                channel_id, "amq.gen-reply", None, SimpleNamespace(returncode=0),
+                SimpleNamespace(close=AsyncMock()), str(path), image_directory=str(images),
+            )
+            with patch("flamethrower.rabbit_worker.stop_process", new=AsyncMock()):
+                await worker._close(channel_id, notify=False)
+            self.assertFalse(images.exists())
+            self.assertEqual(unrelated.read_bytes(), b"keep")
+
     async def test_failed_process_termination_retains_capacity(self):
         with TemporaryDirectory() as directory:
             worker = RabbitWorker("worker", directory, ["agent"], session_limit=1)

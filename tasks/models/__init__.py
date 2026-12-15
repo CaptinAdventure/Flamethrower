@@ -1,4 +1,4 @@
-from .conversation import CommentReceipt, ConversationParticipant, TaskComment
+from .conversation import CommentReceipt, ConversationParticipant, TaskComment, TaskVisualAttachment
 from .relations import DismissedSuggestion, EpicBreakdownLink, LinkType, RepositorySettings, SimilaritySettings, TaskLink, TaskLinkEvent
 from .task import Task, next_priority
 from .workflow import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision, ArchitectInvestigation, \

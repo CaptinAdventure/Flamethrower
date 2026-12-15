@@ -31,6 +31,33 @@ directory contains sensitive task data; the application creates a `.gitignore`
 inside it, but existing Git tracking and other tools' behavior should be
 checked independently.
 
+Task request and conversation screenshots are normalized to PNG and stored
+under `.flamethrower/media/task-attachments/` with generated filenames. Images
+must be BMP, GIF, JPEG, PNG, or WebP, with both the upload and normalized PNG
+limited to 5 MiB and the source image limited to 20 million pixels.
+They are not served from a public media directory: browser reads are scoped to the
+task in the URL, and worker/MCP reads require the local API credential and a
+task-scoped attachment ID. The web interface itself has no login, so its
+network access must remain protected as described above. Files remain until a
+screenshot is replaced or removed, its comment is deleted, or its task (and
+conversation) is deleted. Run-history cleanup does not remove screenshots;
+there is no age-based attachment cleanup.
+
+The composer appends area and fallback descriptions in a `[Screenshot notes]`
+block. Keep its markers intact so replacing or removing a request screenshot
+also removes its obsolete notes; text-only edits preserve them. Older unmarked
+descriptions are preserved and must be edited manually. Replacing an image
+clears the composer's area and fallback descriptions. When the no-vision option
+is selected, a non-whitespace text description is required before submission.
+
+For ACPs that cannot receive MCP image content, the staging tool writes a
+temporary PNG in an ignored `.flamethrower-images-*` directory in the worker
+workspace. The worker removes this session directory on normal session
+shutdown. A crash or forced termination can leave it behind; after confirming
+the corresponding worker session has stopped, remove the directory manually.
+Protect worker workspaces and do not commit staged screenshots. Only a
+vision-capable ACP/model can interpret them; otherwise provide a text description.
+
 ## Database maintenance
 
 The **Database** settings page reports the SQLite file and sidecar sizes,

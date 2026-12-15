@@ -163,7 +163,11 @@ def task_list(request, *, quick_form=None, status=200):
     reset_params = f"?{urlencode({'q': search_query})}" if search_query else ""
     return render(request, "tasks/list.html", {
         "items": items,
-        "active_items": [item for item in items if item["task"].status not in CLOSED_STATUSES],
+        "draft_items": [item for item in items if item["task"].status == Task.Status.NON_ACCEPTED],
+        "active_items": [
+            item for item in items
+            if item["task"].status not in (*CLOSED_STATUSES, Task.Status.NON_ACCEPTED)
+        ],
         "closed_items": [item for item in items if item["task"].status in CLOSED_STATUSES],
         "order_token": order_token,
         "allow_reorder": not search_query and not sort_column,
@@ -195,7 +199,17 @@ def reorder_task(request, task_id):
             return render(request, "tasks/error.html", {"message": "The task order changed. Reload before reordering."}, status=409)
         if task.status in CLOSED_STATUSES:
             return render(request, "tasks/error.html", {"message": "Finished or abandoned tasks cannot be reordered here."}, status=400)
-        slots = [index for index, item in enumerate(all_tasks) if item.parent_id is None and item.status not in CLOSED_STATUSES]
+        is_draft = task.status == Task.Status.NON_ACCEPTED
+
+        def in_same_section(item):
+            if is_draft:
+                return item.status == Task.Status.NON_ACCEPTED
+            return item.status not in (*CLOSED_STATUSES, Task.Status.NON_ACCEPTED)
+
+        slots = [
+            index for index, item in enumerate(all_tasks)
+            if item.parent_id is None and in_same_section(item)
+        ]
         ordered = [all_tasks[index] for index in slots]
         index = next(i for i, item in enumerate(ordered) if item.pk == task.pk)
         direction = request.POST.get("direction")
@@ -210,7 +224,7 @@ def reorder_task(request, task_id):
             except ValueError:
                 return render(request, "tasks/error.html", {"message": "Invalid priority target."}, status=400)
             if target_id == task.pk or not any(item.pk == target_id for item in ordered):
-                return render(request, "tasks/error.html", {"message": "The target must be another top-level task."}, status=400)
+                return render(request, "tasks/error.html", {"message": "The target must be another task in the same section."}, status=400)
             moved = ordered.pop(index)
             target_index = next(i for i, item in enumerate(ordered) if item.pk == target_id)
             ordered.insert(target_index + (direction == "after"), moved)

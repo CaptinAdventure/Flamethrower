@@ -244,6 +244,104 @@ class RabbitConversationTests(TestCase):
             "method": method, "endpoint": endpoint, "payload": payload,
         })
 
+    def test_managed_run_can_add_prerequisite_and_cancel_itself(self):
+        prerequisite = Task.objects.create(title="Prerequisite", request="r")
+        blocks = LinkType.objects.get(name="Blocks")
+        status, result = self.operation(
+            "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+            link_type_id=blocks.pk, direction="in",
+        )
+        self.assertEqual(status, 201, result)
+        self.assertTrue(TaskLink.objects.filter(source=prerequisite, target=self.task, link_type=blocks).exists())
+        self.run.refresh_from_db()
+        self.assertTrue(self.run.cancel_requested)
+        self.assertTrue(self.run.events.filter(kind="status", content__contains="prerequisite").exists())
+
+    def test_invalid_or_unrelated_prerequisite_does_not_cancel(self):
+        prerequisite = Task.objects.create(title="Prerequisite", request="r")
+        blocks = LinkType.objects.get(name="Blocks")
+        TaskLink.objects.create(source=self.task, target=prerequisite, link_type=blocks)
+        status, _ = self.operation(
+            "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+            link_type_id=blocks.pk, direction="in",
+        )
+        self.assertEqual(status, 400)
+        status, _ = self.operation(
+            "link_task", task_id=prerequisite.pk, target_id=self.task.pk,
+            link_type_id=blocks.pk, direction="in",
+        )
+        self.assertEqual(status, 403)
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+
+    def test_resolved_prerequisite_does_not_cancel(self):
+        prerequisite = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE)
+        status, result = self.operation(
+            "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+            link_type_id=LinkType.objects.get(name="Blocks").pk, direction="in",
+        )
+        self.assertEqual(status, 201, result)
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+
+    def test_managed_run_can_block_itself_but_not_other_tasks(self):
+        other = Task.objects.create(title="Other", request="r")
+        values = {"version": 0, "stage_version": 0, "status": "blocked", "blocked_reason": "Missing access"}
+        self.assertEqual(self.operation("update_metadata", task_id=other.pk, **values)[0], 403)
+        status, result = self.operation("update_metadata", task_id=self.task.pk, **values)
+        self.assertEqual(status, 200, result)
+        self.task.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual((self.task.status, self.task.blocked_reason), ("blocked", "Missing access"))
+        self.assertTrue(self.run.cancel_requested)
+
+    def test_invalid_block_does_not_cancel(self):
+        status, _ = self.operation(
+            "update_metadata", task_id=self.task.pk, version=0, stage_version=0, status="blocked", blocked_reason="",
+        )
+        self.assertEqual(status, 400)
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+
+    def test_invalid_dependency_type_does_not_cancel(self):
+        prerequisite = Task.objects.create(title="Prerequisite", request="r")
+        for type_id in ("invalid", 2**64):
+            with self.subTest(type_id=type_id):
+                status, _ = self.operation(
+                    "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+                    link_type_id=type_id, direction="in",
+                )
+                self.assertEqual(status, 403)
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+
+    def test_interrupted_other_run_prevents_prerequisite_and_cancellation(self):
+        prerequisite = Task.objects.create(title="Prerequisite", request="r")
+        AgentRun.objects.create(
+            task=self.task, task_version=0, status=AgentRun.Status.INTERRUPTED,
+            request_snapshot="r", plan_snapshot="p",
+        )
+        status, _ = self.operation(
+            "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+            link_type_id=LinkType.objects.get(name="Blocks").pk, direction="in",
+        )
+        self.assertEqual(status, 409)
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+        self.assertFalse(TaskLink.objects.filter(source=prerequisite, target=self.task).exists())
+
+    def test_failed_block_audit_rolls_back_cancellation_and_link(self):
+        prerequisite = Task.objects.create(title="Prerequisite", request="r")
+        with patch("tasks.models.relations.TaskLink.record_event", side_effect=RuntimeError("audit failure")):
+            with self.assertRaisesMessage(RuntimeError, "audit failure"):
+                self.operation(
+                    "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
+                    link_type_id=LinkType.objects.get(name="Blocks").pk, direction="in",
+                )
+        self.run.refresh_from_db()
+        self.assertFalse(self.run.cancel_requested)
+        self.assertFalse(TaskLink.objects.filter(source=prerequisite, target=self.task).exists())
+
     def test_gateway_exposes_all_current_read_operations_explicitly(self):
         self.assertEqual(READ_OPERATIONS, {methods["GET"] for _, _, methods in RESOURCES if "GET" in methods})
 

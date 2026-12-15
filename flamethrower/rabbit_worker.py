@@ -99,9 +99,9 @@ def validate_data_sequence(value, expected):
 MCP_SERVER_NAME = "flamethrower"
 
 
-def flamethrower_mcp_server(project, connection_file):
+def flamethrower_mcp_server(project, connection_file, image_directory=None):
     """ACP stdio MCP server that reaches Flamethrower through this session's API gateway."""
-    return {
+    result = {
         "name": MCP_SERVER_NAME,
         "command": sys.executable,
         "args": ["-m", "flamethrower.mcp_stdio", str(project)],
@@ -110,6 +110,9 @@ def flamethrower_mcp_server(project, connection_file):
             {"name": "PYTHONPATH", "value": str(Path(__file__).resolve().parent.parent)},
         ],
     }
+    if image_directory:
+        result["env"].append({"name": "FLAMETHROWER_IMAGE_DIRECTORY", "value": image_directory})
+    return result
 
 
 def agent_command_arguments(executable, arguments, mcp_server):
@@ -216,6 +219,7 @@ class Channel:
     gateway: object
     connection_file: str
     mcp_server: dict | None = None
+    image_directory: str | None = None
     last_activity: float = field(default_factory=time.monotonic)
     input_buffer: bytearray = field(default_factory=bytearray)
     incoming_seq: int = 0
@@ -554,6 +558,7 @@ class RabbitWorker:
         reply_to = value.get("reply_to")
         gateway = None
         connection_file = None
+        image_directory = None
         process = None
         registered = False
         try:
@@ -606,7 +611,8 @@ class RabbitWorker:
                     {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                     if os.name == "nt" else {"start_new_session": True}
                 )
-                mcp_server = flamethrower_mcp_server(self.project, connection_file)
+                image_directory = str(self.project / f".flamethrower-images-{uuid.uuid4().hex}")
+                mcp_server = flamethrower_mcp_server(self.project, connection_file, image_directory)
                 process = await asyncio.create_subprocess_exec(
                     executable, *agent_command_arguments(executable, self.command[1:], mcp_server),
                     cwd=str(self.project),
@@ -617,7 +623,7 @@ class RabbitWorker:
                     limit=MAX_MESSAGE_SIZE + 1,
                     **process_options,
                 )
-                channel = Channel(channel_id, reply_to, task_id, process, gateway, connection_file, mcp_server)
+                channel = Channel(channel_id, reply_to, task_id, process, gateway, connection_file, mcp_server, image_directory)
                 gateway.worker.channels[channel_id] = channel
                 self.channels[channel_id] = channel
                 registered = True
@@ -647,6 +653,13 @@ class RabbitWorker:
                         os.unlink(connection_file)
                     except OSError as cleanup_error:
                         print(f"Gateway configuration cleanup failed ({type(cleanup_error).__name__})", file=sys.stderr)
+                if image_directory:
+                    try:
+                        shutil.rmtree(image_directory)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as cleanup_error:
+                        print(f"Image staging cleanup failed ({type(cleanup_error).__name__})", file=sys.stderr)
             if isinstance(error, asyncio.CancelledError):
                 raise
             if reply_to and valid_server_queue(reply_to) and isinstance(channel_id, str):
@@ -768,6 +781,13 @@ class RabbitWorker:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             await channel.gateway.close()
+            if channel.image_directory:
+                try:
+                    shutil.rmtree(channel.image_directory)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    print(f"Image staging cleanup failed ({type(error).__name__})", file=sys.stderr)
             try:
                 os.unlink(channel.connection_file)
             except OSError as error:

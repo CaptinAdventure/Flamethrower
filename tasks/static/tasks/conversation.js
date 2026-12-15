@@ -1,6 +1,17 @@
 (() => {
     let updating = false;
 
+    document.addEventListener("click", (event) => {
+        const reply = event.target.closest("[data-comment-reply]");
+        if (!reply) return;
+        const form = document.querySelector("[data-conversation-form]");
+        if (!form) return;
+        form.querySelector('[name="reply_to"]').value = reply.dataset.commentReply;
+        const subject = form.querySelector('[name="subject"]');
+        subject.value = `Re: ${reply.dataset.commentSubject}`.slice(0, 200);
+        form.querySelector('[name="body"]').focus();
+    });
+
     async function refresh() {
         if (document.hidden || updating) return;
         updating = true;
@@ -24,5 +35,7 @@
         }
     }
 
-    window.setInterval(refresh, 5000);
+    if (document.getElementById("conversation-status") && !new URLSearchParams(location.search).has("page")) {
+        window.setInterval(refresh, 5000);
+    }
 })();

@@ -65,6 +65,7 @@ class Task(models.Model):
 
     kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.TASK)
     parent = models.ForeignKey("self", null=True, blank=True, on_delete=models.PROTECT, related_name="children")
+    inherit_brave_mode_to_children = models.BooleanField(default=False)
     title = models.CharField(max_length=200)
     priority = models.PositiveIntegerField(default=0)
     severity = models.CharField(max_length=16, choices=Severity.choices, default=Severity.MAJOR)

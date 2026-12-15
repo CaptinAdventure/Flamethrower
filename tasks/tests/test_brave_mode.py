@@ -45,6 +45,34 @@ class BraveModeTests(TestCase):
         self.run.refresh_from_db()
         self.assertFalse(self.run.brave_mode)
 
+    def test_epic_toggle_updates_run_and_child_inheritance_setting(self):
+        epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
+        epic_run = AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
+        url = reverse("set_brave_mode", args=[epic_run.pk])
+
+        self.assertRedirects(self.client.post(url, self.enable), reverse("task_detail", args=[epic.pk]) + "#settings")
+        epic.refresh_from_db()
+        epic_run.refresh_from_db()
+        self.assertTrue(epic_run.brave_mode)
+        self.assertTrue(epic.inherit_brave_mode_to_children)
+
+        self.assertEqual(self.client.post(url, {"enabled": "false", "previous": "true"}).status_code, 302)
+        epic.refresh_from_db()
+        epic_run.refresh_from_db()
+        self.assertFalse(epic_run.brave_mode)
+        self.assertFalse(epic.inherit_brave_mode_to_children)
+
+    def test_epic_toggle_rolls_back_run_and_inheritance_setting_together(self):
+        epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
+        epic_run = AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
+        with patch.object(RunEvent.objects, "create", side_effect=RuntimeError("audit failed")):
+            with self.assertRaisesMessage(RuntimeError, "audit failed"):
+                self.client.post(reverse("set_brave_mode", args=[epic_run.pk]), self.enable)
+        epic.refresh_from_db()
+        epic_run.refresh_from_db()
+        self.assertFalse(epic_run.brave_mode)
+        self.assertFalse(epic.inherit_brave_mode_to_children)
+
     def test_toggle_requires_post_csrf_confirmation_and_current_value(self):
         self.assertEqual(self.client.get(self.url).status_code, 405)
         self.assertEqual(Client(enforce_csrf_checks=True).post(self.url, self.enable).status_code, 403)
@@ -79,6 +107,15 @@ class BraveModeTests(TestCase):
         page = self.client.get(reverse("project_run_detail", args=[self.other.pk]))
         self.assertContains(page, reverse("set_brave_mode", args=[self.other.pk]))
         self.assertContains(page, "brave-mode.js")
+
+    def test_epic_confirmation_discloses_child_scope_and_destructive_operations(self):
+        epic = Task.objects.create(kind=Task.Kind.EPIC, title="Epic", request="r")
+        AgentRun.objects.create(task=epic, task_version=0, status=AgentRun.Status.RUNNING)
+        page = self.client.get(reverse("task_detail", args=[epic.pk]))
+        self.assertContains(page, "Future child-task runs in this epic will inherit this setting")
+        self.assertContains(page, "Future child-task runs created for this epic will also start with Brave Mode enabled")
+        self.assertContains(page, "destructive operations")
+        self.assertContains(page, "Existing child runs are unchanged")
 
     def test_rendered_controls_submit_with_csrf_protection(self):
         client = Client(enforce_csrf_checks=True)
@@ -264,6 +301,22 @@ class BraveContinuationTests(TestCase):
         self.assertEqual(next_run.stage, Task.Stage.TESTING)
         self.assertTrue(next_run.brave_mode)
         self.assertTrue(next_run.events.filter(kind="human brave mode").exists())
+        launch.assert_called_once()
+
+    @patch("tasks.automation._launch")
+    def test_direct_continuation_keeps_run_setting_when_epic_inheritance_is_enabled(self, launch):
+        epic = Task.objects.create(
+            kind=Task.Kind.EPIC, title="Epic", request="r", stage=Task.Stage.IMPLEMENTATION,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, inherit_brave_mode_to_children=True,
+        )
+        self.task.parent = epic
+        self.task.save(update_fields=["parent"])
+        self.run.brave_mode = False
+        self.run.save(update_fields=["brave_mode"])
+
+        continue_automatic_run(self.run.pk)
+
+        self.assertFalse(self.task.runs.first().brave_mode)
         launch.assert_called_once()
 
     @patch("tasks.automation._launch")

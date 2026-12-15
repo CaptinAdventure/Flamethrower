@@ -1,10 +1,13 @@
 from django import forms
+from django.db import transaction
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from ..conversations import comments_query, create_comment, participant_data
+from ..attachments import store_visual_attachment
+from ..forms.task import ImageUploadField
 from ..models import Task
 
 
@@ -12,6 +15,7 @@ class HumanCommentForm(forms.Form):
     subject = forms.CharField(max_length=200)
     body = forms.CharField(widget=forms.Textarea)
     reply_to = forms.IntegerField(required=False, min_value=1, label="Reply to comment ID")
+    image = ImageUploadField(label="Screenshot", required=False)
 
 
 def conversation_context(task, page_number=None, form=None):
@@ -28,10 +32,19 @@ def conversation_context(task, page_number=None, form=None):
 @require_http_methods(["GET", "POST"])
 def task_conversation(request, task_id):
     task = get_object_or_404(Task, pk=task_id)
-    form = HumanCommentForm(request.POST if request.method == "POST" else None)
+    form = HumanCommentForm(
+        request.POST if request.method == "POST" else None,
+        request.FILES if request.method == "POST" else None,
+    )
     if request.method == "POST" and form.is_valid():
         try:
-            create_comment(task, "Human", form.cleaned_data["subject"], form.cleaned_data["body"], form.cleaned_data["reply_to"])
+            with transaction.atomic():
+                comment = create_comment(
+                    task, "Human", form.cleaned_data["subject"], form.cleaned_data["body"],
+                    form.cleaned_data["reply_to"],
+                )
+                if form.cleaned_data["image"] is not None:
+                    store_visual_attachment(task, form.cleaned_data["image"], comment=comment)
         except ValueError as error:
             form.add_error(None, str(error))
         else:

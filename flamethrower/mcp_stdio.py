@@ -1,4 +1,6 @@
 import argparse
+import base64
+import binascii
 import hashlib
 import hmac
 import http.client
@@ -6,10 +8,13 @@ import json
 import math
 import os
 import psutil
+import re
 import secrets
 import time
-from mcp.server.fastmcp import FastMCP
+import tempfile
+from mcp.server.fastmcp import FastMCP, Image
 from pathlib import Path
+from urllib.parse import urlsplit
 
 if __package__:
     from .api_routes import operation_request
@@ -27,8 +32,12 @@ def request_json(connection, endpoint, data, headers=None, *, method="POST"):
         "Content-Type": "application/json", **(headers or {}),
     })
     response = connection.getresponse()
-    body = response.read(4_000_001)
-    if len(body) > 4_000_000:
+    image_read = method == "GET" and re.fullmatch(
+        r"/api/tasks/[1-9][0-9]*/attachments/[1-9][0-9]*/", urlsplit(endpoint).path,
+    )
+    limit = 7_000_000 if image_read else 4_000_000
+    body = response.read(limit + 1)
+    if len(body) > limit:
         raise RuntimeError("The Flamethrower response was too large; search with a smaller limit.")
     try:
         result = json.loads(body)
@@ -108,6 +117,51 @@ def search_task(query: str, limit: int = 20, offset: int = 0) -> dict:
 def task_operation(operation, **values):
     method, endpoint, data = operation_request(operation, values)
     return call_api(endpoint, data, method=method)
+
+
+def _attachment_bytes(task_id, attachment_id):
+    result = task_operation("get_task_attachment_image", task_id=task_id, attachment_id=attachment_id)
+    if not isinstance(result, dict) or result.get("content_type") != "image/png":
+        raise RuntimeError("The attachment response is not a PNG image.")
+    try:
+        image = base64.b64decode(result["image_data"], validate=True)
+    except (KeyError, TypeError, ValueError, binascii.Error) as error:
+        raise RuntimeError("The attachment response contains invalid image data.") from error
+    if not image.startswith(b"\x89PNG\r\n\x1a\n") or len(image) > 5 * 1024 * 1024:
+        raise RuntimeError("The attachment response contains invalid PNG data.")
+    return image
+
+
+@server.tool()
+def read_task_attachment_image(task_id: int, attachment_id: int) -> Image:
+    """Read an authorized task attachment as image content. Use its metadata ID, not its browser URL."""
+    return Image(data=_attachment_bytes(task_id, attachment_id), format="png")
+
+
+@server.tool()
+def stage_task_attachment_image(task_id: int, attachment_id: int) -> str:
+    """Fallback if image tool content is unavailable: stage a PNG in the worker workspace for image viewing.
+    The worker deletes staged images at session end. Never copy them into the repository."""
+    directory = os.environ.get("FLAMETHROWER_IMAGE_DIRECTORY")
+    if not directory:
+        raise RuntimeError("Temporary image staging is available only in a managed worker session.")
+    image = _attachment_bytes(task_id, attachment_id)
+    path = Path(directory)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        if path.is_symlink() or not path.is_dir():
+            raise RuntimeError("The temporary image directory is not a safe directory.")
+    ignore = path / ".gitignore"
+    try:
+        with ignore.open("x", encoding="utf-8") as file:
+            file.write("*\n")
+    except FileExistsError:
+        if ignore.is_symlink() or not ignore.is_file() or ignore.read_text(encoding="utf-8") != "*\n":
+            raise RuntimeError("The temporary image directory is not safely ignored by Git.")
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="attachment-", suffix=".png", delete=False) as output:
+        output.write(image)
+        return output.name
 
 
 @server.tool()

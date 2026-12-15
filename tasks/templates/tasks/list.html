@@ -50,6 +50,22 @@
                 {% include "tasks/components/task_row_header.html" with show_kind=True sort_headers=sort_headers only %}
                 <tbody>
                 <tr>
+                    <th scope="rowgroup" colspan="5">Draft tasks</th>
+                </tr>
+                {% for item in draft_items %}
+                    {% if allow_reorder %}
+                        {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True allow_reorder=True order_token=order_token first=forloop.first last=forloop.last csrf_token=csrf_token only %}
+                    {% else %}
+                        {% include "tasks/components/task_row.html" with task=item.task attention=item.attention run_status=item.run_status children_needing_attention=item.children_needing_attention show_kind=True only %}
+                    {% endif %}
+                {% empty %}
+                    <tr>
+                        <td colspan="5" class="muted">{% if search_query %}No matching draft tasks{% else %}No draft tasks{% endif %}</td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+                <tbody>
+                <tr>
                     <th scope="rowgroup" colspan="5">Active tasks</th>
                 </tr>
                 {% for item in active_items %}

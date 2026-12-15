@@ -584,6 +584,56 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.stage, Task.Stage.IMPLEMENTATION)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
+    def test_child_runs_inherit_epic_brave_mode_only_when_created(self, wake):
+        self.epic.stage = Task.Stage.IMPLEMENTATION
+        self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED
+        self.epic.save()
+        epic_run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.IMPLEMENTATION, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design", status=AgentRun.Status.RUNNING,
+        )
+        toggle_url = reverse("set_brave_mode", args=[epic_run.pk])
+        self.assertEqual(self.client.post(toggle_url, {
+            "enabled": "true", "previous": "false", "confirmed": "true",
+        }).status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertTrue(self.epic.inherit_brave_mode_to_children)
+
+        existing_child = Task.objects.create(
+            title="Already running", request="Work", plan="Plan", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        existing_run = AgentRun.objects.create(
+            task=existing_child, stage=Task.Stage.DEVELOPER, task_version=existing_child.version,
+            request_snapshot="Work", plan_snapshot="Plan", status=AgentRun.Status.RUNNING, brave_mode=True,
+        )
+        enabled_child = Task.objects.create(
+            title="Future enabled", request="Work", plan="Plan", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        continue_automatic_task(enabled_child.pk)
+        enabled_child_run = enabled_child.runs.first()
+        self.assertTrue(enabled_child_run.brave_mode)
+
+        self.assertEqual(self.client.post(toggle_url, {
+            "enabled": "false", "previous": "true",
+        }).status_code, 302)
+        self.epic.refresh_from_db()
+        self.assertFalse(self.epic.inherit_brave_mode_to_children)
+        existing_run.refresh_from_db()
+        enabled_child_run.refresh_from_db()
+        self.assertTrue(existing_run.brave_mode)
+        self.assertTrue(enabled_child_run.brave_mode)
+
+        disabled_child = Task.objects.create(
+            title="Future disabled", request="Work", plan="Plan", parent=self.epic,
+            approval_state=Task.ApprovalState.PLAN_APPROVED, stage=Task.Stage.DEVELOPER,
+        )
+        continue_automatic_task(disabled_child.pk)
+        self.assertFalse(disabled_child.runs.first().brave_mode)
+        wake.assert_called()
+
+    @patch("tasks.agent_scheduler.wake_scheduler")
     def test_child_testing_pass_finishes_and_wakes_epic_review(self, wake):
         self.epic.stage = Task.Stage.IMPLEMENTATION
         self.epic.approval_state = Task.ApprovalState.PLAN_APPROVED

@@ -10,6 +10,7 @@ RESOURCES = (
     ("task_comments", "tasks/{task_id}/comments/", {"GET": "list_comments", "POST": "post_comment"}),
     ("task_comments_read", "tasks/{task_id}/comments/read/", {"POST": "read_comments"}),
     ("task_participants", "tasks/{task_id}/participants/", {"GET": "list_participants", "POST": "join_conversation"}),
+    ("task_attachment_image", "tasks/{task_id}/attachments/{attachment_id}/", {"GET": "get_task_attachment_image"}),
     ("task_metadata", "tasks/{task_id}/metadata/", {"PATCH": "update_metadata"}),
     ("task_text", "tasks/{task_id}/text/", {"GET": "get_task_text"}),
     ("task_runs", "tasks/{task_id}/runs/", {"GET": "list_task_runs"}),

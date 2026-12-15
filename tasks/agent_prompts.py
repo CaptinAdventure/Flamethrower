@@ -2,6 +2,7 @@ import json
 
 from .architect_tasks import architect_task_context, breakdown_task_context, project_task_context
 from .conversations import conversation_instructions
+from .attachments import request_attachment
 from .breakdown import task_guidance
 from .models import AgentRun, Task
 
@@ -37,18 +38,22 @@ DEFERRED_TASKS_INSTRUCTIONS = (
     "Check existing tasks where available "
     "to avoid duplicates. When available, MCP create_deferred_task can create a related draft for your current task; "
     "omit source_task_id or use your current task ID. It records this run and shares the same 20-draft limit. "
-    "For prerequisite/follow_up relationships, or without MCP, end a turn with only one deferred-task block, "
+    "For follow_up relationships, or without MCP, end a turn with only one deferred-task block, "
     "using valid JSON and no Markdown fence:\n"
     "FLAMETHROWER_DEFERRED_TASKS\n"
-    '{"tasks":[{"title":"short title","request":"self-contained work and why it matters","relationship":"prerequisite"}]}\n'
+    '{"tasks":[{"title":"short title","request":"self-contained work and why it matters","relationship":"follow_up"}]}\n'
     "END_FLAMETHROWER_DEFERRED_TASKS\n"
     "relationship is prerequisite if the new task blocks this task, follow_up if this task blocks the new task, "
     "or related for other work; omit it for related. Each title must be 1–200 characters and each request "
     "1–20000 characters; create at most 20 tasks per run. Wait for the result before continuing. "
     "Drafts and links are saved immediately and require human review. Dependency links enforce execution order. "
     "Creating a draft does not complete the work or change the approved request or plan. "
-    "An unresolved prerequisite cannot be linked to a running task; explain it and ask the human to stop the work "
-    "and add the prerequisite in a separate question turn. "
+    "To block your current task on an existing prerequisite, use MCP link_tasks with your task ID, "
+    "the prerequisite ID, the advertised dependency type and direction 'in'. To block it for another "
+    "reason, use update_task_metadata with status 'blocked', a blocking reason and current revisions. "
+    "Either operation requests cancellation of your run; its outcome remains subject to human review. "
+    "For a new prerequisite, first create a deferred draft, then link it as a prerequisite. "
+    "Without MCP, ask the human to stop the run and add the prerequisite instead. "
     "Do not mark incomplete work complete."
 )
 
@@ -278,6 +283,15 @@ def build_initial_prompt(run):
     )
     if context:
         prompt += f"\n\nHUMAN-RECORDED CONTEXT:\n{context}"
+    attachment = request_attachment(run.task)
+    if attachment:
+        prompt += (
+            f"\n\nREQUEST SCREENSHOT: Task #{run.task_id}, attachment #{attachment.pk}. "
+            "Inspect it with read_task_attachment_image before interpreting the request. If your ACP does not "
+            "deliver image tool results, use stage_task_attachment_image and open the returned PNG with an "
+            "image-capable tool. If you cannot inspect it, say so and request a text description; do not "
+            "claim to have understood it."
+        )
     prompt += _epic_context(run, stage)
     prompt += TASK_MCP_READ_INSTRUCTIONS
     if stage == Task.Stage.DEVELOPER:

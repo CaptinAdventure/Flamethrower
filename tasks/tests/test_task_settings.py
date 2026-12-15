@@ -14,6 +14,17 @@ class TaskSettingsTests(TestCase):
         )
         self.endpoint = AcpEndpoint.objects.create(name="Worker", worker_id="settings-worker")
 
+    def test_task_heading_shows_id_stage_and_status_badges(self):
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+
+        self.assertContains(
+            page,
+            f'<span class="badge">#{self.task.pk}</span>'
+            f'<span class="badge">{self.task.get_stage_display()}</span>'
+            f'<span class="badge">{self.task.get_status_display()}</span>',
+            html=True,
+        )
+
     def metadata(self, **changes):
         self.task.refresh_from_db()
         data = {

@@ -20,6 +20,7 @@ marked `?` are optional query parameters; omit absent values. Lists accept `limi
 | `/api/tasks/{task_id}/comments/`                                   | Paginated conversation history and read receipts (GET); post a comment (POST)                            |
 | `/api/tasks/{task_id}/comments/read/`                              | Read and mark comments as seen (POST)                                                                    |
 | `/api/tasks/{task_id}/participants/`                               | List recent participants (GET); join or resume (POST)                                                    |
+| `/api/tasks/{task_id}/attachments/{attachment_id}/`                | Retrieve an authorized task attachment as a base64-encoded PNG                                           |
 | `/api/tasks/{task_id}/text/`                                       | `field` (`request`, `plan`, `blocked_reason`, `pause_reason`, `architect_proposal`), `limit?`, `offset?` |
 | `/api/tasks/{task_id}/runs/`                                       | Pagination                                                                                               |
 | `/api/tasks/{task_id}/runs/{run_id}/`                              | Pagination for event previews; accepts task runs and sub-analyst runs linked to this task                |

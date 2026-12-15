@@ -312,6 +312,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     from .conversations import conversation_context, task_conversation
     from .settings import task_settings_context
     from .editing import TaskPlanDraftForm
+    from ..attachments import request_attachment
     from ..dependencies import execution_block_reason
 
     if request.method == "POST" and request.POST.get("conversation_submit") == "1" and conversation_form is None:
@@ -375,6 +376,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     )
     return render(request, "tasks/detail.html", {
         "task": task,
+        "request_attachment": request_attachment(task),
         "plan_draft_form": plan_draft_form if plan_draft_form is not None else TaskPlanDraftForm(
             initial={"plan": task.plan}, auto_id="draft_%s",
         ),

@@ -1,13 +1,24 @@
+{% if request_attachment %}
+    <img class="task-attachment-image" src="{% url 'task_attachment_image' task.id request_attachment.id %}" alt="Screenshot attached to the task request">
+{% endif %}
 {% if current_run_active %}
     <div class="content">{{ task.request }}</div>
 {% else %}
     <div data-request-container>
         <button type="button" class="task-request-display content" data-request-display aria-describedby="task-request-edit-hint">{{ task.request }}</button>
         <span id="task-request-edit-hint" class="sr-only">Press Enter to edit the requested change.</span>
-        <form method="post" class="task-request-editor" data-request-editor action="{% url 'update_task_request' task.id %}" hidden>
+        <form method="post" class="task-request-editor" data-request-editor action="{% url 'update_task_request' task.id %}" enctype="multipart/form-data" hidden>
             {% csrf_token %}
             <label class="sr-only" for="task-request-input">Requested change</label>
             <textarea id="task-request-input" name="request" rows="12" required data-request-input>{{ task.request }}</textarea>
+            <div class="field">
+                <label for="request-image-input">Replace request screenshot</label>
+                <input id="request-image-input" type="file" name="request_image" accept="image/bmp,image/gif,image/jpeg,image/png,image/webp">
+                <p class="muted">BMP, GIF, JPEG, PNG, or WebP; up to 5 MiB and 20 million pixels. Visual interpretation requires an image-capable ACP/model; include a text description if yours cannot inspect screenshots.</p>
+            </div>
+            {% if request_attachment %}
+                <label><input type="checkbox" name="remove_request_image" value="on"> Remove request screenshot</label>
+            {% endif %}
             {% if task.stage != "draft" or task.approval_state != "draft" %}
                 <p class="muted">Saving a changed request returns the task to Draft and requires reapproval.</p>
             {% endif %}

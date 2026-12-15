@@ -42,7 +42,7 @@ def read_record(project):
     return record
 
 
-def curl_json(port, method, endpoint, payload=None, token=None):
+def curl_json(port, method, endpoint, payload=None, token=None, *, max_response_bytes=4_000_000):
     config = [
         f"url = {json.dumps(f'http://127.0.0.1:{port}{endpoint}')}",
         f"request = {json.dumps(method)}",
@@ -65,7 +65,7 @@ def curl_json(port, method, endpoint, payload=None, token=None):
     if result.returncode:
         raise ValueError("curl could not reach Flamethrower; the request outcome may be unknown.")
     body, separator, status = result.stdout.rpartition(b"\n")
-    if not separator or len(body) > 4_000_000 or not re.fullmatch(rb"[0-9]{3}", status):
+    if not separator or len(body) > max_response_bytes or not re.fullmatch(rb"[0-9]{3}", status):
         raise ValueError("Invalid or oversized response; the request outcome may be unknown.")
     try:
         response = json.loads(body)
@@ -119,7 +119,15 @@ def call(project, method, endpoint, payload=None):
             or not hmac.compare_digest(health["project_proof"].encode("utf-8"), expected.encode("ascii"))
     ):
         raise ValueError("The server does not match this project and runtime record; restart Flamethrower for this project.")
-    return curl_json(record["port"], method, endpoint, payload, record["token"])
+    max_response_bytes = (
+        8 * 1024 * 1024
+        if method == "GET" and re.fullmatch(r"/api/tasks/[1-9][0-9]*/attachments/[1-9][0-9]*/", parts.path)
+        else 4_000_000
+    )
+    return curl_json(
+        record["port"], method, endpoint, payload, record["token"],
+        max_response_bytes=max_response_bytes,
+    )
 
 
 def main():

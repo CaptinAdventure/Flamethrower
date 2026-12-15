@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -34,6 +35,7 @@ EXPECTED_TOOLS = {
     "list_architect_check_decisions", "list_architect_check_investigations", "get_architect_check_text",
     "join_task_conversation", "list_task_participants", "post_task_comment", "read_task_comments",
     "wait_for_task_comments", "wait_for_task_reply",
+    "read_task_attachment_image", "stage_task_attachment_image",
 }
 
 
@@ -525,6 +527,57 @@ class McpApiTests(TestCase):
 
 
 class McpClientTests(TestCase):
+    def test_attachment_tools_return_image_and_stage_authorized_bytes(self):
+        image = b"\x89PNG\r\n\x1a\nexample"
+        response = {"content_type": "image/png", "image_data": base64.b64encode(image).decode()}
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(mcp_stdio, "task_operation", return_value=response) as operation:
+            staging = Path(temporary) / "staging"
+            result = asyncio.run(mcp_stdio.server.call_tool("read_task_attachment_image", {
+                "task_id": 1, "attachment_id": 2,
+            }))
+            self.assertEqual(result[0].type, "image")
+            self.assertEqual(base64.b64decode(result[0].data), image)
+            self.assertFalse(staging.exists())
+            with patch.dict(os.environ, {"FLAMETHROWER_IMAGE_DIRECTORY": str(staging)}):
+                path = Path(mcp_stdio.stage_task_attachment_image(1, 2))
+                self.assertEqual(path.parent, staging)
+                self.assertEqual(path.read_bytes(), image)
+                self.assertEqual((staging / ".gitignore").read_text(), "*\n")
+                self.assertNotEqual(path, Path(mcp_stdio.stage_task_attachment_image(1, 2)))
+            operation.assert_called_with("get_task_attachment_image", task_id=1, attachment_id=2)
+
+    def test_attachment_tool_rejects_invalid_data_and_propagates_read_errors(self):
+        with patch.object(mcp_stdio, "task_operation", return_value={
+            "content_type": "image/png", "image_data": "not-base64",
+        }):
+            with self.assertRaisesMessage(RuntimeError, "invalid image data"):
+                mcp_stdio.read_task_attachment_image(1, 2)
+        with patch.object(mcp_stdio, "task_operation", side_effect=RuntimeError("HTTP 404")):
+            with self.assertRaisesMessage(RuntimeError, "HTTP 404"):
+                mcp_stdio.read_task_attachment_image(1, 2)
+
+    def test_staging_rejects_an_unsafe_existing_ignore_file(self):
+        image = b"\x89PNG\r\n\x1a\nexample"
+        response = {"content_type": "image/png", "image_data": base64.b64encode(image).decode()}
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict(os.environ, {"FLAMETHROWER_IMAGE_DIRECTORY": temporary}), \
+                patch.object(mcp_stdio, "task_operation", return_value=response):
+            (Path(temporary) / ".gitignore").write_text("")
+            with self.assertRaisesMessage(RuntimeError, "not safely ignored"):
+                mcp_stdio.stage_task_attachment_image(1, 2)
+            self.assertFalse(list(Path(temporary).glob("*.png")))
+
+    def test_image_read_has_separate_bounded_response_limit(self):
+        connection = Mock()
+        connection.getresponse.return_value.status = 200
+        connection.getresponse.return_value.read.return_value = b'{"value":"' + b'a' * 4_000_000 + b'"}'
+        self.assertEqual(len(mcp_stdio.request_json(
+            connection, "/api/tasks/1/attachments/2/", None, method="GET",
+        )["value"]), 4_000_000)
+        with self.assertRaisesMessage(RuntimeError, "too large"):
+            mcp_stdio.request_json(connection, "/api/tasks/1/", None, method="GET")
+
     def test_api_validation_details_reach_the_client(self):
         connection = Mock()
         connection.getresponse.return_value.status = 400

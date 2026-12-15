@@ -198,7 +198,7 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
             _pause(task.pk, "The latest agent run was interrupted. Inspect and acknowledge it before continuing.")
             return
 
-        inherited_brave_mode = bool(
+        same_task_continuation = bool(
             inherited_run_id and current_run and current_run.pk == inherited_run_id
             and current_run.status == AgentRun.Status.COMPLETED
             and current_run.task_version == task.version
@@ -209,8 +209,12 @@ def continue_automatic_task(task_id, *, inherited_run_id=None):
                     and current_run.work_cycle + 1 == task.work_cycle
                 )
             )
-            and current_run.brave_mode
         )
+        inherited_brave_mode = bool(same_task_continuation and current_run.brave_mode)
+        if not same_task_continuation and task.parent_id:
+            inherited_brave_mode = Task.objects.filter(
+                pk=task.parent_id, kind=Task.Kind.EPIC, inherit_brave_mode_to_children=True,
+            ).exists()
         if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
             return
         if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):

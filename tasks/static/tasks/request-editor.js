@@ -14,6 +14,11 @@
         form.dataset.requestEditing = "false";
         form.hidden = true;
         display.hidden = false;
+        const imageInput = form.querySelector('input[type="file"]');
+        imageInput.dispatchEvent(new Event("screenshot:reset"));
+        imageInput.value = "";
+        const removeImage = form.querySelector('[name="remove_request_image"]');
+        if (removeImage) removeImage.checked = false;
         status(container, "");
         display.focus();
     };
@@ -52,7 +57,12 @@
         const form = document.querySelector("[data-request-editor][data-request-editing='true']");
         if (!form) return;
         const display = form.closest("[data-request-container]").querySelector("[data-request-display]");
-        if (form.dataset.requestSaving === "true" || form.querySelector("[data-request-input]").value !== display.textContent) {
+        if (
+            form.dataset.requestSaving === "true"
+            || form.querySelector("[data-request-input]").value !== display.textContent
+            || form.querySelector('input[type="file"]').files.length > 0
+            || form.querySelector('[name="remove_request_image"]')?.checked
+        ) {
             event.preventDefault();
             event.returnValue = "";
         }

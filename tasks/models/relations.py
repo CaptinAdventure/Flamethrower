@@ -41,6 +41,7 @@ class TaskLink(models.Model):
         )
 
     def save(self, *args, **kwargs):
+        blocking_run_id = kwargs.pop("blocking_run_id", None)
         creating = self._state.adding
         with transaction.atomic():
             if creating and not self.link_type.is_dependency and Task.objects.filter(
@@ -59,8 +60,28 @@ class TaskLink(models.Model):
                 source_status = Task.objects.values_list("status", flat=True).get(pk=self.source_id)
                 target = Task.objects.get(pk=self.target_id)
                 unsafe_statuses = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
+                unsafe_runs = target.runs.filter(status__in=unsafe_statuses)
+                if blocking_run_id and source_status not in TERMINAL:
+                    run = AgentRun.objects.select_for_update().filter(
+                        pk=blocking_run_id, task_id=target.pk, status__in=AgentRun.EXECUTING,
+                        cancel_requested=False,
+                    ).first()
+                    if run and not unsafe_runs.exclude(pk=run.pk).exists() and not (
+                            target.kind == Task.Kind.EPIC and target.children.filter(
+                                runs__status__in=unsafe_statuses,
+                            ).exists()
+                    ):
+                        from .workflow import RunEvent
+
+                        run.cancel_requested = True
+                        run.save(update_fields=["cancel_requested"])
+                        RunEvent.objects.create(
+                            run=run, kind="status",
+                            content=f"Cancellation requested because task #{self.source_id} is a prerequisite.",
+                        )
+                        unsafe_runs = unsafe_runs.exclude(pk=run.pk)
                 if source_status not in TERMINAL and (
-                        target.runs.filter(status__in=unsafe_statuses).exists()
+                        unsafe_runs.exists()
                         or (target.kind == Task.Kind.EPIC and target.children.filter(
                     runs__status__in=unsafe_statuses,
                 ).exists())
