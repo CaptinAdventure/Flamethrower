@@ -46,6 +46,8 @@ class PendingRunTests(TestCase):
         self.assertIn("Approved plan", run.initial_prompt)
         self.assertIn("Recorded context", run.initial_prompt)
         self.assertIn("FLAMETHROWER_DEVELOPER_COMPLETE", run.initial_prompt)
+        self.assertIn("smallest complete change", run.initial_prompt)
+        self.assertIn("departing from the approved plan, ask the human", run.initial_prompt)
         prompt = run.initial_prompt
         task.request = "Changed later"
         task.save(update_fields=["request"])
@@ -64,6 +66,11 @@ class PendingRunTests(TestCase):
         self.assertIn(f'"id": {other.pk}, "title": "Related"', run.initial_prompt)
         self.assertIn("FLAMETHROWER_TASKQUERY", run.initial_prompt)
         self.assertIn("FLAMETHROWER_ARCHITECT_PLAN", run.initial_prompt)
+        self.assertIn("smallest correct solution", run.initial_prompt)
+        self.assertIn("Preserve safety and correctness", run.initial_prompt)
+        self.assertIn("only unresolved questions material", run.initial_prompt)
+        self.assertIn("only for an evidence-backed, actionable prerequisite", run.initial_prompt)
+        self.assertIn("up to two Mermaid sources", run.initial_prompt)
         prompt = run.initial_prompt
         other.title = "Renamed"
         other.save(update_fields=["title"])

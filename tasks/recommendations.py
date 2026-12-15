@@ -112,8 +112,8 @@ def _architect_schema_error(data):
     for key in sections:
         if not isinstance(data[key], list) or len(data[key]) > 20 or not all(valid_text(item) for item in data[key]):
             return f"{key} must be an array of at most 20 non-empty strings."
-    if not isinstance(data["diagrams"], list) or len(data["diagrams"]) != 2 or not all(valid_text(item) for item in data["diagrams"]):
-        return "diagrams must be an array of exactly two non-empty Mermaid sources."
+    if not isinstance(data["diagrams"], list) or len(data["diagrams"]) > 2 or not all(valid_text(item) for item in data["diagrams"]):
+        return "diagrams must be an array of at most two non-empty Mermaid sources."
     if not isinstance(data["unverified"], list) or len(data["unverified"]) > 20:
         return "unverified must be an array of at most 20 objects."
     for index, item in enumerate(data["unverified"]):
@@ -134,7 +134,8 @@ def format_architect_plan(data):
     for heading, key in sections:
         contents = "\n".join(f"- {item}" for item in data[key]) or "None reported."
         parts.append(f"## {heading}\n\n{contents}")
-    parts.append("## Diagrams\n\n" + "\n\n".join(f"```mermaid\n{diagram}\n```" for diagram in data["diagrams"]))
+    if data["diagrams"]:
+        parts.append("## Diagrams\n\n" + "\n\n".join(f"```mermaid\n{diagram}\n```" for diagram in data["diagrams"]))
     if data["unverified"]:
         parts.append("## Unverified checks\n\n" + "\n".join(
             f"- **{item['title']}**: {item['question']} — {item['context']}" for item in data["unverified"]

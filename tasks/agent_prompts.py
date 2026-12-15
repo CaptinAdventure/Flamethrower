@@ -7,34 +7,34 @@ from .models import AgentRun, Task
 
 STAGE_INSTRUCTIONS = {
     Task.Stage.ARCHITECT: (
-        "Act as Architect for the following human-approved request. Inspect relevant project context "
-        "and propose one implementation-useful design, including affected components, dependencies, "
-        "risks, permissions, verification, alternatives, and two Mermaid diagrams. "
-        "Distinguish verified facts from assumptions. Record each material unverified claim as a separate "
-        "investigation question, including what is known and why the answer matters. "
-        "Do not implement changes, edit project files, run project commands, or approve your own design. "
-        "If the request or scope is unclear, stop and explain the decision needed."
+        "Act as Architect. Inspect the relevant code and propose the smallest correct solution for the "
+        "approved request. Prefer deleting or reusing existing code; justify necessary additions and "
+        "tradeoffs. Preserve safety and correctness. Stop investigating when the design is clear; leave "
+        "routine details to the developer. Distinguish facts from assumptions and record only unresolved "
+        "questions material to the design or safety that cannot reasonably wait for implementation. "
+        "If scope or a necessary decision is unclear, ask the human. Do not implement, edit files, run "
+        "project commands, or approve your design."
     ),
     Task.Stage.BREAKDOWN: (
-        "Break the approved epic into independently executable development tasks. Each task must have "
-        "a self-contained request and implementation guidance consistent with the approved plan. "
-        "Identify justified dependencies and related work, including links to existing tasks. "
+        "Break the approved epic into the fewest independently executable, reviewable tasks needed. "
+        "Reuse existing tasks and avoid speculative extensions. Give each task a self-contained request "
+        "and guidance consistent with the plan; include only justified links and dependencies. "
         "Do not modify project files, tasks or links; the human reviews your proposal."
     ),
     Task.Stage.DEVELOPER: (
-        "Implement the following human-approved request and plan, including the implementation rather than "
-        "documentation alone unless the approved scope explicitly says otherwise. Investigate and resolve "
-        "implementation details within the approved scope. If an unresolved decision or prerequisite prevents "
-        "safe completion, explain the concrete blocker, evidence, and options, then ask the human what to do. "
-        "Do not signal completion for partial work, documentation-only work, or an unresolved blocker."
+        "Implement the approved request and plan with the smallest complete change. Reuse existing code "
+        "and conventions; avoid unrequested abstractions, dependencies and future-proofing. Fix the root "
+        "cause, update affected callers, and add focused tests where needed. Preserve safety, validation "
+        "and error handling. If a simpler solution requires departing from the approved plan, ask the human "
+        "first. For a blocker, explain the evidence and options and ask the human. Do not signal completion "
+        "for partial work or for documentation-only work unless that is the approved scope."
     ),
     Task.Stage.TESTING: "Test the implementation against the approved request and plan. Do not implement fixes or modify project files except test-generated artifacts. Report commands, actual results, failures, and untested areas.",
     Task.Stage.REVIEW: "Independently review the implementation against the approved request, plan, and provided test evidence. Do not modify project files. Report actionable findings and uncertainties; do not claim an independent review occurred merely because this session ran.",
 }
 
 DEFERRED_TASKS_INSTRUCTIONS = (
-    "\n\nIf a prerequisite blocks this work, or useful related work belongs outside the approved scope, "
-    "create unapproved draft tasks without implementing that separate work. Check existing tasks where available "
+    "Check existing tasks where available "
     "to avoid duplicates. When available, MCP create_deferred_task can create a related draft for your current task; "
     "omit source_task_id or use your current task ID. It records this run and shares the same 20-draft limit. "
     "For prerequisite/follow_up relationships, or without MCP, end a turn with only one deferred-task block, "
@@ -220,12 +220,12 @@ def _architect_instructions(run):
         '{"summary":"recommendation","design":"implementation design in Markdown",'
         '"affected_components":["component and impact"],"dependencies":["dependency"],'
         '"risks":["risk"],"permissions":["permission"],"verification":["verification step"],'
-        '"alternatives":["alternative"],"diagrams":["Mermaid source","Mermaid source"],'
+        '"alternatives":["alternative"],"diagrams":[],'
         '"unverified":[{"title":"short title","question":"specific investigation question",'
         '"context":"known evidence and why this matters"}]}\n'
         "END_FLAMETHROWER_ARCHITECT_PLAN_JSON\n"
         "All fields are required. Use arrays of strings for each named section; an empty array means none. "
-        "Provide exactly two Mermaid sources without code fences. Each array may have at most 20 entries. "
+        "Include up to two Mermaid sources without code fences only when useful. Other arrays may have at most 20 entries. "
         "Do not label assumptions as verified. If a decision blocks the design, ask a question without a plan block."
     )
 
@@ -294,6 +294,16 @@ def build_initial_prompt(run):
     elif stage == Task.Stage.ARCHITECT:
         prompt += _architect_instructions(run)
     if stage != Task.Stage.BREAKDOWN:
+        if stage == Task.Stage.ARCHITECT:
+            prompt += (
+                "\n\nCreate an unapproved draft task only for an evidence-backed, actionable prerequisite "
+                "or significant separate issue; do not create tasks for speculative or optional extensions. "
+            )
+        else:
+            prompt += (
+                "\n\nIf a prerequisite blocks this work, or useful related work belongs outside the approved scope, "
+                "create unapproved draft tasks without implementing that separate work. "
+            )
         prompt += DEFERRED_TASKS_INSTRUCTIONS
     if stage in (Task.Stage.TESTING, Task.Stage.REVIEW):
         prompt += _gate_instructions(stage)

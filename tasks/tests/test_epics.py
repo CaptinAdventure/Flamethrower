@@ -41,6 +41,7 @@ class EpicWorkflowTests(TestCase):
         run = self.epic.runs.get()
         self.assertEqual(run.stage, Task.Stage.BREAKDOWN)
         self.assertIn("FLAMETHROWER_BREAKDOWN", run.initial_prompt)
+        self.assertIn("fewest independently executable, reviewable tasks", run.initial_prompt)
         run.status = AgentRun.Status.COMPLETED
         run.save(update_fields=["status"])
         RunEvent.objects.create(run=run, kind="message", content=f"{START}\n{json.dumps(self.data)}\n{END}")

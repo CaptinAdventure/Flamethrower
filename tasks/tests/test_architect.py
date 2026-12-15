@@ -329,6 +329,15 @@ class StructuredArchitectTests(TestCase):
         other = Task.objects.create(title="Other", request="Other request")
         self.assertEqual(self.client.get(reverse("architect_check_detail", args=[other.pk, check.pk])).status_code, 404)
 
+    def test_diagrams_are_optional(self):
+        from ..recommendations import architect_plan, parse_architect_plan
+
+        for diagrams in ([], ["graph TD\n A-->B"], self.data["diagrams"]):
+            with self.subTest(diagrams=diagrams):
+                data = {**self.data, "diagrams": diagrams}
+                self.assertEqual(parse_architect_plan(self.report(data)), (data, ""))
+                self.assertEqual("## Diagrams" in architect_plan(self.report(data)), bool(diagrams))
+
     def test_copy_control_contains_complete_source_markdown_safely(self):
         from ..recommendations import architect_plan
         self.data["design"] = 'Literal </script> and "quotes".'
@@ -360,7 +369,8 @@ class StructuredArchitectTests(TestCase):
             f"{start}\n{body}\n{end}\nThanks!": "Put nothing after",
             f"{start}\n{{\"summary\": }}\n{end}": "not valid JSON: Expecting value at line 1",
             self.report({key: value for key, value in self.data.items() if key != "risks"}): "Missing fields: risks",
-            self.report({**self.data, "diagrams": ["graph TD\n A-->B"]}): "exactly two",
+            self.report({**self.data, "diagrams": ["graph TD\n A-->B"] * 3}): "at most two",
+            self.report({**self.data, "diagrams": [""]}): "at most two",
         }
         for text, reason in cases.items():
             plan, error = parse_architect_plan(text)
@@ -546,7 +556,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
             "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"], "unverified": [],
         }
         replies = [
-            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps({**data, "diagrams": []}) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps({**data, "diagrams": [""]}) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON",
             "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
         ]
         prompts = []
@@ -572,7 +582,7 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
         self.assertEqual(len(prompts), 2)
-        self.assertIn("exactly two non-empty Mermaid sources", prompts[1])
+        self.assertIn("at most two non-empty Mermaid sources", prompts[1])
         self.assertTrue(run.events.filter(kind="status", content__startswith="Architect plan block rejected:").exists())
 
 
