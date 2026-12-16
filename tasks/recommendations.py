@@ -19,6 +19,10 @@ _PROJECT_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_PROJECT_ANSWER\r?\n(.*?)\r?\nEND_FLAMETHROWER_PROJECT_ANSWER\s*\Z",
     re.DOTALL,
 )
+_CHAT_BLOCK = re.compile(
+    r"(?:\A|\n)FLAMETHROWER_CHAT_ANSWER\r?\n(.*?)\r?\nEND_FLAMETHROWER_CHAT_ANSWER\s*\Z",
+    re.DOTALL,
+)
 _QUESTION_BLOCK = re.compile(
     r"(?:\A|\n)FLAMETHROWER_QUESTION\r?\n(.*?)\r?\nEND_FLAMETHROWER_QUESTION\s*\Z",
     re.DOTALL,
@@ -146,6 +150,13 @@ def format_architect_plan(data):
 def project_answer(text):
     match = _PROJECT_BLOCK.search(text)
     if not match or not unique_marker_lines(text, "FLAMETHROWER_PROJECT_ANSWER", "END_FLAMETHROWER_PROJECT_ANSWER"):
+        return ""
+    return match.group(1).strip()
+
+
+def chat_answer(text):
+    match = _CHAT_BLOCK.search(text)
+    if not match or not unique_marker_lines(text, "FLAMETHROWER_CHAT_ANSWER", "END_FLAMETHROWER_CHAT_ANSWER"):
         return ""
     return match.group(1).strip()
 

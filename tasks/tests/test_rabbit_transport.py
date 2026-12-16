@@ -244,6 +244,112 @@ class RabbitConversationTests(TestCase):
             "method": method, "endpoint": endpoint, "payload": payload,
         })
 
+    def project_operation(self, run, name, **values):
+        method, endpoint, payload = operation_request(name, values)
+        return conversation_request(run.pk, {
+            "method": method, "endpoint": endpoint, "payload": payload,
+        })
+
+    def test_chat_can_update_existing_task_content_and_metadata_with_change_only_audit(self):
+        self.run.status = AgentRun.Status.COMPLETED
+        self.run.save(update_fields=["status"])
+        run = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, project_mode=AgentRun.ProjectMode.CHAT,
+            task_version=0, status=AgentRun.Status.RUNNING, request_snapshot="Chat", plan_snapshot="",
+        )
+        status, content = self.project_operation(
+            run, "update_task", task_id=self.task.pk, version=self.task.version,
+            stage_version=self.task.stage_version, plan="Revised plan",
+        )
+        self.assertEqual(status, 200, content)
+        self.assertEqual(content["state"], Task.ApprovalState.SCOPE_APPROVED)
+        self.assertEqual(run.events.filter(kind="project task change").count(), 1)
+
+        status, unchanged_content = self.project_operation(
+            run, "update_task", task_id=self.task.pk, version=content["version"],
+            stage_version=content["stage_version"], plan="Revised plan",
+        )
+        self.assertEqual(status, 200, unchanged_content)
+        self.assertEqual(run.events.filter(kind="project task change").count(), 1)
+
+        status, metadata = self.project_operation(
+            run, "update_metadata", task_id=self.task.pk, version=content["version"],
+            stage_version=content["stage_version"], status="blocked", blocked_reason="Waiting",
+        )
+        self.assertEqual(status, 200, metadata)
+        self.assertEqual(metadata["status"], Task.Status.BLOCKED)
+        self.assertEqual(run.events.filter(kind="project task change").count(), 2)
+
+        status, unchanged = self.project_operation(
+            run, "update_metadata", task_id=self.task.pk, version=metadata["version"],
+            stage_version=metadata["stage_version"], status="blocked", blocked_reason="Waiting",
+        )
+        self.assertEqual(status, 200, unchanged)
+        self.assertEqual(run.events.filter(kind="project task change").count(), 2)
+        self.assertEqual(
+            [json.loads(event.content)["operation"] for event in run.events.filter(
+                kind="project task change",
+            ).order_by("id")],
+            ["update_task", "update_metadata"],
+        )
+
+    def test_chat_rejects_task_creation_linking_and_approvals(self):
+        run = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, project_mode=AgentRun.ProjectMode.CHAT,
+            task_version=0, status=AgentRun.Status.RUNNING, request_snapshot="Chat", plan_snapshot="",
+        )
+        for operation, values in (
+                ("create_task", {"title": "No", "request": "No"}),
+                ("link_task", {
+                    "task_id": self.task.pk, "target_id": self.task.pk,
+                    "link_type_id": LinkType.objects.get(name="Blocks").pk, "direction": "in",
+                }),
+                ("approve_request", {
+                    "task_id": self.task.pk, "version": self.task.version,
+                    "stage_version": self.task.stage_version,
+                }),
+                ("approve_plan", {
+                    "task_id": self.task.pk, "version": self.task.version,
+                    "stage_version": self.task.stage_version,
+                }),
+        ):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.project_operation(run, operation, **values)[0], 403)
+        self.assertFalse(Task.objects.exclude(pk=self.task.pk).exists())
+        self.assertFalse(TaskLink.objects.exists())
+        self.assertFalse(run.events.filter(kind="project task change").exists())
+
+    def test_chat_task_updates_reject_stale_revisions_and_active_or_interrupted_runs(self):
+        self.run.status = AgentRun.Status.COMPLETED
+        self.run.save(update_fields=["status"])
+        run = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, project_mode=AgentRun.ProjectMode.CHAT,
+            task_version=0, status=AgentRun.Status.RUNNING, request_snapshot="Chat", plan_snapshot="",
+        )
+        stale_status, _ = self.project_operation(
+            run, "update_task", task_id=self.task.pk, version=self.task.version + 1,
+            stage_version=self.task.stage_version, plan="Stale plan",
+        )
+        self.assertEqual(stale_status, 409)
+
+        other_run = AgentRun.objects.create(
+            task=self.task, task_version=self.task.version, status=AgentRun.Status.RUNNING,
+            request_snapshot="Other", plan_snapshot="",
+        )
+        active_status, _ = self.project_operation(
+            run, "update_task", task_id=self.task.pk, version=self.task.version,
+            stage_version=self.task.stage_version, plan="Active plan",
+        )
+        self.assertEqual(active_status, 409)
+        other_run.status = AgentRun.Status.INTERRUPTED
+        other_run.save(update_fields=["status"])
+        interrupted_status, _ = self.project_operation(
+            run, "update_metadata", task_id=self.task.pk, version=self.task.version,
+            stage_version=self.task.stage_version, status="blocked", blocked_reason="Waiting",
+        )
+        self.assertEqual(interrupted_status, 409)
+        self.assertFalse(run.events.filter(kind="project task change").exists())
+
     def test_managed_run_can_add_prerequisite_and_cancel_itself(self):
         prerequisite = Task.objects.create(title="Prerequisite", request="r")
         blocks = LinkType.objects.get(name="Blocks")

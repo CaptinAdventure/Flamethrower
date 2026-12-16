@@ -10,10 +10,15 @@
         {% else %}<p>The original check is no longer available.</p>{% endif %}
     {% elif run.project_mode == "planning" %}
         <h1>Project planning #{{ run.id }}</h1>
+    {% elif run.project_mode == "chat" %}
+        <h1>Project chat turn #{{ run.id }}</h1>
     {% else %}
         <h1>Project inquiry #{{ run.id }}</h1>
     {% endif %}
     <p><a href="{% url 'project_runs' %}">Back to project runs</a></p>
+    {% if run.project_mode == "chat" and run.chat_turn and not run.chat_turn.session.deleted_at %}
+        <p><a href="{% url 'project_runs' %}?chat={{ run.chat_turn.session_id }}">Back to chat session</a></p>
+    {% endif %}
     <p id="live-status" role="status" class="muted"></p>
     <div id="session-activity-page" data-active="{% if should_poll %}true{% else %}false{% endif %}">
         {% include "tasks/components/brave_mode.html" with brave_run=run brave_editable=should_poll csrf_token=csrf_token only %}
@@ -33,13 +38,18 @@
                 {% endif %}
             </section>
         {% endif %}
-        {% if run.project_mode == "planning" %}
+        {% if run.project_mode == "planning" or run.project_mode == "chat" %}
             <section class="card">
-                <h2>Changes applied</h2>
-                <p>Changes and agent approvals are saved immediately, even if this run is interrupted. Approvals can start runs.</p>
+                {% if run.project_mode == "chat" %}
+                    <h2>Task changes</h2>
+                    <p>Task edits are saved immediately, even if this turn is interrupted. Changing approved requests or plans can invalidate approvals and pause work; abandoning a prerequisite can wake dependent tasks.</p>
+                {% else %}
+                    <h2>Changes applied</h2>
+                    <p>Changes and agent approvals are saved immediately, even if this run is interrupted. Approvals can start runs.</p>
+                {% endif %}
                 {% if changes %}
                     <div class="summary-task-list-scroll">
-                        <table class="summary-task-list index-task-list" aria-label="Project planning changes">
+                        <table class="summary-task-list index-task-list" aria-label="Project task changes">
                             <thead>
                             <tr>
                                 <th scope="col">Action</th>

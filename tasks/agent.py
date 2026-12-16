@@ -32,7 +32,7 @@ from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, Perm
 from .network_permissions import matching_fetch_domain
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
 from .recommendations import (
-    architect_plan, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
+    architect_plan, chat_answer, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -602,13 +602,14 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
     monitor = None
     endpoint_initialized = False
     connection_attempted = False
+    project_mode = None
     try:
         await stop_if_cancelled(run_id)
         if prompt is None:
             raise RuntimeError("The initial prompt was not recorded; this run cannot be dispatched.")
         endpoint = await sync_to_async(AcpEndpoint.objects.get, thread_sensitive=True)(pk=endpoint_id)
-        task_id, instance_id = await sync_to_async(
-            lambda: AgentRun.objects.values_list("task_id", "worker_instance_id").get(pk=run_id),
+        task_id, instance_id, project_mode = await sync_to_async(
+            lambda: AgentRun.objects.values_list("task_id", "worker_instance_id", "project_mode").get(pk=run_id),
             thread_sensitive=True,
         )()
         reason = await sync_to_async(dispatch_preflight, thread_sensitive=True)(run_id, endpoint_id)
@@ -677,7 +678,9 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 raise RuntimeError(f"Agent turn ended with stop reason {response.stop_reason}; outcome is NOT_YET_VERIFIED.")
             report = await current_run_report(run_id)
             text = report["text"]
-            if stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, AgentRun.PROJECT):
+            if stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN) or (
+                    stage == AgentRun.PROJECT and project_mode != AgentRun.ProjectMode.CHAT
+            ):
                 task_response = await sync_to_async(handle_task_block, thread_sensitive=True)(run_id, text)
                 if task_response is not None:
                     prompt = task_response
@@ -691,7 +694,8 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             complete = (
                 bool(architect_plan(text)) if stage == Task.Stage.ARCHITECT else
                 bool(parse_breakdown(text)[0]) if stage == Task.Stage.BREAKDOWN else
-                bool(project_answer(text)) if stage == AgentRun.PROJECT else
+                bool(chat_answer(text) if project_mode == AgentRun.ProjectMode.CHAT else project_answer(text))
+                if stage == AgentRun.PROJECT else
                 developer_complete(text) if stage == Task.Stage.DEVELOPER else
                 bool(report["recommendation"])
             )
@@ -756,7 +760,10 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
         logger.exception("Agent run %s interrupted", run_id)
         if connection_attempted and not endpoint_initialized:
             await sync_to_async(mark_endpoint_checked, thread_sensitive=True)(endpoint_id, str(error))
-        await update_run(run_id, status=AgentRun.Status.INTERRUPTED, error=str(error), finished_at=timezone.now())
+        error_text = str(error)
+        if project_mode == AgentRun.ProjectMode.CHAT and isinstance(error, RequestError) and error.data is not None:
+            error_text += f" (ACP details: {json.dumps(error.data, ensure_ascii=False, default=str)})"
+        await update_run(run_id, status=AgentRun.Status.INTERRUPTED, error=error_text, finished_at=timezone.now())
     finally:
         await cancel_questions(run_id)
         if monitor:

@@ -184,6 +184,19 @@ approvals, workflow gates, cancellation, and gateway authorization are unchanged
 Brave Mode is not a sandbox and can allow destructive commands, sensitive data
 access, and network operations without further confirmation.
 
+### Project chat
+
+Open **Project runs** to create and switch chat sessions. Each message starts a
+new run with bounded prior conversation as context; reopening a session restores
+its transcript. Wait for the current turn to finish, or review and acknowledge
+an interruption, before sending another. Run controls, questions and permission
+requests appear alongside the chat; run history retains full activity.
+
+Chat can edit existing tasks. Changes persist after interruption, can invalidate
+approvals, and may trigger workflow side effects such as waking dependents.
+Deleting a session only hides it from chat: its runs, conversation content and
+task-change audit remain in run history. This is not privacy erasure.
+
 ## Epics and Tasks
 
 New change requests are **Epics**; standalone **Tasks** are also available.

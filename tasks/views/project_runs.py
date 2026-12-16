@@ -13,13 +13,15 @@ from .usage import format_cost_amount
 from ..acp import AcpUnavailable, create_project_run, pending_capacity
 from ..agent_scheduler import wake_scheduler
 from ..models import AcpEndpoint, AgentLinkProposal, AgentRun, LinkType, RunEvent, Task, TaskLink
-from ..recommendations import final_agent_report, project_answer
+from ..recommendations import chat_answer, final_agent_report, project_answer
 
 
 class ProjectQuestionForm(forms.Form):
     question = forms.CharField(max_length=200000, widget=forms.Textarea(attrs={"rows": 8}))
     mode = forms.ChoiceField(
-        choices=AgentRun.ProjectMode.choices, initial=AgentRun.ProjectMode.INQUIRY, required=False,
+        choices=[(AgentRun.ProjectMode.INQUIRY, AgentRun.ProjectMode.INQUIRY.label),
+                 (AgentRun.ProjectMode.PLANNING, AgentRun.ProjectMode.PLANNING.label)],
+        initial=AgentRun.ProjectMode.INQUIRY, required=False,
         label="Project action",
         help_text="Create and organize work immediately creates, approves, and links new work and may start runs. "
                   "Edits to existing work can invalidate approvals; changes remain if interrupted.",
@@ -80,16 +82,20 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
         if event.kind == "project task change":
             change = json.loads(event.content)
             result = change["result"]
-            if change["operation"] in ("create_task", "update_task", "approve_request", "approve_plan"):
+            if change["operation"] in ("create_task", "update_task", "update_metadata", "approve_request", "approve_plan"):
                 actions = {
-                    "create_task": "Created", "update_task": "Edited",
+                    "create_task": "Created", "update_task": "Edited", "update_metadata": "Updated details",
                     "approve_request": "Request approved", "approve_plan": "Plan approved",
                 }
                 changes.append({
                     "action": actions[change["operation"]],
                     "task_id": result["id"], "title": result["title"],
-                    "fields": ", ".join(key for key in ("title", "request", "plan") if key in change["input"])
-                    if change["operation"] == "update_task" else "",
+                    "fields": ", ".join(
+                        key for key in (
+                            ("title", "request", "plan") if change["operation"] == "update_task"
+                            else ("status", "severity", "blocked_reason")
+                        ) if key in change["input"]
+                    ) if change["operation"] in ("update_task", "update_metadata") else "",
                 })
             elif change["operation"] == "link_task":
                 changes.append({
@@ -101,10 +107,12 @@ def project_run_detail(request, run_id, *, question_form=None, question_form_que
         last_message = next((index for index in range(len(events) - 1, -1, -1) if events[index].kind == "message"), None)
         if last_message is not None:
             text = final_agent_report(events[:last_message + 1])["text"]
-            answer = project_answer(text)
+            is_chat = run.project_mode == AgentRun.ProjectMode.CHAT
+            answer = chat_answer(text) if is_chat else project_answer(text)
             if answer:
                 lines = text.splitlines()
-                prefix = "\n".join(lines[:lines.index("FLAMETHROWER_PROJECT_ANSWER")]).strip()
+                marker = "FLAMETHROWER_CHAT_ANSWER" if is_chat else "FLAMETHROWER_PROJECT_ANSWER"
+                prefix = "\n".join(lines[:lines.index(marker)]).strip()
                 if prefix:
                     answer = f"{prefix}\n\n{answer}"
     pending_reason, pending_holders = pending_capacity(run) if run.status == AgentRun.Status.PENDING else ("", [])

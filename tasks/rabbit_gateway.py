@@ -23,6 +23,7 @@ READ_OPERATIONS = frozenset({
     "list_links", "list_comments", "list_participants", "get_task_attachment_image", "relationship_types",
 })
 PROJECT_PLANNING_WRITES = frozenset({"create_task", "update_task", "link_task", "approve_request", "approve_plan"})
+PROJECT_CHAT_WRITES = frozenset({"update_task", "update_metadata"})
 MAX_API_RESPONSE_BYTES = MAX_MESSAGE - 65536
 
 
@@ -168,13 +169,20 @@ def conversation_request(run_id, message):
                     )
             return response.status_code, body
 
-    if run.task_id is None and run.stage == AgentRun.PROJECT and run.project_mode == AgentRun.ProjectMode.PLANNING:
+    if (
+            run.task_id is None and run.stage == AgentRun.PROJECT
+            and run.project_mode in (AgentRun.ProjectMode.PLANNING, AgentRun.ProjectMode.CHAT)
+    ):
         try:
             match = resolve(parts.path)
         except Resolver404:
             match = None
         operation = match.kwargs.get("operations", {}).get(method) if match and match.func is local_api.resource else None
-        if operation in PROJECT_PLANNING_WRITES:
+        project_mode = run.project_mode
+        allowed_writes = (
+            PROJECT_PLANNING_WRITES if project_mode == AgentRun.ProjectMode.PLANNING else PROJECT_CHAT_WRITES
+        )
+        if operation in allowed_writes:
             data = message.get("payload")
             if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
                 return 400, {"error": "Expected a JSON object without query parameters."}
@@ -184,31 +192,52 @@ def conversation_request(run_id, message):
                 run = AgentRun.objects.select_for_update().get(pk=run_id)
                 if (
                         run.status not in AgentRun.EXECUTING or run.cancel_requested or run.task_id is not None
-                        or run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.PLANNING
+                        or run.stage != AgentRun.PROJECT or run.project_mode != project_mode
                 ):
-                    return 403, {"error": "This project planning run is no longer active."}
+                    message = (
+                        "This project planning run is no longer active."
+                        if project_mode == AgentRun.ProjectMode.PLANNING
+                        else "This project chat run is no longer active."
+                    )
+                    return 403, {"error": message}
                 path_values = {key: value for key, value in match.kwargs.items() if key != "operations"}
-                if operation in ("approve_request", "approve_plan") and path_values["task_id"] not in project_created_task_ids(run_id):
-                    return 403, {"error": "Project planning can approve only work created by this run."}
-                if operation == "approve_request":
-                    plan = Task.objects.filter(pk=path_values["task_id"]).values_list("plan", flat=True).first()
-                    if plan is not None and not plan.strip():
-                        return 409, {"error": "Write a plan before approving this request."}
-                if operation == "update_task" and AgentRun.objects.filter(
-                        task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
-                ).exists():
-                    return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
+                if project_mode == AgentRun.ProjectMode.PLANNING:
+                    if operation in ("approve_request", "approve_plan") and path_values["task_id"] not in project_created_task_ids(run_id):
+                        return 403, {"error": "Project planning can approve only work created by this run."}
+                    if operation == "approve_request":
+                        plan = Task.objects.filter(pk=path_values["task_id"]).values_list("plan", flat=True).first()
+                        if plan is not None and not plan.strip():
+                            return 409, {"error": "Write a plan before approving this request."}
+                    if operation == "update_task" and AgentRun.objects.filter(
+                            task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
+                    ).exists():
+                        return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
+                else:
+                    target_id = path_values["task_id"]
+                    if connection.vendor == "sqlite":
+                        Task.objects.filter(pk=target_id).update(version=F("version"))
+                    target = Task.objects.select_for_update().filter(pk=target_id).first()
+                    if target and target.runs.filter(status__in=AgentRun.ACTIVE).exists():
+                        return 409, {"error": "Finish or cancel the task's active run before editing it."}
+                    if target and target.runs.filter(status=AgentRun.Status.INTERRUPTED).exists():
+                        return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
                 request = HttpRequest()
                 request.method = method
                 request.META["CONTENT_TYPE"] = "application/json"
                 request.content_type = "application/json"
                 request._body = json.dumps(data).encode("utf-8")
-                request._project_planning = True
+                if project_mode == AgentRun.ProjectMode.PLANNING:
+                    request._project_planning = True
                 response = local_api.dispatch_resource(request, {method: operation}, **path_values)
                 body = json.loads(response.content)
-                if response.status_code < 400 and (
-                        operation != "update_task" or body.get("version") != data.get("version")
-                ):
+                if project_mode == AgentRun.ProjectMode.PLANNING:
+                    should_audit = operation != "update_task" or body.get("version") != data.get("version")
+                else:
+                    should_audit = (
+                        body.get("version") != data.get("version")
+                        or body.get("stage_version") != data.get("stage_version")
+                    )
+                if response.status_code < 400 and should_audit:
                     change = {
                         "operation": operation, "input": {**path_values, **data}, "result": body,
                     }

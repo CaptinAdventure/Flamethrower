@@ -1,0 +1,143 @@
+<!doctype html>
+<meta charset="utf-8">
+<pre id="result">RUNNING</pre>
+<iframe id="app" style="width: 1200px; height: 900px"></iframe>
+<script>
+(async () => {
+    const frame = document.getElementById("app");
+    const result = document.getElementById("result");
+    const assert = (condition, text) => { if (!condition) throw new Error(text); };
+    const wait = async (condition, text) => {
+        for (let i = 0; i < 1000; i++) {
+            if (condition()) return;
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error(text);
+    };
+    const navigate = async (path) => {
+        const loaded = new Promise(resolve => frame.addEventListener("load", resolve, {once: true}));
+        frame.src = path;
+        await loaded;
+        frame.contentWindow.confirm = (text) => {
+            assert(text.includes("not privacy erasure"), "Deletion retention notice missing");
+            return true;
+        };
+    };
+    const el = (id) => frame.contentDocument.getElementById(id);
+    const change = async (run, action) => {
+        const response = await fetch(`/_chat_change/?run=${run}&action=${action}`);
+        assert(response.ok, `Could not ${action} run`);
+    };
+    const sessionId = () => el("chat-session").value;
+    const runId = () => el("chat-transcript").querySelector("a")?.href.match(/\/(\d+)\/$/)?.[1];
+    const submit = (id) => el(id).requestSubmit();
+    const switchTo = async (id) => {
+        el("chat-session").value = id;
+        el("chat-session").dispatchEvent(new frame.contentWindow.Event("change", {bubbles: true}));
+        await wait(() => sessionId() === id && !el("chat-message").disabled, "Session did not switch");
+    };
+    try {
+        await navigate("/agent/project/");
+        await wait(() => !el("chat-create").querySelector("button").disabled, "Chat did not load");
+        el("chat-title").value = "First";
+        submit("chat-create");
+        await wait(() => sessionId() && !el("chat-composer").querySelector("button").disabled, "Session was not created");
+        const first = sessionId();
+        el("chat-message").value = "   ";
+        submit("chat-composer");
+        await wait(() => el("chat-error").textContent.includes("non-empty"), "Submission error was not shown");
+        assert(el("chat-message").value === "   ", "Submission error discarded the message");
+        el("chat-message").value = "First message";
+        submit("chat-composer");
+        await wait(() => runId() && el("chat-composer").querySelector("button").disabled, "Turn did not start");
+        const run = runId();
+        await wait(() => el("chat-activity").querySelector("[data-brave-mode-toggle]"), "Run controls missing");
+        el("chat-activity").querySelector("[data-brave-mode-toggle]").click();
+        assert(el("chat-activity").querySelector("[data-brave-mode-dialog]").open, "Brave Mode confirmation missing");
+        el("chat-activity").querySelector("[data-brave-mode-cancel]").click();
+        assert(el("chat-activity").querySelector("[data-brave-mode-toggle]").getAttribute("aria-checked") === "false", "Brave Mode was enabled without confirmation");
+        el("chat-message").value = "Draft while running";
+        el("chat-message").focus();
+        await change(run, "message");
+        await wait(() => el("chat-transcript").textContent.includes("Live output"), "Incremental output missing");
+        assert(el("chat-message").value === "Draft while running", "Polling replaced the composer");
+        el("chat-delete").click();
+        await wait(() => el("chat-error").textContent.includes("Finish active turns"), "Active deletion guard missing");
+        await change(run, "question");
+        await wait(() => el("chat-activity").textContent.includes("Which option?"), "Question control missing");
+        const answer = el("chat-activity").querySelector('textarea[name="answer-answer"]');
+        answer.value = "Option A";
+        el("chat-message").focus();
+        await new Promise(resolve => setTimeout(resolve, 4000));
+        assert(el("chat-activity").querySelector('textarea[name="answer-answer"]').value === "Option A", "Polling discarded the answer");
+        answer.closest("form").requestSubmit();
+        await wait(() => !el("chat-activity").querySelector('textarea[name="answer-answer"]'), "Answer did not return to chat");
+        assert(el("chat-message").value === "Draft while running", "Answering discarded the composer");
+        await change(run, "permission");
+        await wait(() => el("chat-activity").querySelector('form[action^="/permissions/"] button'), "Permission control missing");
+        el("chat-activity").querySelector('form[action^="/permissions/"] button').click();
+        await wait(() => !el("chat-activity").querySelector('form[action^="/permissions/"] button'), "Permission response did not return to chat");
+        await change(run, "complete");
+        await wait(() => !el("chat-composer").querySelector("button").disabled, "Completed turn did not unblock composer");
+        const win = frame.contentWindow;
+        const originalFetch = win.fetch;
+        let failed = false;
+        win.fetch = async (...args) => {
+            const response = await originalFetch(...args);
+            if (!failed && String(args[0]).endsWith("/turns/")) {
+                failed = true;
+                throw new Error("Connection lost after submission");
+            }
+            return response;
+        };
+        el("chat-message").value = "Second message";
+        submit("chat-composer");
+        await wait(() => el("chat-error").textContent.includes("Retry this message"), "Uncertain submission was not surfaced");
+        await navigate(`/agent/project/?chat=${first}`);
+        await wait(() => el("chat-message").value === "Second message" && !el("chat-composer").querySelector("button").disabled, "Retry was not restored");
+        submit("chat-composer");
+        await wait(() => el("chat-message").value === "" && el("chat-transcript").querySelectorAll("a").length === 2, "Retry did not reuse the turn");
+        const secondRun = el("chat-transcript").querySelectorAll("a")[1].href.match(/\/(\d+)\/$/)[1];
+        await change(secondRun, "interrupt");
+        await wait(() => el("chat-activity").textContent.includes("Acknowledge interruption"), "Interruption control missing");
+        el("chat-delete").click();
+        await wait(() => el("chat-error").textContent.includes("acknowledge interrupted"), "Interruption deletion guard missing");
+        el("chat-activity").querySelector('form[action$="/acknowledge/"]').requestSubmit();
+        await wait(() => !el("chat-composer").querySelector("button").disabled, "Acknowledgement did not unblock chat");
+        await change(secondRun, "large");
+        el("chat-message").value = "Too much context";
+        submit("chat-composer");
+        await wait(() => el("chat-error").textContent.includes("context exceeds"), "Context limit error missing");
+        assert(el("chat-message").value === "Too much context", "Context error discarded the message");
+
+        el("chat-title").value = "Second";
+        submit("chat-create");
+        await wait(() => sessionId() && sessionId() !== first && !el("chat-composer").querySelector("button").disabled, "Second session missing");
+        const second = sessionId();
+        el("chat-message").value = "Second session draft";
+        await switchTo(first);
+        await wait(() => el("chat-transcript").textContent.includes("Live output"), "Transcript not restored");
+        await switchTo(second);
+        assert(el("chat-message").value === "Second session draft", "Switching lost draft");
+        await switchTo(first);
+        await navigate(`/agent/project/?chat=${first}`);
+        await wait(() => el("chat-transcript").textContent.includes("First message"), "Reload did not reopen transcript");
+        assert(el("chat-transcript").textContent.includes("Second message"), "Reload omitted turn");
+        assert(el("chat-transcript").textContent.includes("Which option?") && el("chat-transcript").textContent.includes("Option A"), "Reload omitted answered question");
+        assert(el("chat-transcript").textContent.includes("Provider context limit"), "Run error was not restored");
+        el("chat-delete").click();
+        await wait(() => !sessionId(), "Session not deleted");
+        await wait(() => [...el("chat-session").options].some(option => option.value === second), "Second session not listed");
+        await switchTo(second);
+        await wait(() => !el("chat-composer").querySelector("button").disabled, "Second session not ready");
+        el("chat-message").value = "Cancel this turn";
+        submit("chat-composer");
+        await wait(() => el("chat-activity").querySelector('form[action$="/cancel/"]'), "Cancellation control missing");
+        el("chat-activity").querySelector('form[action$="/cancel/"]').requestSubmit();
+        await wait(() => el("chat-transcript").textContent.includes("cancelled"), "Cancellation did not return to chat");
+        result.textContent = "PASS";
+    } catch (problem) {
+        result.textContent = `FAIL: ${problem.message}; error: ${el("chat-error")?.textContent}; live: ${el("live-status")?.textContent}; errors: ${el("chat-activity")?.querySelector(".errorlist")?.textContent}`;
+    }
+})();
+</script>

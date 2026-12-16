@@ -96,6 +96,7 @@ class AgentRun(models.Model):
     class ProjectMode(models.TextChoices):
         INQUIRY = "inquiry", "Inquiry"
         PLANNING = "planning", "Create and organize work"
+        CHAT = "chat", "Chat"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -149,6 +150,32 @@ class AgentRun(models.Model):
                 condition=(Q(task__isnull=True, stage="project") | (Q(task__isnull=False) & ~Q(stage="project"))),
                 name="run_project_task_consistent",
             ),
+        ]
+
+
+class ProjectChatSession(models.Model):
+    title = models.CharField(max_length=200, default="New chat")
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+
+
+class ProjectChatTurn(models.Model):
+    session = models.ForeignKey(ProjectChatSession, on_delete=models.PROTECT, related_name="turns")
+    run = models.OneToOneField(AgentRun, on_delete=models.PROTECT, related_name="chat_turn")
+    sequence = models.PositiveIntegerField()
+    user_message = models.TextField()
+    idempotency_key = models.CharField(max_length=128)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sequence"]
+        constraints = [
+            models.UniqueConstraint(fields=["session", "sequence"], name="chat_turn_session_seq"),
+            models.UniqueConstraint(fields=["session", "idempotency_key"], name="chat_turn_session_idem"),
         ]
 
 

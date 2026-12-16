@@ -12,6 +12,7 @@ from .links import add_task_link, create_linked_task, remove_task_link, retry_in
 from .planning import abandon_architect_plan, architect_check_detail, investigate_architect_check, refine_architect_plan, refine_plan, update_architect_check, \
     use_architect_plan
 from .project_runs import decide_project_link, project_run_detail, project_runs
+from .project_chat import project_chat_session, project_chat_sessions, project_chat_turns
 from .runs import acknowledge_run, answer_agent_question, cancel_run, override_agent_completion, resolve_permission, run_activity
 from .settings import refresh_task_models, set_brave_mode, set_task_brave_mode, set_task_acp, set_task_model
 from .workflow import (

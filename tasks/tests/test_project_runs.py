@@ -1,4 +1,5 @@
 import json
+from acp.exceptions import RequestError
 from acp.schema import NewSessionResponse
 from asgiref.sync import async_to_sync, sync_to_async
 from django.test import TestCase, TransactionTestCase
@@ -6,6 +7,7 @@ from django.urls import reverse
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from flamethrower.api_routes import operation_request
 from .fake_worker import register_test_presence
 from ..acp import create_project_run, create_run
 from ..agent import run_agent, save_event
@@ -13,6 +15,7 @@ from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..architect_tasks import handle_task_block
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task, TaskLink
 from ..questions import TEXT_SCHEMA, answer_question, create_question
+from ..rabbit_gateway import conversation_request
 
 
 class ProjectRunTests(TestCase):
@@ -204,6 +207,22 @@ class ProjectRunTests(TestCase):
         self.assertIn("<strong>Final answer</strong>", html)
         self.assertContains(response, "Thinking between response chunks.")
 
+    def test_chat_task_metadata_audit_and_workflow_effects_are_visible(self):
+        run = create_project_run("Update task details", mode=AgentRun.ProjectMode.CHAT)
+        RunEvent.objects.create(run=run, kind="project task change", content=json.dumps({
+            "operation": "update_metadata",
+            "input": {"task_id": self.first.pk, "severity": "major"},
+            "result": {"id": self.first.pk, "title": self.first.title},
+        }))
+
+        response = self.client.get(reverse("project_run_detail", args=[run.pk]))
+        self.assertEqual(response.context["changes"][0]["action"], "Updated details")
+        self.assertContains(response, "Task changes")
+        self.assertContains(response, "severity")
+        self.assertContains(response, "invalidate approvals")
+        self.assertContains(response, "wake dependent tasks")
+        self.assertIn("abandoning a prerequisite may wake dependent tasks", run.initial_prompt)
+
     def test_unfinished_or_unrecognized_messages_are_not_presented_as_final(self):
         run = create_project_run("Question")
         RunEvent.objects.create(
@@ -281,3 +300,97 @@ class ProjectRunProtocolTests(TransactionTestCase):
         self.assertEqual(run.status, AgentRun.Status.INTERRUPTED)
         self.assertEqual(AgentQuestion.objects.get(pk=question_id).outcome, AgentQuestion.Outcome.CANCELLED)
         self.assertFalse(run.events.filter(kind="human answer").exists())
+
+    @patch("tasks.views.project_chat.wake_scheduler")
+    def test_chat_turns_use_fresh_sessions_and_persist_streamed_responses(self, wake_scheduler):
+        endpoint = AcpEndpoint.objects.create(name="Chat ACP", worker_id="chat-worker")
+        register_test_presence(endpoint)
+        session_id = self.client.post(
+            reverse("project_chat_sessions"), data=json.dumps({}), content_type="application/json",
+        ).json()["session"]["id"]
+        connection = MagicMock()
+        connection.initialize = AsyncMock(return_value=SimpleNamespace(
+            protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
+        ))
+        connection.new_session = AsyncMock(side_effect=[
+            NewSessionResponse(session_id="chat-1"), NewSessionResponse(session_id="chat-2"),
+        ])
+        connection.close = AsyncMock()
+        connection.cancel = AsyncMock()
+        seen_prompts = []
+        current = {}
+
+        async def prompt(**kwargs):
+            seen_prompts.append(kwargs["prompt"][0].text)
+            if current["number"] == 1 and not current.get("asked"):
+                current["asked"] = True
+                await save_event(current["run"], "message", "FLAMETHROWER_QUESTION\nWhich option?\nEND_FLAMETHROWER_QUESTION")
+                return SimpleNamespace(stop_reason="end_turn", usage=None)
+            await save_event(current["run"], "message", "FLAMETHROWER_CHAT_")
+            await save_event(current["run"], "message", "ANSWER\nAn answer\nEND_FLAMETHROWER_CHAT_ANSWER")
+            return SimpleNamespace(stop_reason="end_turn", usage=None)
+
+        async def answer(run_id, question_id):
+            await sync_to_async(answer_question, thread_sensitive=True)(question_id, {"answer": "Option A"})
+            return {"answer": "Option A"}
+
+        connection.prompt = AsyncMock(side_effect=prompt)
+        writer = MagicMock()
+        writer.wait_closed = AsyncMock()
+        with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
+                patch("tasks.agent.connect_worker", return_value=connection), \
+                patch("tasks.agent.wait_for_answer", new=answer):
+            for number in (1, 2):
+                result = self.client.post(
+                    reverse("project_chat_turns", args=[session_id]),
+                    data=json.dumps({"message": f"Question {number}"}), content_type="application/json",
+                    HTTP_IDEMPOTENCY_KEY=f"turn-{number}",
+                )
+                self.assertEqual(result.status_code, 201)
+                run = claim_next_run()
+                current["run"] = run.pk
+                current["number"] = number
+                async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
+                run.refresh_from_db()
+                self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
+                self.assertEqual(run.session_id, f"chat-{number}")
+                self.assertContains(self.client.get(reverse("project_run_detail", args=[run.pk])), "An answer")
+        self.assertEqual(connection.new_session.await_count, 2)
+        self.assertEqual(wake_scheduler.call_count, 2)
+        self.assertIn("Question 1", seen_prompts[-1])
+        self.assertIn("An answer", seen_prompts[-1])
+        self.assertIn("Option A", seen_prompts[-1])
+        self.assertEqual(len(self.client.get(reverse("project_chat_session", args=[session_id])).json()["turns"][0]["assistant_messages"]), 3)
+
+    def test_chat_provider_error_details_are_visible_and_planning_writes_are_denied(self):
+        endpoint = AcpEndpoint.objects.create(name="Chat ACP", worker_id="chat-errors")
+        register_test_presence(endpoint)
+        run = create_project_run("Question", mode=AgentRun.ProjectMode.CHAT, context_snapshot="[]")
+        run = claim_next_run()
+        for operation, values in (
+                ("create_task", {"title": "No", "request": "No"}),
+                ("approve_request", {"task_id": 1, "version": 0, "stage_version": 0}),
+        ):
+            method, path, payload = operation_request(operation, values)
+            self.assertEqual(conversation_request(run.pk, {
+                "method": method, "endpoint": path, "payload": payload,
+            })[0], 403)
+        connection = MagicMock()
+        connection.initialize = AsyncMock(return_value=SimpleNamespace(
+            protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),
+        ))
+        connection.new_session = AsyncMock(return_value=NewSessionResponse(session_id="chat-error"))
+        connection.close = AsyncMock()
+        connection.cancel = AsyncMock()
+        connection.prompt = AsyncMock(side_effect=RequestError(-32603, "Provider error", {
+            "message": "maximum context length exceeded",
+        }))
+        writer = MagicMock()
+        writer.wait_closed = AsyncMock()
+        with patch("tasks.agent.open_worker", new=AsyncMock(return_value=(object(), writer))), \
+                patch("tasks.agent.connect_worker", return_value=connection):
+            async_to_sync(run_agent)(run.pk, run.initial_prompt, endpoint.pk, run.stage)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AgentRun.Status.INTERRUPTED)
+        self.assertIn("maximum context length exceeded", run.error)
+        self.assertContains(self.client.get(reverse("project_run_detail", args=[run.pk])), "maximum context length exceeded")

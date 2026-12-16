@@ -18,6 +18,7 @@ class AcpUnavailable(Exception):
 
 
 RESERVED_RUN_STATUSES = (*AgentRun.EXECUTING, AgentRun.Status.INTERRUPTED)
+MAX_CHAT_PROMPT_BYTES = 1024 * 1024
 
 
 def unmatched_worker_presences():
@@ -92,7 +93,8 @@ def create_run(task, **values):
         raise
 
 
-def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY, brave_mode=False):
+def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY, brave_mode=False,
+                       context_snapshot=""):
     if mode not in AgentRun.ProjectMode.values:
         raise ValueError("Invalid project run mode.")
     with transaction.atomic():
@@ -104,13 +106,15 @@ def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode
             raise AcpUnavailable("No enabled ACP is configured.")
         run = AgentRun.objects.create(
             task=None, stage=AgentRun.PROJECT, task_version=0, request_snapshot=request_text,
-            plan_snapshot="", acp_endpoint=endpoint, project_mode=mode, brave_mode=brave_mode,
+            plan_snapshot="", context_snapshot=context_snapshot, acp_endpoint=endpoint, project_mode=mode, brave_mode=brave_mode,
             default_models_snapshot=(
                 default_model_snapshot(AgentRun.PROJECT, automatic_routing=endpoint is None)
-                if mode == AgentRun.ProjectMode.INQUIRY else None
+                if mode in (AgentRun.ProjectMode.INQUIRY, AgentRun.ProjectMode.CHAT) else None
             ),
         )
         run.initial_prompt = build_initial_prompt(run)
+        if mode == AgentRun.ProjectMode.CHAT and len(run.initial_prompt.encode("utf-8")) > MAX_CHAT_PROMPT_BYTES:
+            raise ValueError(f"Chat context exceeds the {MAX_CHAT_PROMPT_BYTES}-byte prompt limit.")
         run.save(update_fields=["initial_prompt"])
         if run.brave_mode:
             RunEvent.objects.create(run=run, kind="human brave mode", content="Human enabled Brave Mode when starting this project run.")

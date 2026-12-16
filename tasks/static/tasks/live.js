@@ -2,8 +2,9 @@
     let busy = false;
     let timer;
     let contentVersion = 0;
+    const chat = document.getElementById("project-chat");
     const isBoard = Boolean(document.getElementById("task-board"));
-    const isActivity = Boolean(document.getElementById("session-activity-page"));
+    const isActivity = Boolean(document.getElementById("session-activity-page")) || Boolean(chat);
 
     function fingerprint(element) {
         const copy = element.cloneNode(true);
@@ -27,6 +28,11 @@
             element.contains(document.activeElement) ||
             element.querySelector("[data-title-editor][data-title-editing='true'], [data-title-editor][data-title-saving='true'], [data-request-editor][data-request-editing='true'], [data-request-editor][data-request-saving='true']") ||
             element.querySelector("details[open], dialog[open], [data-action-editor]:not([hidden]), [data-link-error]") ||
+            (isActivity && [...element.querySelectorAll("input:not([type=hidden]), textarea, select")].some((field) => {
+                if (field.tagName === "SELECT") return [...field.options].some((option) => option.selected !== option.defaultSelected);
+                if (field.type === "checkbox" || field.type === "radio") return field.checked !== field.defaultChecked;
+                return field.value !== field.defaultValue;
+            })) ||
             [...element.querySelectorAll("[data-breakdown-editor] input, [data-breakdown-editor] textarea, [data-epic-reconcile] textarea, [data-epic-revise-plan] textarea, #task-settings input:not([type='hidden']), #task-settings textarea, #task-settings select, #task-ai-settings select")]
                 .some((field) => field.tagName === "SELECT"
                     ? [...field.options].some((option) => option.selected !== option.defaultSelected)
@@ -40,7 +46,8 @@
         const main = document.querySelector("main");
         const version = contentVersion;
         try {
-            const taskUrl = document.querySelector("[data-task-detail-url]")?.dataset.taskDetailUrl;
+            const taskUrl = chat ? chat.dataset.taskDetailUrl : document.querySelector("[data-task-detail-url]")?.dataset.taskDetailUrl;
+            if (chat && !taskUrl) return;
             const response = await fetch(taskUrl || window.location.href, {cache: "no-store"});
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const page = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -66,7 +73,7 @@
             }
             document.dispatchEvent(new Event("flamethrower:content-updated"));
             document.getElementById("live-status").textContent = held ? "Live updates paused for the section you are using." : "";
-            const settled = isActivity && document.getElementById("session-activity-page").dataset.active === "false";
+            const settled = isActivity && document.getElementById("session-activity-page")?.dataset.active === "false";
             if (!held && settled) {
                 clearInterval(timer);
                 timer = null;

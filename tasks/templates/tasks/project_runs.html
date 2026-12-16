@@ -1,8 +1,38 @@
 {% extends "tasks/base.html" %}
+{% load static %}
 {% block title %}Project runs · Flamethrower{% endblock %}
 {% block content %}
     <h1>Project runs</h1>
     <p><a href="#new-project-run">Start a project inquiry or plan</a></p>
+    <section class="card" id="project-chat" aria-labelledby="project-chat-heading"
+             data-sessions-url="{% url 'project_chat_sessions' %}"
+             data-session-url="{% url 'project_chat_session' 0 %}"
+             data-turns-url="{% url 'project_chat_turns' 0 %}"
+             data-run-url="{% url 'project_run_detail' 0 %}">
+        <h2 id="project-chat-heading">Project chat</h2>
+        <p>Chat can edit existing tasks. Changes persist even after interruption; edits may invalidate approvals or wake dependent tasks. Permissions do not sandbox the agent.</p>
+        <form id="chat-create">
+            {% csrf_token %}
+            <label for="chat-title">New session title</label>
+            <input id="chat-title" name="title" maxlength="200" value="New chat" required>
+            <button type="submit">Create session</button>
+        </form>
+        <div class="field">
+            <label for="chat-session">Chat session</label>
+            <select id="chat-session"><option value="">Select a session</option></select>
+            <button type="button" class="secondary" id="chat-delete" disabled>Delete session</button>
+        </div>
+        <p id="chat-error" role="alert"></p>
+        <p id="live-status" role="status"></p>
+        <div id="chat-transcript" aria-live="polite"></div>
+        <div id="chat-activity"></div>
+        <form id="chat-composer">
+            <label for="chat-message">Message</label>
+            <textarea id="chat-message" rows="5" maxlength="200000" required disabled></textarea>
+            <button type="submit" disabled>Send</button>
+        </form>
+        <noscript>Project chat requires JavaScript.</noscript>
+    </section>
     {% if form.errors %}<p role="alert">Could not start the run. <a href="#new-project-run">Review the form errors.</a></p>{% endif %}
     <section class="card" aria-labelledby="project-run-history">
         <h2 id="project-run-history">Run history</h2>
@@ -44,4 +74,9 @@
             <button type="submit">Ask ACP</button>
         </form>
     </section>
+    <script src="{% static 'tasks/question-form.js' %}" defer></script>
+    <script src="{% static 'tasks/brave-mode.js' %}" defer></script>
+    <script src="{% static 'tasks/diagrams.js' %}" data-renderer-url="{% static 'tasks/mermaid-renderer.js' %}" defer></script>
+    <script src="{% static 'tasks/project-chat.js' %}" defer></script>
+    <script src="{% static 'tasks/live.js' %}" defer></script>
 {% endblock %}
