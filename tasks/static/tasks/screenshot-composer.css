@@ -1,0 +1,25 @@
+.screenshot-composer canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    touch-action: none;
+    cursor: crosshair;
+    margin: .5rem 0;
+}
+
+.screenshot-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    align-items: end;
+}
+
+.screenshot-composer [data-areas] label, .screenshot-composer [data-description-label]:not([hidden]) {
+    display: block;
+    margin: .5rem 0;
+}
+
+.screenshot-composer textarea {
+    display: block;
+    width: 100%;
+}

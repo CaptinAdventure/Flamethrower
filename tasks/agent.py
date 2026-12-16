@@ -691,6 +691,10 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                     prompt = task_response
                     continue
             question = question_text(text)
+            if stage == AgentRun.PROJECT and project_mode == AgentRun.ProjectMode.CHAT and not question and chat_answer(text):
+                parts = re.split(r"\r?\nFLAMETHROWER_CHAT_ANSWER\r?\n", text, maxsplit=1)
+                if len(parts) == 2:
+                    question = question_text(parts[0])
             complete = (
                 bool(architect_plan(text)) if stage == Task.Stage.ARCHITECT else
                 bool(parse_breakdown(text)[0]) if stage == Task.Stage.BREAKDOWN else

@@ -94,7 +94,7 @@ def create_run(task, **values):
 
 
 def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode.INQUIRY, brave_mode=False,
-                       context_snapshot=""):
+                       context_snapshot="", model_id=""):
     if mode not in AgentRun.ProjectMode.values:
         raise ValueError("Invalid project run mode.")
     with transaction.atomic():
@@ -107,9 +107,10 @@ def create_project_run(request_text, endpoint=None, *, mode=AgentRun.ProjectMode
         run = AgentRun.objects.create(
             task=None, stage=AgentRun.PROJECT, task_version=0, request_snapshot=request_text,
             plan_snapshot="", context_snapshot=context_snapshot, acp_endpoint=endpoint, project_mode=mode, brave_mode=brave_mode,
+            model_id=model_id,
             default_models_snapshot=(
                 default_model_snapshot(AgentRun.PROJECT, automatic_routing=endpoint is None)
-                if mode in (AgentRun.ProjectMode.INQUIRY, AgentRun.ProjectMode.CHAT) else None
+                if not model_id and mode in (AgentRun.ProjectMode.INQUIRY, AgentRun.ProjectMode.CHAT) else None
             ),
         )
         run.initial_prompt = build_initial_prompt(run)

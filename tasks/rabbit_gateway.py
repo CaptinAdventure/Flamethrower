@@ -23,7 +23,7 @@ READ_OPERATIONS = frozenset({
     "list_links", "list_comments", "list_participants", "get_task_attachment_image", "relationship_types",
 })
 PROJECT_PLANNING_WRITES = frozenset({"create_task", "update_task", "link_task", "approve_request", "approve_plan"})
-PROJECT_CHAT_WRITES = frozenset({"update_task", "update_metadata"})
+PROJECT_CHAT_WRITES = PROJECT_PLANNING_WRITES | {"update_metadata"}
 MAX_API_RESPONSE_BYTES = MAX_MESSAGE - 65536
 
 
@@ -212,7 +212,7 @@ def conversation_request(run_id, message):
                             task_id=path_values["task_id"], status=AgentRun.Status.INTERRUPTED,
                     ).exists():
                         return 409, {"error": "Acknowledge the task's interrupted run before editing it."}
-                else:
+                elif operation in ("update_task", "update_metadata", "approve_request", "approve_plan"):
                     target_id = path_values["task_id"]
                     if connection.vendor == "sqlite":
                         Task.objects.filter(pk=target_id).update(version=F("version"))
@@ -226,7 +226,9 @@ def conversation_request(run_id, message):
                 request.META["CONTENT_TYPE"] = "application/json"
                 request.content_type = "application/json"
                 request._body = json.dumps(data).encode("utf-8")
-                if project_mode == AgentRun.ProjectMode.PLANNING:
+                if project_mode == AgentRun.ProjectMode.PLANNING or (
+                    project_mode == AgentRun.ProjectMode.CHAT and operation in ("approve_request", "approve_plan")
+                ):
                     request._project_planning = True
                 response = local_api.dispatch_resource(request, {method: operation}, **path_values)
                 body = json.loads(response.content)
@@ -234,7 +236,8 @@ def conversation_request(run_id, message):
                     should_audit = operation != "update_task" or body.get("version") != data.get("version")
                 else:
                     should_audit = (
-                        body.get("version") != data.get("version")
+                        operation not in ("update_task", "update_metadata")
+                        or body.get("version") != data.get("version")
                         or body.get("stage_version") != data.get("stage_version")
                     )
                 if response.status_code < 400 and should_audit:

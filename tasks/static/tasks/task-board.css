@@ -1,0 +1,190 @@
+.board {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(190px, 1fr));
+    gap: .75rem;
+    overflow-x: auto;
+}
+
+.finished-tasks {
+    margin-top: 1.2rem;
+}
+
+.workflow-progress {
+    display: flex;
+    gap: .45rem;
+    list-style: none;
+    margin: 0 0 1.2rem;
+    padding: 0 0 .4rem;
+    overflow-x: auto;
+}
+
+.workflow-step {
+    display: flex;
+    flex: 1 0 auto;
+    align-items: center;
+    justify-content: center;
+    gap: .45rem;
+    min-width: 90px;
+    padding: .65rem .8rem;
+    border: 1px solid var(--border);
+    border-radius: .45rem;
+    background: var(--surface-muted);
+    color: var(--text-subtle);
+    font-size: .9rem;
+}
+
+.workflow-step + .workflow-step::before {
+    color: var(--text-subtle);
+    margin-left: -.9rem;
+}
+
+.workflow-complete {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success-text);
+}
+
+.workflow-current {
+    background: var(--accent-strong);
+    border-color: var(--accent-strong);
+    color: #fff;
+    font-weight: 700;
+}
+
+.workflow-step small {
+    color: inherit;
+    border: 1px solid currentColor;
+    border-radius: 1rem;
+    padding: .1rem .35rem;
+    font-size: .68rem;
+    text-transform: uppercase;
+}
+
+.status {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+}
+
+.status-dot {
+    flex: none;
+    width: .65rem;
+    height: .65rem;
+    border-radius: 50%;
+}
+
+.status-dot-green {
+    background: #65e08b;
+    box-shadow: 0 0 .4rem #65e08b;
+    animation: status-blink 1.4s ease-in-out infinite;
+}
+
+@keyframes status-blink {
+    50% {
+        opacity: .35;
+    }
+}
+
+.lane {
+    background: var(--surface-muted);
+    border-radius: .6rem;
+    padding: .8rem;
+    min-width: 0;
+}
+
+.lane h2 {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+}
+
+.lane-count {
+    color: var(--text-subtle);
+    font-weight: normal;
+}
+
+.task-card {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: .4rem;
+    padding: .8rem;
+    margin-bottom: .6rem;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.task-card-attention {
+    border-left: .3rem solid var(--warning-border);
+    background: var(--warning-bg);
+}
+
+.task-card[draggable="true"] {
+    cursor: grab;
+}
+
+.task-card.drag-target {
+    outline: 2px solid var(--accent);
+}
+
+.priority-actions {
+    display: flex;
+    gap: .3rem;
+    margin-top: .5rem;
+}
+
+.priority-actions button {
+    padding: .2rem .55rem;
+}
+
+.task-status {
+    display: block;
+    color: var(--text-muted);
+    font-size: .8rem;
+    margin-top: .5rem;
+}
+
+.attention-label {
+    display: block;
+    color: var(--warning-text);
+    font-size: .8rem;
+    font-weight: 700;
+    margin-top: .5rem;
+}
+
+.review-summary-overview {
+    font-size: 1.15rem;
+    font-weight: 600;
+}
+
+.review-summary-highlights {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: .75rem;
+}
+
+.review-summary-highlight {
+    background: var(--surface-muted);
+    border: 1px solid var(--border);
+    border-radius: .5rem;
+    padding: 1rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.review-summary-highlight h3, .review-summary-limitations h3 {
+    margin-top: 0;
+}
+
+.review-summary-highlight p:last-child, .review-summary-limitations p:last-child {
+    margin-bottom: 0;
+}
+
+.review-summary-limitations {
+    margin-top: 1rem;
+    border-left: .25rem solid var(--warning-border);
+    padding: .5rem .75rem;
+    background: var(--warning-bg);
+    overflow-wrap: anywhere;
+}
+

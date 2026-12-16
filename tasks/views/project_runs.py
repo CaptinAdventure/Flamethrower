@@ -66,7 +66,7 @@ def project_runs(request):
             return redirect("project_run_detail", run_id=run.pk)
     return render(request, "tasks/project_runs.html", {
         "form": form,
-        "runs": AgentRun.objects.filter(stage=AgentRun.PROJECT, task__isnull=True).select_related("acp_endpoint"),
+        "endpoints": AcpEndpoint.objects.filter(enabled=True),
     }, status=400 if request.method == "POST" else 200)
 
 

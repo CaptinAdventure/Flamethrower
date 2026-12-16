@@ -4,7 +4,7 @@ from markdown_it import MarkdownIt
 
 register = template.Library()
 # Agent text is untrusted; do not execute HTML or load remote images.
-_markdown = MarkdownIt("commonmark", {"html": False}).disable("image")
+_markdown = MarkdownIt("commonmark", {"html": False}).enable("table").disable("image")
 
 
 @register.filter

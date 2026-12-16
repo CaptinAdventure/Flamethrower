@@ -6,7 +6,7 @@
             <h1>Tasks</h1>
             <p class="muted">Project: <code>{{ project_path }}</code></p></div>
     </div>
-    <p><a class="button secondary" href="{% url 'project_runs' %}">Project runs</a></p>
+    <p><a class="button secondary" href="{% url 'project_runs' %}">Project chat</a></p>
 
     {% for message in messages %}
         <p role="status">{{ message }}</p>

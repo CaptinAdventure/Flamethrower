@@ -7,7 +7,6 @@ from django.urls import reverse
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from flamethrower.api_routes import operation_request
 from .fake_worker import register_test_presence
 from ..acp import create_project_run, create_run
 from ..agent import run_agent, save_event
@@ -15,7 +14,6 @@ from ..agent_scheduler import claim_next_run, recover_interrupted_runs
 from ..architect_tasks import handle_task_block
 from ..models import ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, LinkType, PermissionRequest, RunEvent, Task, TaskLink
 from ..questions import TEXT_SCHEMA, answer_question, create_question
-from ..rabbit_gateway import conversation_request
 
 
 class ProjectRunTests(TestCase):
@@ -42,20 +40,19 @@ class ProjectRunTests(TestCase):
         }])
         return json.loads(handle_task_block(run.pk, text).split("\n", 1)[1].split("\n\n", 1)[0])
 
-    def test_project_run_history_is_accessible_from_task_list(self):
+    def test_project_chat_replaces_run_launcher_on_task_list(self):
         inquiry = create_project_run("Inspect the project")
         planning = create_project_run("Organize the project", mode=AgentRun.ProjectMode.PLANNING)
         AgentRun.objects.filter(pk=planning.pk).update(status=AgentRun.Status.RUNNING)
 
         home = self.client.get(reverse("task_list"))
-        self.assertContains(home, f'<a class="button secondary" href="{reverse("project_runs")}">Project runs</a>', html=True)
+        self.assertContains(home, f'<a class="button secondary" href="{reverse("project_runs")}">Project chat</a>', html=True)
         history = self.client.get(reverse("project_runs"))
         for run in (inquiry, planning):
-            self.assertContains(history, reverse("project_run_detail", args=[run.pk]))
-            self.assertContains(history, run.request_snapshot)
-        self.assertContains(history, "Running")
-        self.assertContains(history, "Create and organize work")
-        self.assertContains(history, 'id="new-project-run"')
+            self.assertNotContains(history, run.request_snapshot)
+            self.assertEqual(self.client.get(reverse("project_run_detail", args=[run.pk])).status_code, 200)
+        self.assertContains(history, 'id="chat-sessions"')
+        self.assertNotContains(history, 'id="new-project-run"')
 
     @patch("tasks.views.project_runs.wake_scheduler")
     def test_submit_persists_independent_prompt_and_filters_completed_and_abandoned(self, wake):
@@ -324,7 +321,10 @@ class ProjectRunProtocolTests(TransactionTestCase):
             seen_prompts.append(kwargs["prompt"][0].text)
             if current["number"] == 1 and not current.get("asked"):
                 current["asked"] = True
-                await save_event(current["run"], "message", "FLAMETHROWER_QUESTION\nWhich option?\nEND_FLAMETHROWER_QUESTION")
+                await save_event(current["run"], "message", (
+                    "FLAMETHROWER_QUESTION\nWhich option?\nEND_FLAMETHROWER_QUESTION\n\n"
+                    "FLAMETHROWER_CHAT_ANSWER\nPlease choose.\nEND_FLAMETHROWER_CHAT_ANSWER"
+                ))
                 return SimpleNamespace(stop_reason="end_turn", usage=None)
             await save_event(current["run"], "message", "FLAMETHROWER_CHAT_")
             await save_event(current["run"], "message", "ANSWER\nAn answer\nEND_FLAMETHROWER_CHAT_ANSWER")
@@ -362,19 +362,11 @@ class ProjectRunProtocolTests(TransactionTestCase):
         self.assertIn("Option A", seen_prompts[-1])
         self.assertEqual(len(self.client.get(reverse("project_chat_session", args=[session_id])).json()["turns"][0]["assistant_messages"]), 3)
 
-    def test_chat_provider_error_details_are_visible_and_planning_writes_are_denied(self):
+    def test_chat_provider_error_details_are_visible(self):
         endpoint = AcpEndpoint.objects.create(name="Chat ACP", worker_id="chat-errors")
         register_test_presence(endpoint)
         run = create_project_run("Question", mode=AgentRun.ProjectMode.CHAT, context_snapshot="[]")
         run = claim_next_run()
-        for operation, values in (
-                ("create_task", {"title": "No", "request": "No"}),
-                ("approve_request", {"task_id": 1, "version": 0, "stage_version": 0}),
-        ):
-            method, path, payload = operation_request(operation, values)
-            self.assertEqual(conversation_request(run.pk, {
-                "method": method, "endpoint": path, "payload": payload,
-            })[0], 403)
         connection = MagicMock()
         connection.initialize = AsyncMock(return_value=SimpleNamespace(
             protocol_version=1, agent_capabilities=SimpleNamespace(session_capabilities=None),

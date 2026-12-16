@@ -113,7 +113,7 @@
     await inline('img[alt="Screenshot attached to the task request"]');
     assert(doc.body.textContent.includes("Area 1: Created area"), "Created request notes missing");
 
-    doc.querySelector("[data-request-display]").click();
+    doc.querySelector("[data-request-edit]").click();
     form = doc.querySelector("[data-request-editor]");
     await attach(form, "paste", "request_image");
     await attach(form, "drop", "request_image");
@@ -171,11 +171,19 @@
     doc = frame.contentDocument;
     form = doc.querySelector('form[action="/tasks/new/"]');
     form.querySelector('[name="title"]').value = "Browser text-only workflow";
-    form.querySelector('[name="request"]').value = "Plain request";
+    const markdownRequest = "## Request heading\n\n**Bold** and `code`.";
+    form.querySelector('[name="request"]').value = markdownRequest;
     await submit(form);
     doc = frame.contentDocument;
-    doc.querySelector("[data-request-display]").click();
+    assert(doc.querySelector("[data-request-display] h2")?.textContent === "Request heading", "Request Markdown heading missing");
+    assert(doc.querySelector("[data-request-display] strong")?.textContent === "Bold", "Request Markdown emphasis missing");
+    doc.querySelector("[data-request-edit]").click();
     form = doc.querySelector("[data-request-editor]");
+    assert(form.querySelector('[name="request"]').value === markdownRequest, "Editing lost the Markdown source");
+    form.querySelector('[name="request"]').value = "Unsaved change";
+    form.querySelector("[data-request-cancel]").click();
+    doc.querySelector("[data-request-edit]").click();
+    assert(form.querySelector('[name="request"]').value === markdownRequest, "Cancel did not restore the Markdown source");
     form.querySelector('[name="request"]').value = "Edited plain request";
     await submit(form);
     assert(frame.contentDocument.body.textContent.includes("Edited plain request"), "Text-only request edit missing");

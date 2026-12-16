@@ -1,4 +1,5 @@
 import json
+import re
 
 from django.db import OperationalError, connection, transaction
 from django.db.models import F
@@ -9,8 +10,9 @@ from django.views.decorators.http import require_http_methods
 from ..acp import AcpUnavailable, create_project_run
 from ..agent_scheduler import wake_scheduler
 from ..db import is_sqlite_busy
-from ..models import AgentQuestion, AgentRun, ProjectChatSession, ProjectChatTurn
+from ..models import AcpEndpoint, AgentQuestion, AgentRun, ProjectChatSession, ProjectChatTurn
 from ..recommendations import chat_answer, final_agent_report, project_answer
+from ..templatetags.markdown_rendering import render_markdown
 
 MAX_MESSAGE_LENGTH = 200000
 RETENTION_NOTICE = (
@@ -54,6 +56,21 @@ def _turn_data(turn):
         transcript.append((question.created_at, 1, question.pk, {"kind": "question", "content": question.message}))
         transcript.append((question.answered_at or question.created_at, 2, question.pk, {"kind": "answer", "content": question.answer}))
     transcript.sort(key=lambda item: (item[0], item[1], item[2]))
+    entries = [item[3] for item in transcript]
+    rendered = []
+    for entry in entries:
+        if entry["kind"] == "message" and rendered and rendered[-1]["kind"] == "message":
+            rendered[-1]["content"] += entry["content"]
+        else:
+            rendered.append(entry.copy())
+    for entry in rendered:
+        if entry["kind"] == "message":
+            text = entry["content"]
+            for marker in ("FLAMETHROWER_CHAT_ANSWER", "FLAMETHROWER_PROJECT_ANSWER", "FLAMETHROWER_QUESTION"):
+                text = text.replace(f"END_{marker}", "").replace(marker, "")
+            entry["content"] = re.sub(r"(?:^|\n)(?:END_)?FLAMETHROWER_[A-Z_]*$", "", text).strip()
+        if entry["kind"] in ("message", "question"):
+            entry["html"] = render_markdown(entry["content"])
     return {
         "id": turn.pk,
         "sequence": turn.sequence,
@@ -63,7 +80,8 @@ def _turn_data(turn):
         "error": turn.run.error,
         "created_at": turn.created_at.isoformat(),
         "assistant_messages": [event.content for event in messages],
-        "transcript": [item[3] for item in transcript],
+        "transcript": entries,
+        "rendered_transcript": rendered,
     }
 
 
@@ -166,7 +184,7 @@ def project_chat_turns(request, session_id):
     if not idempotency_key or len(idempotency_key) > 128:
         return JsonResponse({"error": "Provide an Idempotency-Key of 1 to 128 characters."}, status=400)
     try:
-        data = _json_body(request, {"message"})
+        data = _json_body(request, {"message", "brave_mode", "confirm_brave_mode", "endpoint_id", "model_id"})
         message = data.get("message")
         if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE_LENGTH:
             raise ValueError(f"message must be a non-empty string of at most {MAX_MESSAGE_LENGTH} characters.")
@@ -185,12 +203,31 @@ def project_chat_turns(request, session_id):
                         "error": "This Idempotency-Key was already used with a different message."
                     }, status=409)
                 return JsonResponse({"turn": _turn_data(existing), "replayed": True})
+            brave_mode = data.get("brave_mode", False)
+            if not isinstance(brave_mode, bool) or (brave_mode and data.get("confirm_brave_mode") is not True):
+                raise ValueError("Confirm before enabling Brave Mode.")
+            model_id = data.get("model_id", "")
+            endpoint_id = data.get("endpoint_id")
+            if not isinstance(model_id, str) or len(model_id) > 512:
+                raise ValueError("Invalid model.")
+            endpoint = None
+            if model_id:
+                if not isinstance(endpoint_id, int) or isinstance(endpoint_id, bool):
+                    raise ValueError("Select a worker for the model.")
+                endpoint = AcpEndpoint.objects.filter(pk=endpoint_id, enabled=True).first()
+                if not endpoint or not isinstance(endpoint.available_models, list) or not any(
+                    isinstance(model, dict) and model.get("id") == model_id for model in endpoint.available_models
+                ):
+                    raise ValueError("The selected model or worker is no longer available.")
+            elif endpoint_id is not None:
+                raise ValueError("Select a model for the worker.")
             if session.turns.filter(run__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists():
                 return JsonResponse({
                     "error": "Finish the active turn or inspect and acknowledge the interrupted turn before continuing."
                 }, status=409)
             run = create_project_run(
-                message, mode=AgentRun.ProjectMode.CHAT, context_snapshot=_conversation_snapshot(session),
+                message, endpoint, mode=AgentRun.ProjectMode.CHAT, context_snapshot=_conversation_snapshot(session),
+                brave_mode=brave_mode, model_id=model_id,
             )
             turn = ProjectChatTurn.objects.create(
                 session=session,
@@ -199,7 +236,10 @@ def project_chat_turns(request, session_id):
                 user_message=message,
                 idempotency_key=idempotency_key,
             )
-            ProjectChatSession.objects.filter(pk=session.pk).update(updated_at=timezone.now())
+            updates = {"updated_at": timezone.now()}
+            if turn.sequence == 1 and session.title == "New session":
+                updates["title"] = " ".join(message.split())[:80]
+            ProjectChatSession.objects.filter(pk=session.pk).update(**updates)
             transaction.on_commit(wake_scheduler)
     except ProjectChatSession.DoesNotExist:
         return JsonResponse({"error": "Chat session not found."}, status=404)

@@ -3,7 +3,7 @@ import re
 from bisect import bisect_left
 from itertools import groupby
 
-from django.db.models import F
+from django.db.models import Case, F, TextField, Value, When
 
 from .models import RunEvent, Task
 
@@ -60,22 +60,38 @@ def developer_progress(tasks):
     if not ids:
         return {}
     events = RunEvent.objects.filter(
-        kind="message", run__task_id__in=ids, run__stage=Task.Stage.DEVELOPER,
+        run__task_id__in=ids, run__stage=Task.Stage.DEVELOPER,
         run__task_version=F("run__task__version"), run__work_cycle=F("run__task__work_cycle"),
-    ).order_by("run_id", "id").values_list("run_id", "run__task_id", "id", "content")
+    ).annotate(progress_content=Case(
+        When(kind="message", then=F("content")), default=Value(""), output_field=TextField(),
+    )).order_by("run_id", "id").values_list("run_id", "run__task_id", "id", "kind", "progress_content")
     latest = {}
     for _, run_events in groupby(events, key=lambda event: event[0]):
         chunks, ends, event_ids = [], [], []
-        length = 0
-        for _, task_id, event_id, content in run_events:
+        segment_chunks, segment_ends, segment_ids = [], [], []
+
+        def record(parts, offsets, ids, *, closed=False):
+            if not parts:
+                return
+            text = "".join(parts)
+            parsed = parse_progress(text + ("\n" if closed and not text.endswith("\n") else ""))
+            if parsed:
+                report, position = parsed
+                event_id = ids[min(bisect_left(offsets, position), len(ids) - 1)]
+                if task_id not in latest or event_id > latest[task_id][0]:
+                    latest[task_id] = (event_id, report)
+
+        for _, task_id, event_id, kind, content in run_events:
+            if kind != "message":
+                record(segment_chunks, segment_ends, segment_ids, closed=True)
+                segment_chunks, segment_ends, segment_ids = [], [], []
+                continue
             chunks.append(content)
-            length += len(content)
-            ends.append(length)
+            ends.append((ends[-1] if ends else 0) + len(content))
             event_ids.append(event_id)
-        parsed = parse_progress("".join(chunks))
-        if parsed:
-            report, position = parsed
-            event_id = event_ids[bisect_left(ends, position)]
-            if task_id not in latest or event_id > latest[task_id][0]:
-                latest[task_id] = (event_id, report)
+            segment_chunks.append(content)
+            segment_ends.append((segment_ends[-1] if segment_ends else 0) + len(content))
+            segment_ids.append(event_id)
+        record(segment_chunks, segment_ends, segment_ids)
+        record(chunks, ends, event_ids)
     return {task_id: report for task_id, (_, report) in latest.items()}

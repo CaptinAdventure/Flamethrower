@@ -293,31 +293,49 @@ class RabbitConversationTests(TestCase):
             ["update_task", "update_metadata"],
         )
 
-    def test_chat_rejects_task_creation_linking_and_approvals(self):
+    def test_chat_can_create_link_and_approve_work(self):
+        self.run.status = AgentRun.Status.COMPLETED
+        self.run.save(update_fields=["status"])
         run = AgentRun.objects.create(
             stage=AgentRun.PROJECT, project_mode=AgentRun.ProjectMode.CHAT,
             task_version=0, status=AgentRun.Status.RUNNING, request_snapshot="Chat", plan_snapshot="",
         )
-        for operation, values in (
-                ("create_task", {"title": "No", "request": "No"}),
-                ("link_task", {
-                    "task_id": self.task.pk, "target_id": self.task.pk,
-                    "link_type_id": LinkType.objects.get(name="Blocks").pk, "direction": "in",
-                }),
-                ("approve_request", {
-                    "task_id": self.task.pk, "version": self.task.version,
-                    "stage_version": self.task.stage_version,
-                }),
-                ("approve_plan", {
-                    "task_id": self.task.pk, "version": self.task.version,
-                    "stage_version": self.task.stage_version,
-                }),
-        ):
-            with self.subTest(operation=operation):
-                self.assertEqual(self.project_operation(run, operation, **values)[0], 403)
-        self.assertFalse(Task.objects.exclude(pk=self.task.pk).exists())
-        self.assertFalse(TaskLink.objects.exists())
-        self.assertFalse(run.events.filter(kind="project task change").exists())
+        status, created = self.project_operation(run, "create_task", title="New", request="Scope", plan="Plan")
+        self.assertEqual(status, 201)
+        status, link = self.project_operation(
+            run, "link_task", task_id=created["id"], target_id=self.task.pk,
+            link_type_id=LinkType.objects.get(name="Blocks").pk, direction="in",
+        )
+        self.assertEqual(status, 201, link)
+        self.assertTrue(TaskLink.objects.filter(pk=link["id"]).exists())
+        for operation in ("approve_request", "approve_plan"):
+            status, created = self.project_operation(
+                run, operation, task_id=created["id"], version=created["version"],
+                stage_version=created["stage_version"],
+            )
+            self.assertEqual(status, 200, created)
+        self.assertEqual(Task.objects.get(pk=created["id"]).approval_state, Task.ApprovalState.PLAN_APPROVED)
+        self.assertEqual(
+            [json.loads(event.content)["operation"] for event in run.events.filter(kind="project task change").order_by("id")],
+            ["create_task", "link_task", "approve_request", "approve_plan"],
+        )
+
+    def test_chat_can_approve_existing_work_with_fresh_revisions(self):
+        run = AgentRun.objects.create(
+            stage=AgentRun.PROJECT, project_mode=AgentRun.ProjectMode.CHAT,
+            task_version=0, status=AgentRun.Status.RUNNING, request_snapshot="Chat", plan_snapshot="",
+        )
+        task = Task.objects.create(title="Existing draft", request="Scope", plan="Plan")
+        status, result = self.project_operation(
+            run, "approve_request", task_id=task.pk, version=task.version, stage_version=task.stage_version,
+        )
+        self.assertEqual(status, 200, result)
+        status, result = self.project_operation(
+            run, "approve_plan", task_id=task.pk, version=result["version"], stage_version=result["stage_version"],
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["state"], Task.ApprovalState.PLAN_APPROVED)
+        self.assertEqual(run.events.filter(kind="project task change").count(), 2)
 
     def test_chat_task_updates_reject_stale_revisions_and_active_or_interrupted_runs(self):
         self.run.status = AgentRun.Status.COMPLETED

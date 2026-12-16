@@ -125,6 +125,23 @@ class ProjectChatApiTests(TestCase):
         self.assertEqual(self.submit_turn(session["id"], "\ud800").status_code, 400)
         self.assertFalse(AgentRun.objects.exists())
 
+    def test_turn_settings_require_confirmation_and_advertised_model(self):
+        endpoint = AcpEndpoint.objects.get(worker_id="project-chat-test")
+        endpoint.available_models = [{"id": "provider:model", "name": "Model"}]
+        endpoint.save(update_fields=["available_models"])
+        session = self.create_session()
+        url = reverse("project_chat_turns", args=[session["id"]])
+        options = {"message": "Hello", "brave_mode": True, "model_id": "provider:model", "endpoint_id": endpoint.pk}
+        self.assertEqual(self.post_json(url, options, HTTP_IDEMPOTENCY_KEY="test").status_code, 400)
+        options["confirm_brave_mode"] = True
+        self.assertEqual(self.post_json(url, {**options, "model_id": "unknown"}, HTTP_IDEMPOTENCY_KEY="test").status_code, 400)
+        response = self.post_json(url, options, HTTP_IDEMPOTENCY_KEY="test")
+        self.assertEqual(response.status_code, 201)
+        run = AgentRun.objects.get(pk=response.json()["turn"]["run_id"])
+        self.assertEqual((run.acp_endpoint_id, run.model_id, run.brave_mode), (endpoint.pk, "provider:model", True))
+        self.assertIsNone(run.default_models_snapshot)
+        self.assertTrue(run.events.filter(kind="human brave mode").exists())
+
     def test_reopened_transcript_includes_answered_questions_and_run_error(self):
         session = self.create_session()
         turn = self.submit_turn(session["id"], "Question").json()["turn"]
@@ -151,6 +168,25 @@ class ProjectChatApiTests(TestCase):
             {"kind": "answer", "content": {"choice": "A"}},
             {"kind": "message", "content": "After"},
         ])
+        self.assertEqual(restored["rendered_transcript"][1]["html"], "<p>Which?</p>\n")
+
+    def test_streamed_markdown_is_combined_and_rendered_without_html_or_images(self):
+        session = self.create_session()
+        turn = self.submit_turn(session["id"], "Question").json()["turn"]
+        RunEvent.objects.create(run_id=turn["run_id"], kind="message", content="FLAMETHROWER_CHAT_ANSWER\n**bo")
+        RunEvent.objects.create(
+            run_id=turn["run_id"], kind="message",
+            content='ld**\n\n<script>alert(1)</script>\n\n![remote](https://example.com/image.png)\n\n[bad](javascript:alert(1))',
+        )
+        data = self.client.get(reverse("project_chat_session", args=[session["id"]])).json()["turns"][0]
+        self.assertEqual(len(data["transcript"]), 2)
+        rendered = data["rendered_transcript"][0]
+        self.assertIn("<strong>bold</strong>", rendered["html"])
+        self.assertIn("&lt;script&gt;", rendered["html"])
+        self.assertNotIn("<script>", rendered["html"])
+        self.assertNotIn("<img", rendered["html"])
+        self.assertNotIn('href="javascript:', rendered["html"])
+        self.assertNotIn("FLAMETHROWER", rendered["html"])
 
     def test_context_is_ordered_snapshotted_and_marks_interrupted_output_unverified(self):
         session = self.create_session()

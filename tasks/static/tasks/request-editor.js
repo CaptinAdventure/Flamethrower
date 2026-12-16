@@ -20,20 +20,21 @@
         const removeImage = form.querySelector('[name="remove_request_image"]');
         if (removeImage) removeImage.checked = false;
         status(container, "");
-        display.focus();
+        display.querySelector("[data-request-edit]").focus();
     };
 
     document.addEventListener("click", (event) => {
-        const display = event.target.closest("[data-request-display]");
-        if (display) {
-            const container = display.closest("[data-request-container]");
+        const edit = event.target.closest("[data-request-edit]");
+        if (edit) {
+            const container = edit.closest("[data-request-container]");
+            const display = container.querySelector("[data-request-display]");
             if (document.querySelector("[data-title-editor][data-title-saving='true']")) {
                 status(container, "Wait for the title to finish saving.", true);
                 return;
             }
             const form = container.querySelector("[data-request-editor]");
             const input = form.querySelector("[data-request-input]");
-            input.value = display.textContent;
+            input.value = input.defaultValue;
             display.hidden = true;
             form.hidden = false;
             form.dataset.requestEditing = "true";
@@ -56,10 +57,10 @@
     window.addEventListener("beforeunload", (event) => {
         const form = document.querySelector("[data-request-editor][data-request-editing='true']");
         if (!form) return;
-        const display = form.closest("[data-request-container]").querySelector("[data-request-display]");
+        const input = form.querySelector("[data-request-input]");
         if (
             form.dataset.requestSaving === "true"
-            || form.querySelector("[data-request-input]").value !== display.textContent
+            || input.value !== input.defaultValue
             || form.querySelector('input[type="file"]').files.length > 0
             || form.querySelector('[name="remove_request_image"]')?.checked
         ) {

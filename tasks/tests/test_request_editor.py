@@ -16,6 +16,32 @@ class InlineTaskRequestTests(TestCase):
             "stage_version": versions.get("stage_version", self.task.stage_version),
         })
 
+    def test_request_renders_markdown_and_preserves_editable_source(self):
+        source = "## Design\n\n**Bold** and `code`.\n\n| Mode | Surface |\n| --- | --- |\n| Direct | Screen |\n\n<script>alert(1)</script>"
+        self.task.request = source
+        self.task.save(update_fields=["request"])
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, "<h2>Design</h2>", html=True)
+        self.assertContains(page, "<strong>Bold</strong>", html=True)
+        self.assertContains(page, "<th>Mode</th>", html=True)
+        self.assertContains(page, "&lt;script&gt;alert(1)&lt;/script&gt;")
+        self.assertNotContains(page, "<script>alert(1)</script>")
+        self.assertContains(page, "data-request-edit")
+        self.assertEqual(page.context["task"].request, source)
+        self.assertContains(page, "## Design")
+
+    def test_active_run_request_also_renders_markdown(self):
+        self.task.request = "## Active design\n\n- **First** item"
+        self.task.save(update_fields=["request"])
+        AgentRun.objects.create(
+            task=self.task, task_version=self.task.version, request_snapshot=self.task.request,
+            plan_snapshot="", status=AgentRun.Status.RUNNING,
+        )
+        page = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(page, "<h2>Active design</h2>", html=True)
+        self.assertContains(page, "<strong>First</strong>", html=True)
+        self.assertNotContains(page, "data-request-edit")
+
     def test_edit_invalidates_approval_and_reindexes_without_changing_history(self):
         self.task.approval_state = Task.ApprovalState.PLAN_APPROVED
         self.task.stage = Task.Stage.DEVELOPER

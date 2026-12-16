@@ -211,6 +211,31 @@ class DeveloperProgressTests(TestCase):
         for url in urls:
             self.assertContains(self.client.get(url), "Framed report")
 
+    def test_separate_messages_without_newlines_show_latest_progress(self):
+        self.emit(self.run, "Warning without a trailing newline.")
+        self.emit(self.run, "Thinking", kind="thought")
+        for chunk in (block(0, "Starting")[:15], block(0, "Starting")[15:].rstrip("\n")):
+            self.emit(self.run, chunk)
+        self.emit(self.run, "Tool call", kind="tool")
+        self.emit(self.run, "Normal message without a trailing newline.")
+        self.emit(self.run, "More thinking", kind="thought")
+        report = block(70, "Running build").rstrip("\n")
+        for chunk in (report[:10], report[10:-5], report[-5:]):
+            self.emit(self.run, chunk)
+        self.emit(self.run, "Build tool", kind="tool")
+        self.emit(self.run, "Following message")
+        for task in (self.task, self.epic):
+            page = self.client.get(reverse("task_detail", args=[task.pk]))
+            self.assertContains(page, 'value="70"')
+            self.assertContains(page, "Running build")
+
+    def test_report_split_by_other_events_still_uses_chunk_stream(self):
+        report = block(55, "Cross-event report")
+        self.emit(self.run, report[:20])
+        self.emit(self.run, "Thinking", kind="thought")
+        self.emit(self.run, report[20:])
+        self.assertEqual(developer_progress([self.task])[self.task.pk]["percent"], 55)
+
     def test_action_priority_and_active_run_restrictions(self):
         self.emit(self.run, block(45, "Building"))
         url = reverse("task_detail", args=[self.task.pk])
@@ -262,5 +287,5 @@ class DeveloperProgressTests(TestCase):
             page = self.client.get(reverse("task_detail", args=[self.epic.pk]))
         self.assertContains(page, 'aria-label="Estimated developer progress"', count=5)
         reads = [q["sql"] for q in queries if 'from "tasks_runevent"' in q["sql"].lower()
-                 and '"tasks_runevent"."kind" = \'message\'' in q["sql"].lower()]
+                 and '"progress_content"' in q["sql"].lower()]
         self.assertEqual(len(reads), 1)

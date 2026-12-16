@@ -1,0 +1,36 @@
+@media (max-width: 700px) {
+    .grid, .board, .card > .grid, .permission-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .card > .grid > aside {
+        border-left: 0;
+        border-top: 1px solid var(--border);
+        border-radius: 0 0 .6rem .6rem;
+    }
+
+    .permission-actions {
+        border-left: 0;
+        border-top: 1px solid var(--border-strong);
+    }
+
+    .heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .header-subtitle {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .task-search {
+        transition: none;
+    }
+
+    .status-dot-green {
+        animation: none;
+    }
+}
+

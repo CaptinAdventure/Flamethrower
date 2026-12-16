@@ -1,12 +1,15 @@
+{% load markdown_rendering %}
 {% if request_attachment %}
     <img class="task-attachment-image" src="{% url 'task_attachment_image' task.id request_attachment.id %}" alt="Screenshot attached to the task request">
 {% endif %}
 {% if current_run_active %}
-    <div class="content">{{ task.request }}</div>
+    <div class="markdown">{{ task.request|render_markdown }}</div>
 {% else %}
     <div data-request-container>
-        <button type="button" class="task-request-display content" data-request-display aria-describedby="task-request-edit-hint">{{ task.request }}</button>
-        <span id="task-request-edit-hint" class="sr-only">Press Enter to edit the requested change.</span>
+        <div class="task-request-display" data-request-display>
+            <div class="markdown">{{ task.request|render_markdown }}</div>
+            <button type="button" class="secondary" data-request-edit>Edit request</button>
+        </div>
         <form method="post" class="task-request-editor" data-request-editor action="{% url 'update_task_request' task.id %}" enctype="multipart/form-data" hidden>
             {% csrf_token %}
             <label class="sr-only" for="task-request-input">Requested change</label>

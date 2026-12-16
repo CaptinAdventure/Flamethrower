@@ -1,0 +1,118 @@
+[data-architect-choices][hidden] {
+    display: none;
+}
+
+.next-action form {
+    margin: .6rem 0;
+}
+
+.permission-details {
+    max-width: 100%;
+}
+
+.permission-option small {
+    display: block;
+    color: var(--text-muted);
+    margin-top: .3rem;
+}
+
+.permission-card {
+    border: 2px solid var(--permission-border);
+    background: var(--permission-bg);
+    border-radius: .5rem;
+    padding: 1rem;
+    overflow-wrap: anywhere;
+}
+
+.permission-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr);
+    gap: 1rem;
+}
+
+.permission-content, .permission-actions {
+    min-width: 0;
+}
+
+.permission-actions {
+    padding: 1rem;
+    border-left: 1px solid var(--border-strong);
+    background: color-mix(in srgb, var(--surface) 30%, transparent);
+    border-radius: .3rem;
+}
+
+.permission-actions h3 {
+    margin: 0 0 .75rem;
+}
+
+.permission-actions .actions {
+    display: grid;
+    gap: .75rem;
+}
+
+.permission-actions form {
+    margin: .75rem 0;
+}
+
+.permission-actions .actions form {
+    margin: 0;
+}
+
+.permission-actions button {
+    width: 100%;
+}
+
+.recommendation-card {
+    margin: 1rem 0;
+    overflow-wrap: anywhere;
+}
+
+.tool-event {
+    margin: .8rem 0;
+}
+
+.tool-event h4 {
+    margin: .4rem 0;
+}
+
+.permission-read {
+    border-color: var(--info-border);
+    background: var(--info-bg);
+}
+
+.permission-write {
+    border-color: var(--permission-write-border);
+    background: var(--permission-write-bg);
+}
+
+.card.permission-card > h2:first-of-type {
+    margin: -1rem -1rem 1rem;
+    padding: .8rem 1rem;
+    background: color-mix(in srgb, var(--surface-muted) 35%, transparent);
+    border-bottom-color: inherit;
+    border-radius: .5rem .5rem 0 0;
+}
+
+.permission-category {
+    font-weight: 700;
+}
+
+button:disabled {
+    background: var(--border);
+    color: var(--text-muted);
+    cursor: not-allowed;
+}
+
+.errorlist {
+    color: var(--error);
+}
+
+main details {
+    border-top: 1px solid var(--border);
+    padding: .7rem 0;
+}
+
+main summary {
+    cursor: pointer;
+}
+
