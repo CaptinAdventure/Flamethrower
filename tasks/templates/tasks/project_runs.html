@@ -2,14 +2,17 @@
 {% load static %}
 {% block title %}Project chat · Flamethrower{% endblock %}
 {% block content %}
-    {% if form.errors %}<div class="card" role="alert">{{ form.errors }}</div>{% endif %}
+    {% if form.errors %}
+        <div class="card" role="alert">{{ form.errors }}</div>{% endif %}
     <section id="project-chat" class="project-chat"
              data-sessions-url="{% url 'project_chat_sessions' %}"
              data-session-url="{% url 'project_chat_session' 0 %}"
              data-turns-url="{% url 'project_chat_turns' 0 %}"
              data-run-url="{% url 'project_run_detail' 0 %}">
         <aside class="chat-sidebar" aria-label="Chat sessions">
-            <form id="chat-create">{% csrf_token %}<button type="submit">New Session</button></form>
+            <form id="chat-create">{% csrf_token %}
+                <button type="submit">New Session</button>
+            </form>
             <div id="chat-sessions" aria-label="Sessions"></div>
         </aside>
         <div class="chat-main" aria-label="Project chat">

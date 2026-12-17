@@ -40,7 +40,9 @@
         </div>
     </td>
     {% if show_kind %}
-        <td class="task-kind">{{ task.get_stage_display }}<div class="muted">{{ task.get_kind_display }}</div></td>
+        <td class="task-kind">{{ task.get_stage_display }}
+            <div class="muted">{{ task.get_kind_display }}</div>
+        </td>
     {% else %}
         <td class="task-row-stage">{{ task.get_stage_display }}</td>
     {% endif %}

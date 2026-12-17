@@ -1,15 +1,14 @@
 import io
 import tempfile
-from pathlib import Path
-
+from PIL import Image
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
-from PIL import Image
+from pathlib import Path
 
-from ..rabbit_gateway import conversation_request
 from ..attachments import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 from ..models import AgentRun, Task, TaskVisualAttachment
+from ..rabbit_gateway import conversation_request
 
 TOKEN = "test-token-with-at-least-thirty-two-characters"
 

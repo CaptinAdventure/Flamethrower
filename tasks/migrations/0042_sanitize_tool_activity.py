@@ -2,7 +2,6 @@ import json
 
 from django.db import migrations
 
-
 _ACTIVE_STATUSES = {"pending", "starting", "running", "waiting", "waiting_answer"}
 _IDENTITY_FIELDS = ("toolCallId", "kind", "title", "status")
 _ORIGIN_FIELDS = ("kind", "title", "rawInput", "nonReadKind")

@@ -169,7 +169,7 @@ class ConversationTests(TestCase):
         prompt = build_initial_prompt(run)
         self.assertIn(f"Epic #{epic.pk} has a shared conversation", prompt)
         self.assertIn(f"working on child #{self.task.pk}", prompt)
-        self.assertIn("announce the files or components", prompt)
+        self.assertIn("Announce the files or components", prompt)
         self.assertIn("wait for an explicit handoff", prompt)
         self.assertIn("Do not request a handoff from your own run", prompt)
         self.assertIn("A completed or cancelled run is historical", prompt)

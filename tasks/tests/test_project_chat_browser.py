@@ -3,14 +3,13 @@ import re
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
-from unittest import skipUnless
-from unittest.mock import patch
-
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.http import FileResponse, JsonResponse
 from django.test import override_settings
 from django.urls import path
+from pathlib import Path
+from unittest import skipUnless
+from unittest.mock import patch
 
 from flamethrower.urls import urlpatterns as app_urlpatterns
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, PermissionRequest, ProjectChatSession, RunEvent

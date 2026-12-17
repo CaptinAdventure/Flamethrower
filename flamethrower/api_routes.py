@@ -2,6 +2,8 @@ from string import Formatter
 from urllib.parse import urlencode
 
 RESOURCES = (
+    ("chat_history", "chat/history/", {"GET": "read_chat_history"}),
+    ("chat_history_turn", "chat/history/{run_id}/", {"GET": "read_chat_history_turn"}),
     ("task_search", "tasks/search/", {"GET": "search_task"}),
     ("deferred_tasks", "tasks/deferred/", {"POST": "create_deferred_task"}),
     ("running_tasks", "tasks/running/", {"GET": "get_running_tasks"}),

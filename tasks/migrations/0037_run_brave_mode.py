@@ -2,7 +2,6 @@
 
 from django.db import migrations, models
 
-
 ACTIVE = ("pending", "starting", "running", "waiting", "waiting_answer")
 
 
@@ -21,7 +20,6 @@ def restore_active_tasks(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0036_remove_work_types'),
     ]

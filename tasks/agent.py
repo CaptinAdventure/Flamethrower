@@ -34,6 +34,7 @@ from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wai
 from .recommendations import (
     architect_plan, chat_answer, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
 )
+from .tool_activity import sanitize_tool_call
 
 logger = logging.getLogger(__name__)
 HUMAN_STAGE_OVERRIDE = object()
@@ -47,6 +48,25 @@ def update_run(run_id, **values):
 @sync_to_async(thread_sensitive=True)
 def save_event(run_id, kind, content):
     RunEvent.objects.create(run_id=run_id, kind=kind, content=content)
+
+
+@sync_to_async(thread_sensitive=True)
+def save_tool_event(run_id, data):
+    tool_id = data.get("toolCallId")
+    if not isinstance(tool_id, str) or not tool_id:
+        RunEvent.objects.create(run_id=run_id, kind="tool", content=json.dumps(data, ensure_ascii=False))
+        return
+    with transaction.atomic():
+        event, created = RunEvent.objects.select_for_update().get_or_create(
+            run_id=run_id, tool_call_id=tool_id,
+            defaults={"kind": "tool", "content": json.dumps(data, ensure_ascii=False)},
+        )
+        if not created:
+            merged = sanitize_tool_call({**json.loads(event.content), **data})
+            content = json.dumps(merged, indent=2, ensure_ascii=False)
+            if content != event.content:
+                event.content = content
+                event.save(update_fields=["content"])
 
 
 def _validated_integer(value):
@@ -482,7 +502,7 @@ class RunClient(Client):
                 ):
                     self.tool_origins[tool_call_id]["nonReadKind"] = details["kind"]
                 self.tool_calls.setdefault(tool_call_id, {}).update(details)
-            await save_event(self.run_id, "tool", json.dumps(data, indent=2, ensure_ascii=False))
+            await save_tool_event(self.run_id, data)
 
     async def create_elicitation(self, message, mode, **kwargs):
         if not isinstance(mode, (ElicitationFormSessionMode, ElicitationFormRequestMode)):

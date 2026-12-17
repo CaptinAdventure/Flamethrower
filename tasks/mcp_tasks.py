@@ -1,16 +1,17 @@
 import base64
-
+import json
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from django.db.models import F, Q
 from django.http import JsonResponse, QueryDict
 
-from .attachments import attachment_data, request_attachment
 from .architect_checks import investigation_answer
+from .attachments import attachment_data, request_attachment
+from .chat_history import turn_history
 from .deferred import create_deferred_task as create_deferred, create_run_deferred_tasks, validate_deferred_task
 from .external_work import ExternalWorkConflict, propose_external_work
 from .forms import TaskForm, TaskLinkForm
-from .models import AgentRun, ArchitectCheck, LinkType, Task, TaskLink, TaskVisualAttachment
+from .models import AgentRun, ArchitectCheck, LinkType, ProjectChatTurn, Task, TaskLink, TaskVisualAttachment
 from .search import search_tasks
 from .similarity import settings_instance, suggestions
 from .views import editing, planning, workflow
@@ -104,12 +105,59 @@ def gate_data(decision):
         "waiver": decision.waiver[:GATE_PREVIEW], "waiver_truncated": len(decision.waiver) > GATE_PREVIEW,
         "advanced": decision.advanced, "automatic": decision.automatic,
         "recorded_by": "automation" if decision.automatic else decision.recorded_by,
-        "source_run_id": decision.source_run_id, "work_cycle": decision.work_cycle,
+        "source_run_id": decision.source_run_id, "task_version": decision.task_version, "work_cycle": decision.work_cycle,
     }
 
 
 def missing():
     return JsonResponse({"error": "Task not found."}, status=404)
+
+
+def prior_chat_turns(request):
+    run = getattr(request, "_managed_run", None)
+    if run is None or run.stage != AgentRun.PROJECT or run.project_mode != AgentRun.ProjectMode.CHAT:
+        return None
+    current = ProjectChatTurn.objects.filter(run=run, session__deleted_at__isnull=True).first()
+    if current is None:
+        return None
+    return current.session.turns.filter(sequence__lt=current.sequence).select_related("run")
+
+
+def read_chat_history(request, data):
+    fields(data, set(), ("limit", "offset"))
+    limit, offset = page(data)
+    turns = prior_chat_turns(request)
+    if turns is None:
+        return JsonResponse({"error": "Chat history is available only within its managed chat session."}, status=403)
+    rows, page_info = paged(turns.order_by("-sequence"), limit, offset)
+    return JsonResponse({
+        "results": [{
+            "run_id": turn.run_id, "sequence": turn.sequence, "status": turn.run.status,
+            "user_preview": turn.user_message[:160], "user_truncated": len(turn.user_message) > 160,
+        } for turn in rows],
+        **page_info,
+    })
+
+
+def read_chat_history_turn(request, data):
+    fields(data, {"run_id", "field"}, ("limit", "offset"))
+    run_id = integer(data["run_id"], "run_id")
+    if data["field"] not in ("user", "assistant", "answered_questions", "unverified_interrupted_output"):
+        raise McpInputError("Invalid chat history field.")
+    limit, offset = text_page(data)
+    turns = prior_chat_turns(request)
+    if turns is None:
+        return JsonResponse({"error": "Chat history is available only within its managed chat session."}, status=403)
+    turn = turns.filter(run_id=run_id).first()
+    if turn is None:
+        return JsonResponse({"error": "Chat history turn not found."}, status=404)
+    history = turn_history(turn, include_intermediate=True)
+    if data["field"] not in history:
+        return JsonResponse({"error": "This field was not recorded for this turn."}, status=404)
+    text = history[data["field"]]
+    if not isinstance(text, str):
+        text = json.dumps(text, ensure_ascii=False)
+    return JsonResponse({"run_id": run_id, "field": data["field"], **text_slice(text, limit, offset)})
 
 
 def search_task(request, data):
@@ -776,6 +824,8 @@ def propose_external_history(request, data):
 from . import conversations
 
 OPERATIONS = {
+    "read_chat_history": read_chat_history,
+    "read_chat_history_turn": read_chat_history_turn,
     "list_comments": conversations.list_comments,
     "post_comment": conversations.post_comment,
     "read_comments": conversations.read,

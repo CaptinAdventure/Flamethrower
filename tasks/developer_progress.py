@@ -1,12 +1,10 @@
 import json
 import re
 from bisect import bisect_left
+from django.db.models import Case, F, TextField, Value, When
 from itertools import groupby
 
-from django.db.models import Case, F, TextField, Value, When
-
 from .models import RunEvent, Task
-
 
 START = "FLAMETHROWER_DEVELOPER_PROGRESS"
 END = "END_FLAMETHROWER_DEVELOPER_PROGRESS"

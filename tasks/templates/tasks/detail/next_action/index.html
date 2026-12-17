@@ -44,11 +44,13 @@
                             {% if item.existing_child %}
                                 {% if item.scope_changed %}
                                     <p role="status">{% if item.existing_child.status == "done" %}As proposed, the completed task will be kept and a follow-up created.
-                                        {% else %}As proposed, the changed task will restart at Developer.{% endif %}</p>
+                                    {% else %}As proposed, the changed task will restart at Developer.{% endif %}</p>
                                     <details>
                                         <summary>Compare with existing task #{{ item.existing_child.pk }}</summary>
-                                        <p>Current request:</p><div class="content">{{ item.existing_child.request }}</div>
-                                        <p>Current task plan:</p><div class="content">{{ item.original_guidance }}</div>
+                                        <p>Current request:</p>
+                                        <div class="content">{{ item.existing_child.request }}</div>
+                                        <p>Current task plan:</p>
+                                        <div class="content">{{ item.original_guidance }}</div>
                                     </details>
                                 {% else %}
                                     <p>As proposed, unchanged scope retains existing progress and evidence.</p>

@@ -9,17 +9,23 @@
     {% endif %}
     {% if show_kind %}
         {% if sort_headers %}
-            <th scope="col"{% if sort_headers.kind.active %} aria-sort="{{ sort_headers.kind.direction }}" aria-label="Stage and kind, sorted by kind {{ sort_headers.kind.direction }}"{% elif sort_headers.stage.active %} aria-sort="{{ sort_headers.stage.direction }}" aria-label="Stage and kind, sorted by stage {{ sort_headers.stage.direction }}"{% endif %}>
-                <a href="{{ sort_headers.stage.url }}">Stage{% if sort_headers.stage.active %}<span aria-hidden="true">{% if sort_headers.stage.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a>
-                <div class="task-kind-secondary"><a href="{{ sort_headers.kind.url }}">Kind{% if sort_headers.kind.active %}<span aria-hidden="true">{% if sort_headers.kind.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a></div>
+            <th scope="col"{% if sort_headers.kind.active %} aria-sort="{{ sort_headers.kind.direction }}"
+                aria-label="Stage and kind, sorted by kind {{ sort_headers.kind.direction }}"{% elif sort_headers.stage.active %}
+                aria-sort="{{ sort_headers.stage.direction }}" aria-label="Stage and kind, sorted by stage {{ sort_headers.stage.direction }}"{% endif %}>
+                <a href="{{ sort_headers.stage.url }}">Stage{% if sort_headers.stage.active %}
+                    <span aria-hidden="true">{% if sort_headers.stage.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a>
+                <div class="task-kind-secondary"><a href="{{ sort_headers.kind.url }}">Kind{% if sort_headers.kind.active %}
+                    <span aria-hidden="true">{% if sort_headers.kind.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a></div>
             </th>
-        {% else %}<th scope="col">Stage and kind</th>{% endif %}
+        {% else %}
+            <th scope="col">Stage and kind</th>{% endif %}
     {% endif %}
     {% if sort_headers %}
         {% if not show_kind %}{% include "tasks/components/task_sort_header.html" with header=sort_headers.stage label="Stage" only %}{% endif %}
         {% include "tasks/components/task_sort_header.html" with header=sort_headers.status label="Status" only %}
     {% else %}
-        {% if not show_kind %}<th scope="col">Stage</th>{% endif %}
+        {% if not show_kind %}
+            <th scope="col">Stage</th>{% endif %}
         <th scope="col">Status</th>
     {% endif %}
     {% if show_similarity %}

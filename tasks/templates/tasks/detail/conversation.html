@@ -12,12 +12,14 @@
                 <article class="field" id="comment-{{ comment.pk }}">
                     <h4>#{{ comment.pk }} · {{ comment.subject }}</h4>
                     <p>{{ comment.sender }} · {{ comment.created_at }}
-                        {% if comment.run_id and comment.run.task_id %} · <a href="{% url 'run_activity' comment.run.task_id comment.run_id %}">Run #{{ comment.run_id }}</a>
+                        {% if comment.run_id and comment.run.task_id %} ·
+                            <a href="{% url 'run_activity' comment.run.task_id comment.run_id %}">Run #{{ comment.run_id }}</a>
                             (task #{{ comment.run.task_id }}, {{ comment.run.get_status_display }}){% endif %}
                         {% if comment.reply_to_id %} · Reply to #{{ comment.reply_to_id }}{% endif %}</p>
                     <div class="content">{{ comment.body }}</div>
                     {% if comment.attachment %}
-                        <img class="task-attachment-image" src="{% url 'task_attachment_image' task.id comment.attachment.id %}" alt="Screenshot attached to comment #{{ comment.pk }}">
+                        <img class="task-attachment-image" src="{% url 'task_attachment_image' task.id comment.attachment.id %}"
+                             alt="Screenshot attached to comment #{{ comment.pk }}">
                     {% endif %}
                     <button type="button" class="secondary" data-comment-reply="{{ comment.pk }}" data-comment-subject="{{ comment.subject }}">Reply</button>
                     {% if comment.receipts.all %}
@@ -29,11 +31,13 @@
             {% if comments.has_previous %}
                 <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.previous_page_number }}{% if embedded %}#conversation{% endif %}">Previous</a>{% endif %}
             {% if comments.has_next %}
-                <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}={{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
+                <a href="?{% if embedded %}conversation_page{% else %}page{% endif %}=
+                        {{ comments.next_page_number }}{% if embedded %}#conversation{% endif %}">Next</a>{% endif %}
         </section>
         <section class="card">
             <h2>Add comment</h2>
-            <form method="post" data-conversation-form enctype="multipart/form-data" action="{% if embedded %}{% url 'task_detail' task.pk %}#conversation{% else %}{% url 'task_conversation' task.pk %}{% endif %}">
+            <form method="post" data-conversation-form enctype="multipart/form-data"
+                  action="{% if embedded %}{% url 'task_detail' task.pk %}#conversation{% else %}{% url 'task_conversation' task.pk %}{% endif %}">
                 {% csrf_token %}
                 {% if embedded %}<input type="hidden" name="return_to" value="detail"><input type="hidden" name="conversation_submit" value="1">{% endif %}
                 {{ form.as_p }}

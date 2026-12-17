@@ -13,7 +13,8 @@
             {% for field in form %}
                 {% if field.name == "model_architect" %}
                     <h2>Default models</h2>
-                    <p>Automatic uses the worker's session default. Task-specific models override these choices. Model selection is best effort; queued and running work is unchanged.</p>
+                    <p>Automatic uses the worker's session default. Task-specific models override these choices. Model selection is best effort; queued and running work
+                        is unchanged.</p>
                     <p>Choices are from this worker's last advertised catalog. Check the connection to refresh it.</p>
                 {% endif %}
                 <div class="field">{{ field.label_tag }} {{ field }} {{ field.errors }}</div>

@@ -349,8 +349,8 @@ def save_gate_decision(task, form, source_run=None, *, actor="human"):
         if not epic_gate_ready(task):
             return "Every child task must be finished or abandoned before recording the epic gate."
         failed = task.gate_decisions.filter(
-                stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
-                result=GateDecision.Result.FAILED, advanced=False,
+            stage=task.stage, task_version=task.version, work_cycle=task.work_cycle,
+            result=GateDecision.Result.FAILED, advanced=False,
         ).exists()
         if advance:
             if form.cleaned_data["result"] == GateDecision.Result.PASSED:

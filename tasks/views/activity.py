@@ -85,6 +85,7 @@ def tool_call_summary(tool_call):
 def format_activity(events):
     formatted = []
     tool_calls = {}
+    tool_items = {}
     for event in events:
         if event.kind in ("message", "thought") and formatted and formatted[-1]["kind"] == event.kind:
             formatted[-1]["content"] += event.content
@@ -124,8 +125,18 @@ def format_activity(events):
                 tool_id = data.get("toolCallId")
                 if isinstance(tool_id, str) and tool_id:
                     previous = tool_calls.setdefault(tool_id, {})
-                    previous.update({key: value for key, value in data.items() if value is not None})
+                    previous.update({
+                        key: value for key, value in data.items()
+                        if value is not None and (key != "outcome" or "status" in data)
+                    })
                     data = previous
+                    if tool_id in tool_items:
+                        previous_item = tool_items[tool_id]
+                        previous_item["summary"] = tool_call_summary(data)
+                        previous_item["content"] = json.dumps(data, indent=2, ensure_ascii=False)
+                        continue
+                    tool_items[tool_id] = item
+                item["content"] = json.dumps(data, indent=2, ensure_ascii=False)
                 item["summary"] = tool_call_summary(data)
             if "summary" not in item:
                 item["unformatted"] = True

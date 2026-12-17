@@ -55,7 +55,7 @@ class ProjectRunTests(TestCase):
         self.assertNotContains(history, 'id="new-project-run"')
 
     @patch("tasks.views.project_runs.wake_scheduler")
-    def test_submit_persists_independent_prompt_and_filters_completed_and_abandoned(self, wake):
+    def test_submit_persists_independent_prompt_without_bulk_task_catalog(self, wake):
         finished = Task.objects.create(title="Finished", request="r", status=Task.Status.DONE)
         abandoned = Task.objects.create(title="Abandoned", request="r", status=Task.Status.ABANDONED)
         done = Task.objects.create(title="Done", request="r", status=Task.Status.DONE)
@@ -66,8 +66,8 @@ class ProjectRunTests(TestCase):
         self.assertEqual(Task.objects.count(), before)
         self.assertIsNone(run.task_id)
         self.assertEqual(run.status, AgentRun.Status.PENDING)
-        self.assertIn(f'"id": {self.first.pk}', run.initial_prompt)
-        for task in (finished, abandoned, done):
+        self.assertIn("search_task/list_tasks", run.initial_prompt)
+        for task in (self.first, self.second, finished, abandoned, done):
             self.assertNotIn(f'"id": {task.pk}', run.initial_prompt)
         self.assertIn("FLAMETHROWER_TASKQUERY", run.initial_prompt)
         self.assertIn("Proposals do not create links", run.initial_prompt)

@@ -11,7 +11,6 @@ def restore_default_work_type(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0035_agentquestion_completion_override'),
     ]

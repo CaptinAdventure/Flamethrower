@@ -101,8 +101,8 @@ class QuestionForm(forms.Form):
             kind = spec["type"]
             items = spec.get("items", {})
             options = (
-                [(item["const"], item.get("title", item["const"]), item.get("description", "")) for item in spec.get("oneOf", items.get("anyOf", []))]
-                or [(item, item, "") for item in spec.get("enum", items.get("enum", []))]
+                    [(item["const"], item.get("title", item["const"]), item.get("description", "")) for item in spec.get("oneOf", items.get("anyOf", []))]
+                    or [(item, item, "") for item in spec.get("enum", items.get("enum", []))]
             )
             if kind == "string" and options:
                 values = {value for value, _, _ in options}
@@ -268,11 +268,11 @@ def answer_question(question_id, content):
 
 def is_completion_review(question):
     return question.source == "fallback" or (
-        question.source == "turn"
-        and question.message == (
-            "The agent did not provide a recognized completion or question. "
-            "Review the run activity and provide guidance before it continues."
-        )
+            question.source == "turn"
+            and question.message == (
+                "The agent did not provide a recognized completion or question. "
+                "Review the run activity and provide guidance before it continues."
+            )
     )
 
 
@@ -290,8 +290,8 @@ def override_completion(question_id, version, stage_version):
         if (
                 run.status != AgentRun.Status.WAITING_ANSWER
                 or run.stage not in (
-                    Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
-                )
+                Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN, Task.Stage.DEVELOPER, Task.Stage.TESTING, Task.Stage.REVIEW,
+        )
                 or task.stage != run.stage or task.version != run.task_version or task.work_cycle != run.work_cycle
                 or task.is_stale(version, stage_version) or task.finished or task.status != Task.Status.READY
                 or task.runs.first().pk != run.pk or task.automatic_pause_reason != QUESTION_PAUSE

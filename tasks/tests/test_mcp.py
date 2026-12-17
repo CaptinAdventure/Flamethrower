@@ -427,9 +427,11 @@ class McpApiTests(TestCase):
         self.assertEqual(len(search["results"][0]["request"]), 1000)
 
     def test_run_gate_and_type_lists_paginate_and_gate_text_is_retrievable(self):
-        for _ in range(2):
+        for index in range(2):
             AgentRun.objects.create(task=self.source, task_version=0, request_snapshot="r", plan_snapshot="")
-            GateDecision.objects.create(task=self.source, task_version=0, stage="testing", result="passed", evidence="e" * 1500)
+            GateDecision.objects.create(
+                task=self.source, task_version=index + 1, stage="testing", result="passed", evidence="e" * 1500,
+            )
         for name, args in (("list_task_runs", {"task_id": self.source.pk}),
                            ("list_gate_decisions", {"task_id": self.source.pk}),
                            ("relationship_types", {})):
@@ -438,6 +440,7 @@ class McpApiTests(TestCase):
             self.assertTrue(first["has_more"])
             self.assertNotEqual(first["results"][0]["id"], second["results"][0]["id"])
         gate = self.operation("list_gate_decisions", task_id=self.source.pk, limit=1).json()["results"][0]
+        self.assertEqual(gate["task_version"], 2)
         self.assertTrue(gate["evidence_truncated"])
         page = self.operation("get_gate_text", task_id=self.source.pk, decision_id=gate["id"], field="evidence", offset=1000).json()
         self.assertEqual((len(page["content"]), page["has_more"]), (500, False))

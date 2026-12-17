@@ -5,7 +5,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0042_sanitize_tool_activity'),
     ]
@@ -37,7 +36,8 @@ class Migration(migrations.Migration):
             ],
             options={
                 'ordering': ['sequence'],
-                'constraints': [models.UniqueConstraint(fields=('session', 'sequence'), name='chat_turn_session_seq'), models.UniqueConstraint(fields=('session', 'idempotency_key'), name='chat_turn_session_idem')],
+                'constraints': [models.UniqueConstraint(fields=('session', 'sequence'), name='chat_turn_session_seq'),
+                                models.UniqueConstraint(fields=('session', 'idempotency_key'), name='chat_turn_session_idem')],
             },
         ),
     ]

@@ -1,8 +1,7 @@
-from unittest.mock import patch
-
 from django.db.models import Q
 from django.test import Client, TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from ..models import (
     ACPUsageSnapshot, AcpEndpoint, AgentLinkProposal, AgentQuestion, AgentRun, Approval, ArchitectCheck, ArchitectCheckDecision,

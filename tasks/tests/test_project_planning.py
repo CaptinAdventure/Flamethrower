@@ -49,7 +49,7 @@ class ProjectPlanningTests(TestCase):
         self.assertEqual(response.status_code, 302)
         run = AgentRun.objects.order_by("-pk").first()
         self.assertEqual(run.project_mode, AgentRun.ProjectMode.PLANNING)
-        self.assertIn("create and edit work", run.initial_prompt)
+        self.assertIn("create_task/update_task/link_tasks", run.initial_prompt)
         self.assertIn("parent_stage_version", run.initial_prompt)
         self.assertEqual(len(run.request_snapshot), len("Plan " * 5000) - 1)
         wake.assert_called_once()

@@ -1,15 +1,17 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier
-from unittest.mock import patch
-
 from django.db import close_old_connections
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
+from threading import Barrier
+from unittest.mock import patch
+
 from ..acp import create_project_run
+from ..chat_history import MAX_HISTORY_BYTES, RECENT_TURNS
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, ProjectChatSession, ProjectChatTurn, RunEvent
+from ..rabbit_gateway import conversation_request
 
 
 class ProjectChatApiTests(TestCase):
@@ -200,6 +202,8 @@ class ProjectChatApiTests(TestCase):
             run=first_run, message="Not answered", schema={}, source="acp",
             outcome=AgentQuestion.Outcome.CANCELLED,
         )
+        RunEvent.objects.create(run=first_run, kind="message", content="Intermediate update.\n")
+        RunEvent.objects.create(run=first_run, kind="tool", content="{}")
         RunEvent.objects.create(run=first_run, kind="message", content="Before.\nFLAMETHROWER_CHAT_")
         RunEvent.objects.create(run=first_run, kind="thought", content="Private thought")
         RunEvent.objects.create(run=first_run, kind="message", content="ANSWER\nFinal\nEND_FLAMETHROWER_CHAT_ANSWER")
@@ -212,11 +216,25 @@ class ProjectChatApiTests(TestCase):
 
         third = self.submit_turn(session["id"], "Third", "turn-3").json()["turn"]
         third_run = AgentRun.objects.get(pk=third["run_id"])
-        history = json.loads(third_run.context_snapshot)
+        snapshot = json.loads(third_run.context_snapshot)
+        self.assertEqual(snapshot["omitted_turns"], 0)
+        history = snapshot["recent_turns"]
         self.assertEqual([item["user"] for item in history], ["First", "Second"])
         self.assertEqual(history[0]["assistant"], "Before.\n\nFinal")
         self.assertEqual(history[0]["answered_questions"], [{"question": "Which?", "answer": {"choice": "A"}}])
         self.assertEqual(history[1]["unverified_interrupted_output"], "Partial result")
+        AgentRun.objects.filter(pk=third_run.pk).update(status=AgentRun.Status.RUNNING)
+        for field, expected in (
+                ("assistant", (
+                        "Intermediate update.\nBefore.\nFLAMETHROWER_CHAT_ANSWER\nFinal\nEND_FLAMETHROWER_CHAT_ANSWER"
+                )),
+                ("answered_questions", json.dumps(history[0]["answered_questions"])),
+        ):
+            status, full = conversation_request(third_run.pk, {
+                "method": "GET", "endpoint": f"/api/chat/history/{first_run.pk}/?field={field}", "payload": None,
+            })
+            self.assertEqual(status, 200)
+            self.assertEqual(full["content"], expected)
         self.assertIn("interrupted output is unverified", third_run.initial_prompt)
         self.assertNotIn("Private thought", third_run.initial_prompt)
         original_prompt = third_run.initial_prompt
@@ -259,7 +277,73 @@ class ProjectChatApiTests(TestCase):
         )
         next_turn = self.submit_turn(session["id"], "Next", "turn-2").json()["turn"]
         run = AgentRun.objects.get(pk=next_turn["run_id"])
-        self.assertEqual(json.loads(run.context_snapshot)[0]["assistant"], "Earlier answer")
+        self.assertEqual(json.loads(run.context_snapshot)["recent_turns"][0]["assistant"], "Earlier answer")
+
+    def test_recent_context_is_bounded_and_older_turns_are_readable_only_in_their_session(self):
+        session = self.create_session()
+        runs = []
+        for index in range(RECENT_TURNS + 2):
+            turn = self.submit_turn(session["id"], f"Question {index}", f"turn-{index}").json()["turn"]
+            runs.append(turn["run_id"])
+            AgentRun.objects.filter(pk=turn["run_id"]).update(status=AgentRun.Status.COMPLETED)
+        current = self.submit_turn(session["id"], "Current", "current").json()["turn"]["run_id"]
+        snapshot = json.loads(AgentRun.objects.get(pk=current).context_snapshot)
+        self.assertEqual(snapshot["turn_count"], len(runs))
+        self.assertEqual(snapshot["omitted_turns"], 2)
+        self.assertEqual([item["run_id"] for item in snapshot["recent_turns"]], runs[-RECENT_TURNS:])
+
+        def read(endpoint):
+            return conversation_request(current, {"method": "GET", "endpoint": endpoint, "payload": None})
+
+        AgentRun.objects.filter(pk=current).update(status=AgentRun.Status.RUNNING)
+        status, index = read("/api/chat/history/?limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["run_id"] for item in index["results"]], runs[-2:][::-1])
+        self.assertTrue(index["has_more"])
+        status, page = read("/api/chat/history/?limit=2&offset=2")
+        self.assertEqual(status, 200)
+        self.assertEqual([item["run_id"] for item in page["results"]], runs[-4:-2][::-1])
+        status, old = read(f"/api/chat/history/{runs[0]}/?field=user&offset=2&limit=3")
+        self.assertEqual(status, 200)
+        self.assertEqual(old["content"], "est")
+        self.assertTrue(old["has_more"])
+
+        foreign = self.create_session()
+        foreign_run = self.submit_turn(foreign["id"], "Private other session", "foreign").json()["turn"]["run_id"]
+        for run_id in (current, foreign_run):
+            self.assertEqual(read(f"/api/chat/history/{run_id}/?field=user")[0], 404)
+        self.assertEqual(read(f"/api/chat/history/{runs[0]}/?field=initial_prompt")[0], 400)
+        self.assertEqual(read("/api/chat/history/?offset=-1")[0], 400)
+        ordinary = create_project_run("No chat session")
+        AgentRun.objects.filter(pk=ordinary.pk).update(status=AgentRun.Status.RUNNING)
+        self.assertEqual(conversation_request(ordinary.pk, {
+            "method": "GET", "endpoint": "/api/chat/history/", "payload": None,
+        })[0], 403)
+        AgentRun.objects.filter(pk=current).update(cancel_requested=True)
+        self.assertEqual(read("/api/chat/history/")[0], 403)
+
+    def test_oversized_turn_is_omitted_explicitly_but_full_unicode_output_can_be_paged(self):
+        session = self.create_session()
+        first = self.submit_turn(session["id"], "First").json()["turn"]["run_id"]
+        text = "\U0001f600" * MAX_HISTORY_BYTES
+        RunEvent.objects.create(run_id=first, kind="message", content=text)
+        AgentRun.objects.filter(pk=first).update(status=AgentRun.Status.ACKNOWLEDGED)
+        current = self.submit_turn(session["id"], "Next", "next").json()["turn"]["run_id"]
+        run = AgentRun.objects.get(pk=current)
+        self.assertLessEqual(len(run.context_snapshot.encode("utf-8")), MAX_HISTORY_BYTES)
+        self.assertEqual(json.loads(run.context_snapshot), {
+            "turn_count": 1, "omitted_turns": 1, "recent_turns": [],
+        })
+        self.assertIn("History may be incomplete", run.initial_prompt)
+        AgentRun.objects.filter(pk=current).update(status=AgentRun.Status.RUNNING)
+        status, page = conversation_request(current, {
+            "method": "GET",
+            "endpoint": f"/api/chat/history/{first}/?field=unverified_interrupted_output&offset=4&limit=7",
+            "payload": None,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(page["content"], text[4:11])
+        self.assertTrue(page["has_more"])
 
 
 class ProjectChatConcurrencyTests(TransactionTestCase):

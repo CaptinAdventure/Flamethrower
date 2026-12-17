@@ -41,14 +41,16 @@
             </section>
         {% endif %}
         {% if run.project_mode == "chat" %}
-            <details class="chat-run-details"><summary>Turn details and controls</summary>
+            <details class="chat-run-details">
+            <summary>Turn details and controls</summary>
             {% include "tasks/components/brave_mode.html" with brave_run=run brave_editable=should_poll csrf_token=csrf_token only %}
         {% endif %}
         {% if run.project_mode == "planning" or run.project_mode == "chat" %}
             <section class="card">
                 {% if run.project_mode == "chat" %}
                     <h2>Task changes</h2>
-                    <p>Task edits are saved immediately, even if this turn is interrupted. Changing approved requests or plans can invalidate approvals and pause work; abandoning a prerequisite can wake dependent tasks.</p>
+                    <p>Task edits are saved immediately, even if this turn is interrupted. Changing approved requests or plans can invalidate approvals and pause work;
+                        abandoning a prerequisite can wake dependent tasks.</p>
                 {% else %}
                     <h2>Changes applied</h2>
                     <p>Changes and agent approvals are saved immediately, even if this run is interrupted. Approvals can start runs.</p>

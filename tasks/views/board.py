@@ -1,10 +1,10 @@
 import hashlib
-from urllib.parse import urlencode
 from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import F, Prefetch, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
+from urllib.parse import urlencode
 
 from ..forms import QuickTaskForm
 from ..models import AgentQuestion, AgentRun, PermissionRequest, Task

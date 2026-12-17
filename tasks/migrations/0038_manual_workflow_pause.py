@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0037_run_brave_mode'),
     ]
@@ -18,6 +17,8 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='approval',
             name='kind',
-            field=models.CharField(choices=[('scope', 'Scope'), ('plan', 'Plan'), ('combined', 'Request and plan'), ('finish', 'Task finished'), ('stage', 'Stage transition'), ('pause', 'Workflow pause')], max_length=16),
+            field=models.CharField(
+                choices=[('scope', 'Scope'), ('plan', 'Plan'), ('combined', 'Request and plan'), ('finish', 'Task finished'), ('stage', 'Stage transition'),
+                         ('pause', 'Workflow pause')], max_length=16),
         ),
     ]

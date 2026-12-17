@@ -1,3 +1,4 @@
 <th scope="col"{% if header.active %} aria-sort="{{ header.direction }}"{% endif %}>
-    <a href="{{ header.url }}">{{ label }}{% if header.active %}<span aria-hidden="true">{% if header.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a>
+    <a href="{{ header.url }}">
+        {{ label }}{% if header.active %}<span aria-hidden="true">{% if header.direction == "ascending" %} ↑{% else %} ↓{% endif %}</span>{% endif %}</a>
 </th>

@@ -276,6 +276,35 @@ class QuestionTests(TestCase):
         self.run.refresh_from_db()
         self.assertTrue(self.run.cancel_requested)
 
+    def test_review_response_renders_markdown_without_executing_html(self):
+        RunEvent.objects.create(
+            run=self.run, kind="message",
+            content=(
+                "**Checks:**\n\n- `build-hdd.sh` passed\n\n"
+                "| Measurement | Result |\n| --- | --- |\n| Frame rate | 10 fps |\n\n"
+                "<script>alert(1)</script>"
+            ),
+        )
+        create_question(self.run.pk, "Review the **results**.", TEXT_SCHEMA, "fallback")
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "<strong>Checks:</strong>", html=True)
+        self.assertContains(response, "<li><code>build-hdd.sh</code> passed</li>", html=True)
+        self.assertContains(response, "<th>Measurement</th>", html=True)
+        self.assertContains(response, "<td>10 fps</td>", html=True)
+        self.assertContains(response, "&lt;script&gt;alert(1)&lt;/script&gt;")
+        self.assertNotContains(response, "<script>alert(1)</script>")
+        self.assertContains(response, "<strong>results</strong>", html=True)
+        self.assertContains(response, reverse("answer_agent_question", args=[self.run.questions.get().pk]))
+
+    def test_task_question_renders_markdown(self):
+        create_question(
+            self.run.pk, "Choose **one**:\n\n- `Option A`\n- Option B", TEXT_SCHEMA, "turn",
+        )
+        response = self.client.get(reverse("task_detail", args=[self.task.pk]))
+        self.assertContains(response, "<strong>one</strong>", html=True)
+        self.assertContains(response, "<li><code>Option A</code></li>", html=True)
+        self.assertContains(response, "Agent needs your answer")
+
     def test_fallback_without_a_response_does_not_show_previous_turn(self):
         RunEvent.objects.create(run=self.run, kind="message", content="Previous turn")
         RunEvent.objects.create(run=self.run, kind="human answer", content="Previous answer")

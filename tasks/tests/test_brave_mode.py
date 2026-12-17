@@ -1,15 +1,14 @@
 import json
 import re
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from threading import Event
-from unittest.mock import AsyncMock, Mock, patch
-
 from asgiref.sync import async_to_sync, sync_to_async
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from django.db import OperationalError, close_old_connections, connection, transaction
 from django.db.models import QuerySet
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
+from threading import Event
+from unittest.mock import AsyncMock, Mock, patch
 
 from ..acp import create_run
 from ..agent import RunClient, auto_approve_brave_operation
@@ -116,8 +115,8 @@ class BraveModeTests(TestCase):
     def test_rendered_controls_submit_with_csrf_protection(self):
         client = Client(enforce_csrf_checks=True)
         for page_url, toggle_url, run in (
-            (reverse("task_detail", args=[self.task.pk]), reverse("set_task_brave_mode", args=[self.task.pk]), self.run),
-            (reverse("project_run_detail", args=[self.other.pk]), reverse("set_brave_mode", args=[self.other.pk]), self.other),
+                (reverse("task_detail", args=[self.task.pk]), reverse("set_task_brave_mode", args=[self.task.pk]), self.run),
+                (reverse("project_run_detail", args=[self.other.pk]), reverse("set_brave_mode", args=[self.other.pk]), self.other),
         ):
             with self.subTest(run=run.pk):
                 page = client.get(page_url)

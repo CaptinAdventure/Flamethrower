@@ -6,26 +6,29 @@
         {% if brave_task %}
             <p>Applies immediately to active runs and to future runs for this task and all its descendants. New child tasks inherit this setting.</p>
             <form method="post" action="{% url 'set_task_brave_mode' brave_task.id %}" data-brave-mode-form data-brave-mode-task="true">
-                {% csrf_token %}
-                <input type="hidden" name="previous" value="{{ brave_task.brave_mode|yesno:'true,false' }}">
-                <input type="hidden" name="enabled" value="{{ brave_task.brave_mode|yesno:'false,true' }}">
+            {% csrf_token %}
+            <input type="hidden" name="previous" value="{{ brave_task.brave_mode|yesno:'true,false' }}">
+            <input type="hidden" name="enabled" value="{{ brave_task.brave_mode|yesno:'false,true' }}">
         {% else %}
             <p>Applies to project run #{{ brave_run.id }}, not tasks created by this run.</p>
             <form method="post" action="{% url 'set_brave_mode' brave_run.id %}" data-brave-mode-form>
-                {% csrf_token %}
-                <input type="hidden" name="previous" value="{{ brave_run.brave_mode|yesno:'true,false' }}">
-                <input type="hidden" name="enabled" value="{{ brave_run.brave_mode|yesno:'false,true' }}">
+            {% csrf_token %}
+            <input type="hidden" name="previous" value="{{ brave_run.brave_mode|yesno:'true,false' }}">
+            <input type="hidden" name="enabled" value="{{ brave_run.brave_mode|yesno:'false,true' }}">
         {% endif %}
-            <input type="hidden" name="confirmed" value="false">
-            <button type="submit" role="switch" aria-checked="{% if brave_task %}{{ brave_task.brave_mode|yesno:'true,false' }}{% else %}{{ brave_run.brave_mode|yesno:'true,false' }}{% endif %}" aria-label="Brave Mode" class="brave-mode-toggle"
-                    data-brave-mode-toggle>
-                <span class="brave-mode-track" aria-hidden="true"></span>
-                {% if brave_task %}{{ brave_task.brave_mode|yesno:'On,Off' }}{% else %}{{ brave_run.brave_mode|yesno:'On,Off' }}{% endif %}
-            </button>
-        </form>
+    <input type="hidden" name="confirmed" value="false">
+    <button type="submit" role="switch"
+            aria-checked="{% if brave_task %}{{ brave_task.brave_mode|yesno:'true,false' }}{% else %}{{ brave_run.brave_mode|yesno:'true,false' }}{% endif %}"
+            aria-label="Brave Mode" class="brave-mode-toggle"
+            data-brave-mode-toggle>
+        <span class="brave-mode-track" aria-hidden="true"></span>
+        {% if brave_task %}{{ brave_task.brave_mode|yesno:'On,Off' }}{% else %}{{ brave_run.brave_mode|yesno:'On,Off' }}{% endif %}
+    </button>
+    </form>
         <dialog class="brave-mode-dialog" aria-labelledby="brave-mode-confirm-title" data-brave-mode-dialog>
             <h2 id="brave-mode-confirm-title">Enable Brave Mode?</h2>
-            <p>Permission prompts, including pending prompts, will be automatically allowed. This bypasses permission prompts even for destructive operations. Agents may run commands, change or delete files, access
+            <p>Permission prompts, including pending prompts, will be automatically allowed. This bypasses permission prompts even for destructive operations. Agents may
+                run commands, change or delete files, access
                 sensitive data, and use network or MCP tools without asking you.</p>
             {% if brave_task %}
                 <p>This immediately affects active runs and future runs for this task and all descendants. New child tasks inherit this setting.</p>

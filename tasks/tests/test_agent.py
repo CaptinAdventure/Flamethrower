@@ -946,7 +946,7 @@ class AgentViewTests(TransactionTestCase):
         from ..agent import RunClient
 
         client = RunClient(1)
-        with patch("tasks.agent.save_event", new_callable=AsyncMock):
+        with patch("tasks.agent.save_tool_event", new_callable=AsyncMock):
             for kind, update_kind in (("read", "tool_call"), ("execute", "tool_call_update"), ("read", "tool_call_update")):
                 update = Mock()
                 update.model_dump.return_value = {"sessionUpdate": update_kind, "toolCallId": "id", "kind": kind}
@@ -1407,9 +1407,10 @@ class AgentIntegrationTests(TransactionTestCase):
             else:
                 self.wait_for_automatic_pause(epic)
                 self.wait_for_workers(epic)
-        self.assertIn("Test the implementation", servers[0].prompt)
+        self.assertIn("smallest sufficient set of checks", servers[0].prompt)
         self.assertIn("Independently review", servers[1].prompt)
-        self.assertIn("Tests passed", servers[1].prompt)
+        self.assertNotIn("Tests passed", servers[1].prompt)
+        self.assertIn("list_task_gate_decisions and get_gate_text", servers[1].prompt)
         self.assertEqual([task.runs.get().stage, epic.runs.get().stage], ["testing", "review"])
         self.assertEqual([task.runs.get().session_id, epic.runs.get().session_id], ["testing-session", "review-session"])
         self.assertFalse(epic.runs.filter(stage=Task.Stage.TESTING).exists())

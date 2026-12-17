@@ -1,6 +1,5 @@
 import json
 import re
-
 from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.http import JsonResponse
@@ -9,9 +8,9 @@ from django.views.decorators.http import require_http_methods
 
 from ..acp import AcpUnavailable, create_project_run
 from ..agent_scheduler import wake_scheduler
+from ..chat_history import conversation_snapshot
 from ..db import is_sqlite_busy
 from ..models import AcpEndpoint, AgentQuestion, AgentRun, ProjectChatSession, ProjectChatTurn
-from ..recommendations import chat_answer, final_agent_report, project_answer
 from ..templatetags.markdown_rendering import render_markdown
 
 MAX_MESSAGE_LENGTH = 200000
@@ -96,34 +95,6 @@ def _busy_response(error):
     if is_sqlite_busy(error):
         return JsonResponse({"error": "The chat session is busy; retry the request."}, status=409)
     raise error
-
-
-def _conversation_snapshot(session):
-    history = []
-    for turn in session.turns.select_related("run").order_by("sequence"):
-        run = turn.run
-        item = {"user": turn.user_message, "status": run.status}
-        questions = run.questions.filter(outcome=AgentQuestion.Outcome.ANSWERED).order_by("created_at", "id")
-        item["answered_questions"] = [
-            {"question": question.message, "answer": question.answer} for question in questions
-        ]
-        events = list(run.events.all())
-        if run.status == AgentRun.Status.COMPLETED:
-            last_message = next((i for i in range(len(events) - 1, -1, -1) if events[i].kind == "message"), None)
-            if last_message is not None:
-                text = final_agent_report(events[:last_message + 1])["text"]
-                legacy = run.project_mode == AgentRun.ProjectMode.INQUIRY
-                answer = project_answer(text) if legacy else chat_answer(text)
-                if answer:
-                    marker = "FLAMETHROWER_PROJECT_ANSWER" if legacy else "FLAMETHROWER_CHAT_ANSWER"
-                    prefix = text.split(marker, 1)[0].strip()
-                    item["assistant"] = f"{prefix}\n\n{answer}" if prefix else answer
-        elif run.status == AgentRun.Status.ACKNOWLEDGED:
-            item["unverified_interrupted_output"] = "".join(
-                event.content for event in events if event.kind == "message"
-            )
-        history.append(item)
-    return json.dumps(history, ensure_ascii=False)
 
 
 @require_http_methods(["GET", "POST"])
@@ -216,7 +187,7 @@ def project_chat_turns(request, session_id):
                     raise ValueError("Select a worker for the model.")
                 endpoint = AcpEndpoint.objects.filter(pk=endpoint_id, enabled=True).first()
                 if not endpoint or not isinstance(endpoint.available_models, list) or not any(
-                    isinstance(model, dict) and model.get("id") == model_id for model in endpoint.available_models
+                        isinstance(model, dict) and model.get("id") == model_id for model in endpoint.available_models
                 ):
                     raise ValueError("The selected model or worker is no longer available.")
             elif endpoint_id is not None:
@@ -226,7 +197,7 @@ def project_chat_turns(request, session_id):
                     "error": "Finish the active turn or inspect and acknowledge the interrupted turn before continuing."
                 }, status=409)
             run = create_project_run(
-                message, endpoint, mode=AgentRun.ProjectMode.CHAT, context_snapshot=_conversation_snapshot(session),
+                message, endpoint, mode=AgentRun.ProjectMode.CHAT, context_snapshot=conversation_snapshot(session),
                 brave_mode=brave_mode, model_id=model_id,
             )
             turn = ProjectChatTurn.objects.create(

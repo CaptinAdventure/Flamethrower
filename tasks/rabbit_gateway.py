@@ -15,6 +15,7 @@ from .mcp_tasks import MAX_ID, McpInputError
 from .models import AgentRun, LinkType, RunEvent, Task
 
 READ_OPERATIONS = frozenset({
+    "read_chat_history", "read_chat_history_turn",
     "search_task", "list_tasks", "get_running_tasks", "get_task", "get_task_text", "list_task_runs",
     "get_run", "get_run_error", "get_run_event", "list_task_decisions",
     "get_task_decision_text", "list_gate_decisions", "get_gate_text",
@@ -89,10 +90,16 @@ def conversation_request(run_id, message):
             return 413, {"error": "Response is too large for the worker gateway; request a smaller page."}
         return response.status_code, json.loads(response.content)
 
-    if task is not None and method == "POST" and parts.path == "/api/tasks/deferred/":
+    if task is not None and method == "POST" and parts.path in ("/api/tasks/deferred/", "/api/tasks/"):
         data = message.get("payload")
         if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
             return 400, {"error": "Expected a JSON object without query parameters."}
+        operation = "create_deferred_task" if parts.path == "/api/tasks/deferred/" else "create_task"
+        if operation == "create_task" and (
+                data.get("kind") != Task.Kind.EPIC
+                or {"parent_id", "parent_version", "parent_stage_version"} & data.keys()
+        ):
+            return 403, {"error": "Managed runs can create root Epics; use create_deferred_task for Tasks."}
         with transaction.atomic():
             if connection.vendor == "sqlite":
                 AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
@@ -113,9 +120,12 @@ def conversation_request(run_id, message):
             request.content_type = "application/json"
             request._body = json.dumps(data).encode("utf-8")
             request._managed_run = run
-            response = local_api.dispatch_resource(request, {"POST": "create_deferred_task"})
+            response = local_api.dispatch_resource(request, {"POST": operation})
             if response.status_code < 400:
-                RunEvent.objects.create(run=run, kind="task protocol", content=response.content.decode("utf-8"))
+                content = response.content.decode("utf-8")
+                if operation == "create_task":
+                    content = json.dumps({"operation": operation, "result": json.loads(content)}, ensure_ascii=False)
+                RunEvent.objects.create(run=run, kind="task protocol", content=content)
         return response.status_code, json.loads(response.content)
 
     if task is not None:
@@ -227,7 +237,7 @@ def conversation_request(run_id, message):
                 request.content_type = "application/json"
                 request._body = json.dumps(data).encode("utf-8")
                 if project_mode == AgentRun.ProjectMode.PLANNING or (
-                    project_mode == AgentRun.ProjectMode.CHAT and operation in ("approve_request", "approve_plan")
+                        project_mode == AgentRun.ProjectMode.CHAT and operation in ("approve_request", "approve_plan")
                 ):
                     request._project_planning = True
                 response = local_api.dispatch_resource(request, {method: operation}, **path_values)
@@ -236,9 +246,9 @@ def conversation_request(run_id, message):
                     should_audit = operation != "update_task" or body.get("version") != data.get("version")
                 else:
                     should_audit = (
-                        operation not in ("update_task", "update_metadata")
-                        or body.get("version") != data.get("version")
-                        or body.get("stage_version") != data.get("stage_version")
+                            operation not in ("update_task", "update_metadata")
+                            or body.get("version") != data.get("version")
+                            or body.get("stage_version") != data.get("stage_version")
                     )
                 if response.status_code < 400 and should_audit:
                     change = {

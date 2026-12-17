@@ -429,7 +429,7 @@ class RabbitConversationTests(TestCase):
 
     def test_invalid_dependency_type_does_not_cancel(self):
         prerequisite = Task.objects.create(title="Prerequisite", request="r")
-        for type_id in ("invalid", 2**64):
+        for type_id in ("invalid", 2 ** 64):
             with self.subTest(type_id=type_id):
                 status, _ = self.operation(
                     "link_task", task_id=self.task.pk, target_id=prerequisite.pk,
@@ -521,6 +521,40 @@ class RabbitConversationTests(TestCase):
         self.assertFalse(found[run.pk]["is_current_run"])
         self.assertEqual(found[run.pk]["task_title"], "Other")
 
+    def test_managed_run_can_create_an_unapproved_epic_without_changing_its_task(self):
+        before = (self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state)
+        status, result = self.operation(
+            "create_task", kind="epic", title="Improve presentation", request="Investigate rendering costs",
+            plan="Measure drivers, scaling, and painting",
+        )
+        self.assertEqual(status, 201, result)
+        epic = Task.objects.get(pk=result["id"])
+        self.assertEqual(epic.kind, Task.Kind.EPIC)
+        self.assertEqual((epic.status, epic.stage), (Task.Status.READY, Task.Stage.DRAFT))
+        self.assertEqual(epic.plan, "Measure drivers, scaling, and painting")
+        self.assertIsNone(epic.parent_id)
+        self.assertFalse(epic.approvals.exists())
+        self.assertFalse(epic.runs.exists())
+        event = self.run.events.get(kind="task protocol")
+        self.assertEqual(json.loads(event.content)["result"]["id"], epic.pk)
+        self.task.refresh_from_db()
+        self.run.refresh_from_db()
+        self.assertEqual((self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state), before)
+        self.assertFalse(self.run.cancel_requested)
+        self.assertEqual(self.operation("approve_request", task_id=epic.pk, version=0, stage_version=0)[0], 403)
+        self.assertEqual(self.operation("update_task", task_id=epic.pk, version=0, stage_version=0, plan="Other")[0], 403)
+
+    def test_managed_epic_creation_rejects_invalid_input_and_other_creation_kinds(self):
+        for values, expected in (
+                ({"kind": "epic", "title": "", "request": "r"}, 400),
+                ({"kind": "task", "title": "Task", "request": "r"}, 403),
+                ({"kind": "epic", "title": "Epic", "request": "r", "parent_id": self.task.pk}, 403),
+        ):
+            with self.subTest(values=values):
+                self.assertEqual(self.operation("create_task", **values)[0], expected)
+        self.assertEqual(Task.objects.count(), 1)
+        self.assertFalse(self.run.events.exists())
+
     def test_managed_mcp_can_create_reviewable_drafts_for_its_current_task(self):
         before = (self.task.version, self.task.stage_version, self.task.stage, self.task.approval_state)
         for source in (None, self.task.pk):
@@ -605,13 +639,19 @@ class RabbitConversationTests(TestCase):
         with patch.object(AgentRun.objects, "select_related", side_effect=cancel_after_initial_read):
             self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 403)
         AgentRun.objects.filter(pk=self.run.pk).update(cancel_requested=False)
+        with patch.object(AgentRun.objects, "select_related", side_effect=cancel_after_initial_read):
+            self.assertEqual(self.operation("create_task", kind="epic", title="Later", request="r")[0], 403)
+        AgentRun.objects.filter(pk=self.run.pk).update(cancel_requested=False)
         for field in ("version", "work_cycle"):
             Task.objects.filter(pk=self.task.pk).update(**{field: 1})
             self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 409)
+            self.assertEqual(self.operation("create_task", kind="epic", title="Later", request="r")[0], 409)
             Task.objects.filter(pk=self.task.pk).update(**{field: 0})
         AgentRun.objects.filter(pk=self.run.pk).update(status=AgentRun.Status.COMPLETED)
         self.assertEqual(self.operation("create_deferred_task", title="Later", request="r")[0], 403)
+        self.assertEqual(self.operation("create_task", kind="epic", title="Later", request="r")[0], 403)
         self.assertFalse(DeferredTask.objects.exists())
+        self.assertEqual(Task.objects.count(), 1)
 
     def test_gateway_validates_read_requests_and_denies_writes(self):
         for endpoint in (

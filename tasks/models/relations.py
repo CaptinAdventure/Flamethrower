@@ -68,8 +68,8 @@ class TaskLink(models.Model):
                     ).first()
                     if run and not unsafe_runs.exclude(pk=run.pk).exists() and not (
                             target.kind == Task.Kind.EPIC and target.children.filter(
-                                runs__status__in=unsafe_statuses,
-                            ).exists()
+                        runs__status__in=unsafe_statuses,
+                    ).exists()
                     ):
                         from .workflow import RunEvent
 

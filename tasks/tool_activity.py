@@ -1,6 +1,5 @@
 import json
 
-
 _IDENTITY_FIELDS = ("toolCallId", "kind", "title", "status")
 _ORIGIN_FIELDS = ("kind", "title", "rawInput", "nonReadKind")
 _PERMISSION_DECISION_FIELDS = (

@@ -1,5 +1,4 @@
 import json
-
 from django.db import connection
 from django.test import SimpleTestCase, TestCase
 from django.test.utils import CaptureQueriesContext
@@ -105,7 +104,7 @@ class DeveloperProgressTests(TestCase):
         self.assertIn(START, prompt)
         self.assertIn(END, prompt)
         self.assertIn("meaningful milestones", prompt)
-        self.assertIn("immediately after the closing marker", prompt)
+        self.assertIn("markers on separate lines, with surrounding newlines", prompt)
         self.assertTrue(prompt.endswith("FLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE"))
 
     def test_split_chunks_retries_latest_event_and_version_cycle(self):

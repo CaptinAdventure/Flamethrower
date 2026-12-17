@@ -1,192 +1,208 @@
 <!doctype html>
 <meta charset="utf-8">
-<form id="request"><textarea name="request" required>Change this</textarea><input type="file" name="request_image"><input type="checkbox" name="remove_request_image"></form>
-<form id="conversation" data-conversation-form><input name="subject" value="Feedback"><textarea name="body" required>Look here</textarea><input name="reply_to"><input type="file" name="image"></form>
+<form id="request"><textarea name="request" required>Change this</textarea><input type="file" name="request_image"><input type="checkbox" name="remove_request_image">
+</form>
+<form id="conversation" data-conversation-form><input name="subject" value="Feedback"><textarea name="body" required>Look here</textarea><input name="reply_to"><input
+        type="file" name="image"></form>
 <button data-comment-reply="7" data-comment-subject="Clarify"></button>
 <pre id="result">RUNNING</pre>
 <script src="../static/tasks/screenshot-composer.js"></script>
 <script src="../static/tasks/conversation.js"></script>
 <script>
-(async () => {
-    const result = document.getElementById("result");
-    const assert = (value, message) => { if (!value) throw new Error(message); };
-    const wait = async (test) => {
-        for (let i = 0; i < 100; i++) {
-            if (test()) return;
-            await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-        throw new Error("Timed out waiting for composer");
-    };
-    const source = document.createElement("canvas");
-    source.width = 200; source.height = 120;
-    source.getContext("2d").fillRect(0, 0, 200, 120);
-    const blob = await new Promise((resolve) => source.toBlob(resolve, "image/png"));
-    const file = new File([blob], "source.png", {type: "image/png"});
-    const transfer = () => { const data = new DataTransfer(); data.items.add(file); return data; };
-    const request = document.getElementById("request");
-    const requestInput = request.querySelector('[name="request_image"]');
-    const conversation = document.getElementById("conversation");
-    for (const [form, field, imageField] of [
-        [request, "request", "request_image"],
-        [conversation, "body", "image"],
-    ]) {
-        const text = form.querySelector(`[name="${field}"]`);
-        const input = form.querySelector(`[name="${imageField}"]`);
-        const original = text.value;
-        const textData = new DataTransfer();
-        textData.setData("text/plain", "Dropped text");
-        for (const type of ["dragover", "drop"]) {
-            const event = new DragEvent(type, {dataTransfer: textData, bubbles: true, cancelable: true});
-            text.dispatchEvent(event);
-            assert(!event.defaultPrevented, `${form.id} canceled a text ${type}`);
-        }
-        assert(text.value === original && !input.files.length, `${form.id} changed on a text drop`);
-
-        const imageData = transfer();
-        imageData.setData("text/plain", "Image description");
-        for (const type of ["dragover", "drop"]) {
-            const event = new DragEvent(type, {dataTransfer: imageData, bubbles: true, cancelable: true});
-            text.dispatchEvent(event);
-            assert(event.defaultPrevented, `${form.id} did not handle an image ${type}`);
-        }
-        await wait(() => !form.querySelector("[data-screenshot-editor]").hidden);
-        assert(input.files.length === 1 && input.files[0].name === file.name, `${form.id} did not load the dropped image`);
-        assert(text.value === original, `${form.id} changed text on an image drop`);
-        form.querySelector("[data-discard]").click();
-
-        const invalidData = new DataTransfer();
-        invalidData.items.add(new File(["not an image"], "invalid.txt", {type: "text/plain"}));
-        const invalidDrop = new DragEvent("drop", {dataTransfer: invalidData, bubbles: true, cancelable: true});
-        text.dispatchEvent(invalidDrop);
-        await wait(() => form.querySelector("[data-screenshot-status]").textContent.includes("Could not load screenshot"));
-        assert(invalidDrop.defaultPrevented && !input.files.length, `${form.id} did not reject an invalid file`);
-        form.querySelector("[data-discard]").click();
-    }
-    const submit = async (form) => {
-        assert(form.checkValidity(), `${form.id} unexpectedly invalid: ${form.querySelector(":invalid")?.validationMessage}`);
-        let data;
-        const listener = (event) => {
-            event.preventDefault();
-            data = new FormData(form);
+    (async () => {
+        const result = document.getElementById("result");
+        const assert = (value, message) => {
+            if (!value) throw new Error(message);
         };
-        form.addEventListener("submit", listener);
-        try {
-            form.requestSubmit();
-            await wait(() => data);
+        const wait = async (test) => {
+            for (let i = 0; i < 100; i++) {
+                if (test()) return;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            throw new Error("Timed out waiting for composer");
+        };
+        const source = document.createElement("canvas");
+        source.width = 200;
+        source.height = 120;
+        source.getContext("2d").fillRect(0, 0, 200, 120);
+        const blob = await new Promise((resolve) => source.toBlob(resolve, "image/png"));
+        const file = new File([blob], "source.png", {type: "image/png"});
+        const transfer = () => {
+            const data = new DataTransfer();
+            data.items.add(file);
             return data;
-        } finally {
-            form.removeEventListener("submit", listener);
+        };
+        const request = document.getElementById("request");
+        const requestInput = request.querySelector('[name="request_image"]');
+        const conversation = document.getElementById("conversation");
+        for (const [form, field, imageField] of [
+            [request, "request", "request_image"],
+            [conversation, "body", "image"],
+        ]) {
+            const text = form.querySelector(`[name="${field}"]`);
+            const input = form.querySelector(`[name="${imageField}"]`);
+            const original = text.value;
+            const textData = new DataTransfer();
+            textData.setData("text/plain", "Dropped text");
+            for (const type of ["dragover", "drop"]) {
+                const event = new DragEvent(type, {dataTransfer: textData, bubbles: true, cancelable: true});
+                text.dispatchEvent(event);
+                assert(!event.defaultPrevented, `${form.id} canceled a text ${type}`);
+            }
+            assert(text.value === original && !input.files.length, `${form.id} changed on a text drop`);
+
+            const imageData = transfer();
+            imageData.setData("text/plain", "Image description");
+            for (const type of ["dragover", "drop"]) {
+                const event = new DragEvent(type, {dataTransfer: imageData, bubbles: true, cancelable: true});
+                text.dispatchEvent(event);
+                assert(event.defaultPrevented, `${form.id} did not handle an image ${type}`);
+            }
+            await wait(() => !form.querySelector("[data-screenshot-editor]").hidden);
+            assert(input.files.length === 1 && input.files[0].name === file.name, `${form.id} did not load the dropped image`);
+            assert(text.value === original, `${form.id} changed text on an image drop`);
+            form.querySelector("[data-discard]").click();
+
+            const invalidData = new DataTransfer();
+            invalidData.items.add(new File(["not an image"], "invalid.txt", {type: "text/plain"}));
+            const invalidDrop = new DragEvent("drop", {dataTransfer: invalidData, bubbles: true, cancelable: true});
+            text.dispatchEvent(invalidDrop);
+            await wait(() => form.querySelector("[data-screenshot-status]").textContent.includes("Could not load screenshot"));
+            assert(invalidDrop.defaultPrevented && !input.files.length, `${form.id} did not reject an invalid file`);
+            form.querySelector("[data-discard]").click();
         }
-    };
-    const rejectBlankDescription = async (form) => {
-        const noVision = form.querySelector("[data-no-vision]");
-        if (!noVision.checked) noVision.click();
-        const description = form.querySelector("[data-description]");
-        for (const value of ["", " \n\t "]) {
-            description.value = value;
-            description.dispatchEvent(new Event("input"));
-            let submitted = false;
-            const listener = (event) => { event.preventDefault(); submitted = true; };
+        const submit = async (form) => {
+            assert(form.checkValidity(), `${form.id} unexpectedly invalid: ${form.querySelector(":invalid")?.validationMessage}`);
+            let data;
+            const listener = (event) => {
+                event.preventDefault();
+                data = new FormData(form);
+            };
             form.addEventListener("submit", listener);
-            form.requestSubmit();
-            await wait(() => form.dataset.screenshotPreparing !== "true");
-            form.removeEventListener("submit", listener);
-            assert(!submitted, `${form.id} accepted a blank screenshot description`);
-            assert(!description.checkValidity(), `${form.id} did not flag the blank description`);
-        }
-        description.value = "A dark panel";
-        description.dispatchEvent(new Event("input"));
-        assert(description.checkValidity(), "valid description remained invalid");
-    };
-    requestInput.files = transfer().files;
-    requestInput.dispatchEvent(new Event("change"));
-    await wait(() => !request.querySelector("[data-screenshot-editor]").hidden);
-    const canvas = request.querySelector("canvas");
-    canvas.setPointerCapture = () => {};
-    const bounds = canvas.getBoundingClientRect();
-    request.querySelector("[data-tool]").value = "box";
-    canvas.dispatchEvent(new PointerEvent("pointerdown", {button: 0, pointerId: 1, clientX: bounds.left + 20, clientY: bounds.top + 20}));
-    canvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 1, clientX: bounds.left + 80, clientY: bounds.top + 80}));
-    canvas.dispatchEvent(new PointerEvent("pointerup", {pointerId: 1}));
-    const area = request.querySelector("[data-areas] textarea");
-    assert(area, "numbered area missing");
-    area.value = "Change the control";
-    area.dispatchEvent(new Event("input"));
-    const boxPreview = canvas.toDataURL();
-    const draw = (kind, from, to) => {
-        request.querySelector("[data-tool]").value = kind;
-        canvas.dispatchEvent(new PointerEvent("pointerdown", {button: 0, pointerId: 1, clientX: bounds.left + from[0], clientY: bounds.top + from[1]}));
-        canvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 1, clientX: bounds.left + to[0], clientY: bounds.top + to[1]}));
+            try {
+                form.requestSubmit();
+                await wait(() => data);
+                return data;
+            } finally {
+                form.removeEventListener("submit", listener);
+            }
+        };
+        const rejectBlankDescription = async (form) => {
+            const noVision = form.querySelector("[data-no-vision]");
+            if (!noVision.checked) noVision.click();
+            const description = form.querySelector("[data-description]");
+            for (const value of ["", " \n\t "]) {
+                description.value = value;
+                description.dispatchEvent(new Event("input"));
+                let submitted = false;
+                const listener = (event) => {
+                    event.preventDefault();
+                    submitted = true;
+                };
+                form.addEventListener("submit", listener);
+                form.requestSubmit();
+                await wait(() => form.dataset.screenshotPreparing !== "true");
+                form.removeEventListener("submit", listener);
+                assert(!submitted, `${form.id} accepted a blank screenshot description`);
+                assert(!description.checkValidity(), `${form.id} did not flag the blank description`);
+            }
+            description.value = "A dark panel";
+            description.dispatchEvent(new Event("input"));
+            assert(description.checkValidity(), "valid description remained invalid");
+        };
+        requestInput.files = transfer().files;
+        requestInput.dispatchEvent(new Event("change"));
+        await wait(() => !request.querySelector("[data-screenshot-editor]").hidden);
+        const canvas = request.querySelector("canvas");
+        canvas.setPointerCapture = () => {
+        };
+        const bounds = canvas.getBoundingClientRect();
+        request.querySelector("[data-tool]").value = "box";
+        canvas.dispatchEvent(new PointerEvent("pointerdown", {button: 0, pointerId: 1, clientX: bounds.left + 20, clientY: bounds.top + 20}));
+        canvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 1, clientX: bounds.left + 80, clientY: bounds.top + 80}));
         canvas.dispatchEvent(new PointerEvent("pointerup", {pointerId: 1}));
-    };
-    for (const kind of ["arrow", "pen", "text"]) {
-        request.querySelector("[data-label]").value = "Label";
-        draw(kind, [100, 40], [150, 90]);
-        assert(canvas.toDataURL() !== boxPreview, `${kind} annotation missing`);
-        request.querySelector("[data-undo]").click();
-        assert(canvas.toDataURL() === boxPreview, `${kind} undo failed`);
-    }
-    await rejectBlankDescription(request);
-    const data = await submit(request);
-    assert(data.get("request").includes("Area 1: Change the control"), "area description missing");
-    const pixel = canvas.getContext("2d").getImageData(20, 20, 1, 1).data;
-    assert(pixel[0] > 100 && pixel[1] < 100, "annotation was not drawn");
-    assert(data.get("request_image").type === "image/png" && data.get("request_image").size > 0, "flattened PNG missing");
-    const flattened = await createImageBitmap(data.get("request_image"));
-    const submittedCanvas = document.createElement("canvas");
-    submittedCanvas.width = flattened.width; submittedCanvas.height = flattened.height;
-    submittedCanvas.getContext("2d").drawImage(flattened, 0, 0);
-    const submittedPixel = submittedCanvas.getContext("2d").getImageData(20, 20, 1, 1).data;
-    flattened.close();
-    assert(submittedPixel[0] > 100 && submittedPixel[1] < 100, "submitted PNG lost annotations");
+        const area = request.querySelector("[data-areas] textarea");
+        assert(area, "numbered area missing");
+        area.value = "Change the control";
+        area.dispatchEvent(new Event("input"));
+        const boxPreview = canvas.toDataURL();
+        const draw = (kind, from, to) => {
+            request.querySelector("[data-tool]").value = kind;
+            canvas.dispatchEvent(new PointerEvent("pointerdown", {button: 0, pointerId: 1, clientX: bounds.left + from[0], clientY: bounds.top + from[1]}));
+            canvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 1, clientX: bounds.left + to[0], clientY: bounds.top + to[1]}));
+            canvas.dispatchEvent(new PointerEvent("pointerup", {pointerId: 1}));
+        };
+        for (const kind of ["arrow", "pen", "text"]) {
+            request.querySelector("[data-label]").value = "Label";
+            draw(kind, [100, 40], [150, 90]);
+            assert(canvas.toDataURL() !== boxPreview, `${kind} annotation missing`);
+            request.querySelector("[data-undo]").click();
+            assert(canvas.toDataURL() === boxPreview, `${kind} undo failed`);
+        }
+        await rejectBlankDescription(request);
+        const data = await submit(request);
+        assert(data.get("request").includes("Area 1: Change the control"), "area description missing");
+        const pixel = canvas.getContext("2d").getImageData(20, 20, 1, 1).data;
+        assert(pixel[0] > 100 && pixel[1] < 100, "annotation was not drawn");
+        assert(data.get("request_image").type === "image/png" && data.get("request_image").size > 0, "flattened PNG missing");
+        const flattened = await createImageBitmap(data.get("request_image"));
+        const submittedCanvas = document.createElement("canvas");
+        submittedCanvas.width = flattened.width;
+        submittedCanvas.height = flattened.height;
+        submittedCanvas.getContext("2d").drawImage(flattened, 0, 0);
+        const submittedPixel = submittedCanvas.getContext("2d").getImageData(20, 20, 1, 1).data;
+        flattened.close();
+        assert(submittedPixel[0] > 100 && submittedPixel[1] < 100, "submitted PNG lost annotations");
 
-    // Simulate reopening the persisted request, then replacing its screenshot.
-    const requestText = request.querySelector('[name="request"]');
-    requestText.value = `${data.get("request")}\nKeep this instruction after the notes.`;
-    requestInput.files = transfer().files;
-    requestInput.dispatchEvent(new Event("change"));
-    await wait(() => !request.querySelector("[data-areas] textarea"));
-    assert(!request.querySelector("[data-description]").value, "replacement retained an obsolete fallback description");
-    assert(request.querySelector("[data-no-vision]").checked, "replacement lost the no-vision selection");
-    request.querySelector("[data-no-vision]").click();
-    const replaced = await submit(request);
-    assert(!replaced.get("request").includes("Area 1: Change the control"), "replacement retained an obsolete area");
-    assert(!replaced.get("request").includes("Screenshot description:"), "replacement retained obsolete fallback notes");
-    assert(replaced.get("request").includes("Keep this instruction after the notes."), "replacement removed user instructions");
-    draw("box", [20, 20], [80, 80]);
-    const replacementArea = request.querySelector("[data-areas] textarea");
-    replacementArea.value = "New control\nwith another detail";
-    replacementArea.dispatchEvent(new Event("input"));
-    requestText.value = replaced.get("request");
-    const annotatedReplacement = await submit(request);
-    assert(annotatedReplacement.get("request").includes("Area 1: New control\nwith another detail"), "replacement notes missing");
-    assert(annotatedReplacement.get("request").split("[Screenshot notes]").length === 2, "screenshot notes duplicated");
-    requestText.value = annotatedReplacement.get("request");
-    request.querySelector("[data-discard]").click();
-    assert(!requestInput.files.length && request.querySelector("[data-screenshot-editor]").hidden, "discard failed");
-    assert(new FormData(request).get("request") === requestText.value, "text-only edit removed screenshot notes");
-    request.querySelector('[name="remove_request_image"]').checked = true;
-    const removed = await submit(request);
-    assert(!removed.get("request").includes("[Screenshot notes]"), "removal retained screenshot notes");
-    assert(removed.get("request").includes("Keep this instruction after the notes."), "removal changed user text");
-    requestText.value = "Original instructions\n\nArea 1: Preserve legacy unmarked text";
-    assert((await submit(request)).get("request") === requestText.value, "removal changed legacy unmarked text");
-    request.querySelector('[name="remove_request_image"]').checked = false;
-    requestInput.files = transfer().files;
-    requestInput.dispatchEvent(new Event("change"));
-    await wait(() => !request.querySelector("[data-screenshot-editor]").hidden);
-    assert((await submit(request)).get("request") === requestText.value, "replacement changed legacy unmarked text");
-    request.querySelector("[data-discard]").click();
+        // Simulate reopening the persisted request, then replacing its screenshot.
+        const requestText = request.querySelector('[name="request"]');
+        requestText.value = `${data.get("request")}\nKeep this instruction after the notes.`;
+        requestInput.files = transfer().files;
+        requestInput.dispatchEvent(new Event("change"));
+        await wait(() => !request.querySelector("[data-areas] textarea"));
+        assert(!request.querySelector("[data-description]").value, "replacement retained an obsolete fallback description");
+        assert(request.querySelector("[data-no-vision]").checked, "replacement lost the no-vision selection");
+        request.querySelector("[data-no-vision]").click();
+        const replaced = await submit(request);
+        assert(!replaced.get("request").includes("Area 1: Change the control"), "replacement retained an obsolete area");
+        assert(!replaced.get("request").includes("Screenshot description:"), "replacement retained obsolete fallback notes");
+        assert(replaced.get("request").includes("Keep this instruction after the notes."), "replacement removed user instructions");
+        draw("box", [20, 20], [80, 80]);
+        const replacementArea = request.querySelector("[data-areas] textarea");
+        replacementArea.value = "New control\nwith another detail";
+        replacementArea.dispatchEvent(new Event("input"));
+        requestText.value = replaced.get("request");
+        const annotatedReplacement = await submit(request);
+        assert(annotatedReplacement.get("request").includes("Area 1: New control\nwith another detail"), "replacement notes missing");
+        assert(annotatedReplacement.get("request").split("[Screenshot notes]").length === 2, "screenshot notes duplicated");
+        requestText.value = annotatedReplacement.get("request");
+        request.querySelector("[data-discard]").click();
+        assert(!requestInput.files.length && request.querySelector("[data-screenshot-editor]").hidden, "discard failed");
+        assert(new FormData(request).get("request") === requestText.value, "text-only edit removed screenshot notes");
+        request.querySelector('[name="remove_request_image"]').checked = true;
+        const removed = await submit(request);
+        assert(!removed.get("request").includes("[Screenshot notes]"), "removal retained screenshot notes");
+        assert(removed.get("request").includes("Keep this instruction after the notes."), "removal changed user text");
+        requestText.value = "Original instructions\n\nArea 1: Preserve legacy unmarked text";
+        assert((await submit(request)).get("request") === requestText.value, "removal changed legacy unmarked text");
+        request.querySelector('[name="remove_request_image"]').checked = false;
+        requestInput.files = transfer().files;
+        requestInput.dispatchEvent(new Event("change"));
+        await wait(() => !request.querySelector("[data-screenshot-editor]").hidden);
+        assert((await submit(request)).get("request") === requestText.value, "replacement changed legacy unmarked text");
+        request.querySelector("[data-discard]").click();
 
-    document.querySelector("[data-comment-reply]").click();
-    assert(conversation.querySelector('[name="reply_to"]').value === "7", "reply target missing");
-    conversation.dispatchEvent(new ClipboardEvent("paste", {clipboardData: transfer(), bubbles: true, cancelable: true}));
-    await wait(() => !conversation.querySelector("[data-screenshot-editor]").hidden);
-    await rejectBlankDescription(conversation);
-    assert(conversation.querySelector("[data-description]").required, "text description not required");
-    assert((await submit(conversation)).get("body").includes("Screenshot description: A dark panel"), "text description missing");
-    conversation.dispatchEvent(new DragEvent("drop", {dataTransfer: transfer(), bubbles: true, cancelable: true}));
-    assert(conversation.querySelector('[name="image"]').files.length === 1, "drop failed");
-    result.textContent = "PASS";
-})().catch((error) => { document.getElementById("result").textContent = `FAIL: ${error.stack}`; });
+        document.querySelector("[data-comment-reply]").click();
+        assert(conversation.querySelector('[name="reply_to"]').value === "7", "reply target missing");
+        conversation.dispatchEvent(new ClipboardEvent("paste", {clipboardData: transfer(), bubbles: true, cancelable: true}));
+        await wait(() => !conversation.querySelector("[data-screenshot-editor]").hidden);
+        await rejectBlankDescription(conversation);
+        assert(conversation.querySelector("[data-description]").required, "text description not required");
+        assert((await submit(conversation)).get("body").includes("Screenshot description: A dark panel"), "text description missing");
+        conversation.dispatchEvent(new DragEvent("drop", {dataTransfer: transfer(), bubbles: true, cancelable: true}));
+        assert(conversation.querySelector('[name="image"]').files.length === 1, "drop failed");
+        result.textContent = "PASS";
+    })().catch((error) => {
+        document.getElementById("result").textContent = `FAIL: ${error.stack}`;
+    });
 </script>

@@ -11,7 +11,7 @@
     {% for message in messages %}
         <p role="status">{{ message }}</p>
     {% endfor %}
-    
+
     <section class="card quick-task" aria-labelledby="quick-task-heading">
         <h2 id="quick-task-heading">Quick task</h2>
         <form method="post" action="{% url 'quick_task' %}" id="quick-task-form">
@@ -31,17 +31,17 @@
     <p id="live-status" role="status" class="muted"></p>
 
     {% if sort_column %}
-    <p class="muted">Return to <a href="{{ priority_url }}">priority order</a>
-        {% if search_query %}
-            or <a href="{% url 'task_list' %}">clear the search</a>
-        {% else %}
-            to reorder tasks
-        {% endif %}.
-    </p>
+        <p class="muted">Return to <a href="{{ priority_url }}">priority order</a>
+            {% if search_query %}
+                or <a href="{% url 'task_list' %}">clear the search</a>
+            {% else %}
+                to reorder tasks
+            {% endif %}.
+        </p>
     {% elif search_query %}
-    <p class="muted">Clear the search to reorder tasks. <a href="{% url 'task_list' %}">Clear search</a></p>
+        <p class="muted">Clear the search to reorder tasks. <a href="{% url 'task_list' %}">Clear search</a></p>
     {% else %}
-    <p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>
+        <p class="muted">Drag tasks or use the arrow buttons to change global priority. Lower numbers are higher priority.</p>
     {% endif %}
 
     <div id="task-board">

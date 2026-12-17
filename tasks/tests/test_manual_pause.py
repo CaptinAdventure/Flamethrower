@@ -1,7 +1,6 @@
-from unittest.mock import patch
-
 from django.test import Client, TestCase
 from django.urls import reverse
+from unittest.mock import patch
 
 from .fake_worker import register_test_presence
 from ..acp import AcpUnavailable, create_run

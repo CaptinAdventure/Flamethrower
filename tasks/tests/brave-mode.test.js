@@ -42,10 +42,12 @@ function setup(enabled = "true", task = false, modal = true) {
     let confirmationMessage;
     vm.runInNewContext(script, {
         document,
-        window: {confirm: (message) => {
-            confirmationMessage = message;
-            return true;
-        }},
+        window: {
+            confirm: (message) => {
+                confirmationMessage = message;
+                return true;
+            }
+        },
     });
     const submit = () => {
         const event = {
@@ -63,7 +65,11 @@ function setup(enabled = "true", task = false, modal = true) {
             })
         },
     });
-    return {dialog, form, toggle, submit, click, get confirmationMessage() { return confirmationMessage; }};
+    return {
+        dialog, form, toggle, submit, click, get confirmationMessage() {
+            return confirmationMessage;
+        }
+    };
 }
 
 test("enabling requires modal confirmation before submission", () => {

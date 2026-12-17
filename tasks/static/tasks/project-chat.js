@@ -32,22 +32,27 @@
 
     const url = (pattern, id) => pattern.replace("/0/", `/${id}/`);
     const pendingKey = (id) => `flamethrower-chat-pending-${id}`;
+
     function pending(id) {
         if (!storageAvailable) return null;
         const value = sessionStorage.getItem(pendingKey(id));
         return value ? JSON.parse(value) : null;
     }
+
     function controls() {
         if (busy) document.body.dataset.actionPending = "chat";
         else if (document.body.dataset.actionPending === "chat") delete document.body.dataset.actionPending;
         create.querySelector("button").disabled = busy;
-        sessions.querySelectorAll("button").forEach((button) => { button.disabled = busy; });
+        sessions.querySelectorAll("button").forEach((button) => {
+            button.disabled = busy;
+        });
         message.disabled = !selected || busy;
         message.readOnly = Boolean(selected && pending(selected));
         model.disabled = !selected || busy || Boolean(selected && pending(selected));
         brave.disabled = !selected || busy || Boolean(selected && pending(selected));
         composer.querySelector("button").disabled = !selected || busy || !ready || !storageAvailable || (blocked && !pending(selected));
     }
+
     async function jsonRequest(path, options = {}) {
         const response = await fetch(path, {
             cache: "no-store", ...options,
@@ -57,6 +62,7 @@
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         return data;
     }
+
     function showTurns(turns) {
         const snapshot = JSON.stringify(turns);
         if (transcript.dataset.snapshot === snapshot) return;
@@ -124,6 +130,7 @@
         if (atBottom) stream.scrollTop = stream.scrollHeight;
         document.dispatchEvent(new Event("flamethrower:content-updated"));
     }
+
     function showSessions(items) {
         const snapshot = JSON.stringify([items, selected]);
         if (sessions.dataset.snapshot === snapshot) return;
@@ -150,6 +157,7 @@
         sessions.dataset.snapshot = snapshot;
         controls();
     }
+
     function activityInUse() {
         const selection = window.getSelection();
         return validationHeld || activity.contains(document.activeElement) ||
@@ -163,6 +171,7 @@
             }) ||
             (selection && !selection.isCollapsed && activity.contains(selection.anchorNode));
     }
+
     function setActivity(page, force = false) {
         const next = page.getElementById("session-activity-page");
         if (!next) return false;
@@ -188,6 +197,7 @@
         liveStatus.textContent = "";
         return true;
     }
+
     async function refresh() {
         if (polling || busy) return;
         polling = true;
@@ -231,6 +241,7 @@
             polling = false;
         }
     }
+
     function choose(id) {
         if (selected) drafts.set(selected, message.value);
         selected = id;
@@ -254,6 +265,7 @@
         controls();
         refresh();
     }
+
     brave.addEventListener("change", () => {
         if (brave.checked && !window.confirm("Enable Brave Mode for the next message? Permission prompts will be automatically allowed, including destructive commands, sensitive data access, and network operations. This is not a sandbox.")) {
             brave.checked = false;
@@ -278,6 +290,7 @@
             controls();
         }
     });
+
     async function deleteSession(id) {
         if (!window.confirm("Deleting hides this chat session, but its run history, conversation content, and task-change audit remain stored. This is not privacy erasure. Delete this session?")) return;
         busy = true;
@@ -300,6 +313,7 @@
             controls();
         }
     }
+
     composer.addEventListener("submit", async (event) => {
         event.preventDefault();
         const id = selected;

@@ -663,7 +663,8 @@ class EpicWorkflowTests(TestCase):
         self.assertEqual(self.epic.status, Task.Status.READY)
         self.assertContains(self.client.get(reverse("task_detail", args=[child.pk])), "Reopen to Testing")
         review = self.epic.runs.get()
-        self.assertIn("Checks passed", review.initial_prompt)
+        self.assertNotIn("Checks passed", review.initial_prompt)
+        self.assertIn("list_task_gate_decisions and get_gate_text", review.initial_prompt)
         review.status = AgentRun.Status.COMPLETED
         review.save(update_fields=["status"])
         recommendation = {
@@ -758,15 +759,64 @@ class EpicWorkflowTests(TestCase):
         self.assertIn("put all reporting only in the gate recommendation JSON", prompt)
         self.assertIn("each check, its actual result and any failures in evidence", prompt)
         self.assertIn("Markdown bullet lists", prompt)
-        self.assertIn("omit your own setup mistakes", prompt)
-        self.assertIn("caused by this task's changes or is pre-existing or unrelated", prompt)
+        self.assertIn("Omit setup mistakes", prompt)
+        self.assertIn("task-caused failures from pre-existing or unrelated ones", prompt)
         self.assertIn("all unverified areas in untested", prompt)
-        self.assertIn("not a separate question or deferred-task turn", prompt)
+        self.assertIn("question and deferred-task turns remain separate", prompt)
         example = prompt.split("\nFLAMETHROWER_GATE_RECOMMENDATION\n", 1)[1].split(
             "\nEND_FLAMETHROWER_GATE_RECOMMENDATION\n", 1,
         )[0]
         self.assertEqual(set(json.loads(example)), {"result", "recommendation", "summary", "evidence", "untested", "reason"})
-        self.assertIn("closing END_FLAMETHROWER_GATE_RECOMMENDATION on its own line", prompt)
+        self.assertIn("Keep markers on their own lines", prompt)
+
+    def test_testing_prompt_scopes_checks_and_directs_current_developer_history_lookup(self):
+        from ..agent_prompts import build_initial_prompt
+
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic, version=3, work_cycle=2)
+        run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.TESTING, task_version=3, work_cycle=2,
+            request_snapshot="Change", plan_snapshot="Design",
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn(f"TESTING HISTORY: Task #{child.pk}, task version 3, work cycle 2.", prompt)
+        self.assertIn("Use list_task_runs", prompt)
+        self.assertIn("most recent preceding Developer run", prompt)
+        self.assertIn("get_run/get_run_event", prompt)
+        self.assertIn("stale-version/cycle runs are not current proof", prompt)
+        self.assertIn("Keep explicit acceptance requirements mandatory", prompt)
+        self.assertIn("Run each selected check once", prompt)
+        self.assertIn("not for confidence alone", prompt)
+        self.assertIn("never present it as your execution", prompt)
+        self.assertIn("If history is unavailable", prompt)
+
+    def test_legacy_epic_testing_prompt_focuses_on_integration_gaps(self):
+        from ..agent_prompts import build_initial_prompt
+
+        run = AgentRun.objects.create(
+            task=self.epic, stage=Task.Stage.TESTING, task_version=self.epic.version,
+            request_snapshot="Change", plan_snapshot="Design",
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn("applies to the child's current version and work cycle", prompt)
+        self.assertIn("cross-child integration and uncovered Epic acceptance requirements", prompt)
+        self.assertIn("do not repeat each child's test suite", prompt)
+
+    def test_child_prompt_includes_current_epic_plan_once_and_preserves_run_snapshot(self):
+        from ..agent_prompts import build_initial_prompt
+
+        child = Task.objects.create(title="Child", request="Work", parent=self.epic, plan="Live guidance")
+        run = AgentRun.objects.create(
+            task=child, stage=Task.Stage.DEVELOPER, task_version=child.version,
+            request_snapshot="Change",
+            plan_snapshot="Snapshot guidance\n\nEpic approved plan:\nObsolete Epic design",
+        )
+        prompt = build_initial_prompt(run)
+        self.assertIn("APPROVED PLAN:\nSnapshot guidance", prompt)
+        self.assertNotIn("Live guidance", prompt)
+        self.assertNotIn("Obsolete Epic design", prompt)
+        self.assertEqual(prompt.count("Design"), 1)
+        run.refresh_from_db()
+        self.assertIn("Obsolete Epic design", run.plan_snapshot)
 
     @patch("tasks.agent_scheduler.wake_scheduler")
     def test_legacy_epic_testing_preserves_active_and_interrupted_runs(self, wake):

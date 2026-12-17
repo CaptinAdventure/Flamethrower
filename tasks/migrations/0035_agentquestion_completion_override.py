@@ -4,7 +4,6 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
         ('tasks', '0034_conversation_run_identity'),
     ]
@@ -13,6 +12,8 @@ class Migration(migrations.Migration):
         migrations.AlterField(
             model_name='agentquestion',
             name='outcome',
-            field=models.CharField(choices=[('pending', 'Pending'), ('answered', 'Answered'), ('cancelled', 'Cancelled'), ('overridden', 'Completion requested by human')], default='pending', max_length=16),
+            field=models.CharField(
+                choices=[('pending', 'Pending'), ('answered', 'Answered'), ('cancelled', 'Cancelled'), ('overridden', 'Completion requested by human')],
+                default='pending', max_length=16),
         ),
     ]

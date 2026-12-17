@@ -4,8 +4,8 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
-from ..tool_activity import sanitize_permission_decision, sanitize_tool_call, sanitize_tool_event
 from .task import Task
+from ..tool_activity import sanitize_permission_decision, sanitize_tool_call, sanitize_tool_event
 
 
 def validate_acp_host(value):
@@ -292,11 +292,15 @@ class GateDecision(models.Model):
 class RunEvent(models.Model):
     run = models.ForeignKey(AgentRun, related_name="events", on_delete=models.CASCADE)
     kind = models.CharField(max_length=64)
+    tool_call_id = models.TextField(null=True, blank=True)
     content = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["run", "tool_call_id"], name="run_tool_call_unique"),
+        ]
 
     def save(self, *args, **kwargs):
         content = self.content

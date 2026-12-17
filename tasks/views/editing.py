@@ -10,8 +10,8 @@ from django.utils.text import Truncator
 from django.views.decorators.http import require_http_methods, require_POST
 
 from .board import task_list
-from ..breakdown import EPIC_CHILD_REVISION_PAUSE
 from ..attachments import request_attachment, request_attachment_will_change, set_request_attachment
+from ..breakdown import EPIC_CHILD_REVISION_PAUSE
 from ..forms import QuickTaskForm, StageForm, TaskForm, TaskMetadataForm
 from ..forms.task import ImageUploadField
 from ..models import AgentRun, Approval, RunEvent, Task
@@ -188,7 +188,7 @@ def persist_task_content(
     else:
         stage = original.stage
     request_changed = (
-        values["title"] != original.title or values["request"] != original.request or attachment_changed
+            values["title"] != original.title or values["request"] != original.request or attachment_changed
     )
     plan_changed = values["plan"] != original.plan
     pause_reason = original.automatic_pause_reason

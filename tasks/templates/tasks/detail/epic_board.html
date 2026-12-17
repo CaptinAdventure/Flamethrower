@@ -12,7 +12,8 @@
                                 <a href="{% url 'task_detail' item.task.pk %}">#{{ item.task.pk }} {{ item.task.title }}</a>
                                 <span class="swimlane-meta">{{ item.task.get_stage_display }}{% if item.task.status != "ready" %} ·
                                     {{ item.task.get_status_display }}{% endif %}{% if item.run_status %} · {{ item.run_status }}{% endif %}</span>
-                                {% if item.developer_progress %}{% include "tasks/components/developer_progress.html" with progress=item.developer_progress only %}{% endif %}
+                                {% if item.developer_progress %}
+                                    {% include "tasks/components/developer_progress.html" with progress=item.developer_progress only %}{% endif %}
                                 {% if item.attention %}<span class="attention-label">{{ item.attention }}</span>
                                 {% elif item.task.dependency_reason %}<span class="swimlane-meta">{{ item.task.dependency_reason }}</span>{% endif %}
                             </li>

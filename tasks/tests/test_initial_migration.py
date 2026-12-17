@@ -1,10 +1,9 @@
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-
 from django.test import SimpleTestCase, TestCase
+from pathlib import Path
 
 from ..models import AcpEndpoint, LinkType, RepositorySettings
 

@@ -27,7 +27,8 @@
                 {% endif %}
                 {% if question.skippable %}
                     <label class="question-option question-skip" for="{{ question.skip_id }}">
-                        <input type="radio" name="{{ field.html_name }}" id="{{ question.skip_id }}" value=""{% if question.nothing_selected and not question.other.value %} checked{% endif %}>
+                        <input type="radio" name="{{ field.html_name }}" id="{{ question.skip_id }}" value=""
+                                {% if question.nothing_selected and not question.other.value %} checked{% endif %}>
                         <span class="question-option-title">No answer</span>
                     </label>
                 {% endif %}

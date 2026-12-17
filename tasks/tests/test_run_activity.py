@@ -1,5 +1,4 @@
 import json
-
 from acp.schema import AgentThoughtChunk
 from asgiref.sync import async_to_sync
 from datetime import datetime, timedelta, timezone
@@ -144,6 +143,10 @@ class RunActivityPageTests(TestCase):
         for update in (
                 {
                     "sessionUpdate": "tool_call", "toolCallId": "call-1", "kind": "execute",
+                    "title": "Run command", "status": "pending",
+                },
+                {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "kind": "execute",
                     "title": "Run command", "rawInput": {"command": "echo safe input"},
                     "rawOutput": {"stdout": "private output"}, "status": "in_progress",
                     "locations": [{"path": "safe.py", "content": "private location content"}],
@@ -157,18 +160,17 @@ class RunActivityPageTests(TestCase):
             async_to_sync(client.session_update)(
                 "session-identifier", type("Update", (), {"model_dump": lambda self, **kwargs: update})(),
             )
+            self.assertEqual(self.run.events.filter(kind="tool").count(), 1)
 
         tool_events = list(self.run.events.filter(kind="tool"))
-        self.assertEqual(len(tool_events), 2)
-        self.assertLess(tool_events[0].pk, tool_events[1].pk)
-        first, second = [json.loads(event.content) for event in tool_events]
-        self.assertEqual(first["toolCallId"], "call-1")
-        self.assertEqual(first["rawInput"], {"command": "echo safe input"})
-        self.assertEqual(first["status"], "in_progress")
-        self.assertEqual(first["outcome"], "in_progress")
-        self.assertEqual(first["locations"], [{"path": "safe.py"}])
-        self.assertEqual(second["status"], "completed")
-        self.assertEqual(second["outcome"], "completed")
+        self.assertEqual(len(tool_events), 1)
+        recorded = json.loads(tool_events[0].content)
+        self.assertEqual(tool_events[0].tool_call_id, "call-1")
+        self.assertEqual(recorded["toolCallId"], "call-1")
+        self.assertEqual(recorded["rawInput"], {"command": "echo safe input"})
+        self.assertEqual(recorded["locations"], [{"path": "safe.py"}])
+        self.assertEqual(recorded["status"], "completed")
+        self.assertEqual(recorded["outcome"], "completed")
         for event in tool_events:
             self.assertNotIn("rawOutput", event.content)
             self.assertNotIn('"content"', event.content)
@@ -230,6 +232,57 @@ class RunActivityPageTests(TestCase):
             json.loads(malformed_decision.content),
             {"redacted": True, "decision": "unknown"},
         )
+
+    def test_tool_updates_keep_the_same_row_across_clients_and_runs_are_isolated(self):
+        from ..agent import save_tool_event
+
+        async_to_sync(save_tool_event)(self.run.pk, {
+            "toolCallId": "shared-id", "kind": "execute",
+            "rawInput": {"command": "echo once"}, "status": "pending",
+        })
+        event = self.run.events.get(kind="tool")
+        other = AgentRun.objects.create(task=self.task, task_version=self.task.version, stage=self.run.stage)
+        async_to_sync(save_tool_event)(other.pk, {
+            "toolCallId": "shared-id", "kind": "read", "status": "completed",
+        })
+        async_to_sync(save_tool_event)(self.run.pk, {"toolCallId": "shared-id", "status": "failed"})
+        async_to_sync(save_tool_event)(self.run.pk, {"toolCallId": "shared-id", "title": "Final description"})
+        updated = self.run.events.get(kind="tool")
+        self.assertEqual((updated.pk, updated.created_at), (event.pk, event.created_at))
+        data = json.loads(updated.content)
+        self.assertEqual(data["rawInput"], {"command": "echo once"})
+        self.assertEqual((data["status"], data["outcome"]), ("failed", "failed"))
+        self.assertEqual(other.events.get().tool_call_id, "shared-id")
+
+    def test_legacy_tool_updates_render_one_card_with_merged_details(self):
+        first = RunEvent.objects.create(run=self.run, kind="tool", content=json.dumps({
+            "toolCallId": "legacy", "kind": "execute", "title": "Run once",
+            "rawInput": {"command": "echo legacy"}, "status": "pending",
+        }))
+        RunEvent.objects.create(run=self.run, kind="message", content="Between tool updates")
+        for update in (
+                {"toolCallId": "legacy", "status": "in_progress"},
+                {"toolCallId": "legacy", "status": "completed"},
+                {"toolCallId": "legacy", "title": "Finished tool"},
+        ):
+            RunEvent.objects.create(run=self.run, kind="tool", content=json.dumps(update))
+        RunEvent.objects.create(run=self.run, kind="tool", content=json.dumps({
+            "toolCallId": "different", "kind": "execute", "title": "Different call",
+            "rawInput": {"command": "echo legacy"}, "status": "failed",
+        }))
+        events = format_activity(list(self.run.events.all()))
+        tools = [item for item in events if item["kind"] == "tool"]
+        self.assertEqual(len(tools), 2)
+        self.assertEqual(tools[0]["created_at"], first.created_at)
+        self.assertEqual(tools[0]["summary"]["title"], "Finished tool")
+        self.assertEqual(tools[0]["summary"]["status"], "completed")
+        self.assertEqual(tools[0]["summary"]["outcome"], "completed")
+        self.assertEqual(json.loads(tools[0]["content"])["rawInput"], {"command": "echo legacy"})
+        response = self.client.get(self.activity_url)
+        self.assertContains(response, "<h2>Finished tool</h2>", count=1, html=True)
+        self.assertNotContains(response, ">pending<")
+        self.assertNotContains(response, ">in_progress<")
+        self.assertContains(response, "Between tool updates")
 
     def test_acp_thought_updates_are_persisted_and_visible_in_activity(self):
         from ..agent import RunClient

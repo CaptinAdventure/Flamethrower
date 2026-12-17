@@ -150,6 +150,7 @@
                                 {% endif %}
                                 <button type="submit" class="secondary" aria-label="Remove {% if rule.tool %}{{ rule.server }}-
                                     {{ rule.tool }}{% else %}all tools on {{ rule.server }}{% endif %}{% if rule.kindMismatch %}, {{ rule.kindMismatch.origin }} to
+
                                     {{ rule.kindMismatch.permission }}{% if rule.kindMismatch.intermediate %} via {{ rule.kindMismatch.intermediate }}{% endif %}{% endif %}">
                                     Remove
                                 </button>

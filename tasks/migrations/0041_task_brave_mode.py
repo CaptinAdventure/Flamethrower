@@ -8,8 +8,8 @@ def preserve_brave_mode(apps, schema_editor):
     tasks = {task.pk: task for task in Task.objects.only("pk", "parent_id", "brave_mode")}
     latest = {}
     for task_id, status, cancel_requested, brave_mode in (
-        AgentRun.objects.filter(task_id__isnull=False).order_by("-pk")
-        .values_list("task_id", "status", "cancel_requested", "brave_mode").iterator()
+            AgentRun.objects.filter(task_id__isnull=False).order_by("-pk")
+                    .values_list("task_id", "status", "cancel_requested", "brave_mode").iterator()
     ):
         latest.setdefault(task_id, (status, cancel_requested, brave_mode))
     children = {}

@@ -16,13 +16,12 @@
 {% elif question %}
     <section class="permission-card">
         <h2>{% if fallback_review %}Agent response needs review{% else %}Agent needs your answer{% endif %}</h2>
-        {% if current_run.project_mode == "chat" %}<div class="markdown">{{ question.message|render_markdown }}</div>
-        {% else %}<p>{{ question.message|linebreaksbr }}</p>{% endif %}
+        <div class="markdown">{{ question.message|render_markdown }}</div>
         {% if fallback_run_url %}
             {% if fallback_response %}
                 <details open>
                     <summary>Latest agent response</summary>
-                    <div class="content">{{ fallback_response|linebreaksbr }}</div>
+                    <div class="markdown">{{ fallback_response|render_markdown }}</div>
                 </details>
                 {% if fallback_response_truncated %}<p>Response truncated; see the full run activity.</p>{% endif %}
             {% else %}

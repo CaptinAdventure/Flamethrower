@@ -3,18 +3,16 @@ import re
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
-from unittest import skipUnless
-
+from PIL import Image
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.http import FileResponse
 from django.test import SimpleTestCase, override_settings
 from django.urls import path
-from PIL import Image
+from pathlib import Path
+from unittest import skipUnless
 
 from flamethrower.urls import urlpatterns as app_urlpatterns
 from ..models import Task
-
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 if os.name == "nt" and not CHROME:

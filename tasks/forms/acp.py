@@ -2,7 +2,6 @@ from django import forms
 
 from ..models import AcpEndpoint, AgentRun, Task
 
-
 MODEL_DEFAULT_CHOICES = (
     (Task.Stage.ARCHITECT, "Architect"),
     (Task.Stage.BREAKDOWN, "Breakdown"),
@@ -27,7 +26,7 @@ class AcpEndpointForm(forms.ModelForm):
             choices = [
                 (item["id"], item["name"]) for item in models
                 if isinstance(item, dict) and isinstance(item.get("id"), str)
-                and isinstance(item.get("name"), str)
+                   and isinstance(item.get("name"), str)
             ]
             defaults = self.instance.default_models if isinstance(self.instance.default_models, dict) else {}
             for key, label in MODEL_DEFAULT_CHOICES:

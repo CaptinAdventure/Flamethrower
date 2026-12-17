@@ -157,15 +157,16 @@
                             <p>Actual result: <strong>Failed</strong>. The failed result and waiver will be retained in the Epic history.</p>
                             <input type="hidden" name="result" value="failed">
                             {{ gate_form.result.errors }}
-                        {% else %}<div class="field">
-                            <label for="{{ gate_form.result.id_for_label }}">Actual result</label>
-                            <select name="result" id="{{ gate_form.result.id_for_label }}" required>
-                                <option value="unverified"{% if gate_form.result.value == "unverified" %} selected{% endif %}>Not yet verified</option>
-                                <option value="failed"{% if gate_form.result.value == "failed" %} selected{% endif %}>Failed</option>
-                            </select>
+                        {% else %}
+                            <div class="field">
+                                <label for="{{ gate_form.result.id_for_label }}">Actual result</label>
+                                <select name="result" id="{{ gate_form.result.id_for_label }}" required>
+                                    <option value="unverified"{% if gate_form.result.value == "unverified" %} selected{% endif %}>Not yet verified</option>
+                                    <option value="failed"{% if gate_form.result.value == "failed" %} selected{% endif %}>Failed</option>
+                                </select>
 
-                            {{ gate_form.result.errors }}
-                        </div>{% endif %}
+                                {{ gate_form.result.errors }}
+                            </div>{% endif %}
                     {% else %}
                         {{ gate_form.result.as_hidden }}
                         {{ gate_form.result.errors }}
@@ -230,11 +231,12 @@
                     </a>
                 {% endif %}
 
-                {% if not epic_gate_has_failed %}<a class="button secondary {% if current_report.recommendation.recommendation == 'advance' %} button-recommended{% endif %}"
-                   href="?next_action=pass#next-action">
-                    Pass
-                    {% if current_report.recommendation.recommendation == 'advance' %} (Agent recommended){% endif %}
-                </a>{% endif %}
+                {% if not epic_gate_has_failed %}
+                    <a class="button secondary {% if current_report.recommendation.recommendation == 'advance' %} button-recommended{% endif %}"
+                       href="?next_action=pass#next-action">
+                        Pass
+                        {% if current_report.recommendation.recommendation == 'advance' %} (Agent recommended){% endif %}
+                    </a>{% endif %}
                 <a class="button secondary" href="?next_action=fail#next-action">Fail</a>
                 <a class="button secondary{% if current_report.recommendation.recommendation == 'hold' %} button-recommended{% endif %}"
                    href="?next_action=hold#next-action">Hold{% if current_report.recommendation.recommendation == 'hold' %} (Agent recommended){% endif %}</a>

@@ -1,6 +1,5 @@
 import hashlib
 import json
-
 from django.contrib import messages
 from django.core import signing
 from django.db import OperationalError, connection, transaction

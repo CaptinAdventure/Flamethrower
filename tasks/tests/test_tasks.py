@@ -426,9 +426,9 @@ class TaskIndexTests(TestCase):
         d = Task.objects.create(title="Delta work", request="r", stage=Task.Stage.DRAFT)
         closed = Task.objects.create(title="Closed work", request="r", status=Task.Status.DONE)
         for parent, status, count in (
-            (a, Task.Status.BLOCKED, 1), (a, Task.Status.DONE, 1),
-            (b, Task.Status.NON_ACCEPTED, 10), (b, Task.Status.READY, 1),
-            (c, Task.Status.READY, 2), (c, Task.Status.ABANDONED, 2),
+                (a, Task.Status.BLOCKED, 1), (a, Task.Status.DONE, 1),
+                (b, Task.Status.NON_ACCEPTED, 10), (b, Task.Status.READY, 1),
+                (c, Task.Status.READY, 2), (c, Task.Status.ABANDONED, 2),
         ):
             for index in range(count):
                 Task.objects.create(title=f"Child {index}", request="r", parent=parent, status=status)
@@ -540,7 +540,7 @@ class TaskIndexTests(TestCase):
             self.assertContains(page, "attention needs-attention")
             self.assertContains(
                 page, f'<div class="attention-label">Subtask <a href="{reverse("task_detail", args=[child.pk])}">'
-                f'#{child.pk}</a>: Inspect interruption</div>', html=True,
+                      f'#{child.pk}</a>: Inspect interruption</div>', html=True,
             )
             self.assertEqual(page.context["items"][0]["children_needing_attention"][0]["task"].pk, child.pk)
         self.client.post(reverse("acknowledge_run", args=[run.pk]))
@@ -607,7 +607,7 @@ class TaskIndexTests(TestCase):
         page = self.client.get(reverse("task_list"))
         self.assertContains(
             page, f'<div class="attention-label">Subtask <a href="{reverse("task_detail", args=[child.pk])}">'
-            f'#{child.pk}</a>: Blocked (and 1 more)</div>', html=True,
+                  f'#{child.pk}</a>: Blocked (and 1 more)</div>', html=True,
         )
 
 

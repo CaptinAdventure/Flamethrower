@@ -2,12 +2,11 @@ import hashlib
 import io
 import uuid
 import warnings
+from PIL import Image, UnidentifiedImageError
 from dataclasses import dataclass
-
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
-from PIL import Image, UnidentifiedImageError
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000

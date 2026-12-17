@@ -34,12 +34,14 @@
         const label = container.querySelector("[data-label]");
         const noVision = container.querySelector("[data-no-vision]");
         const description = container.querySelector("[data-description]");
+
         function validateDescription() {
             description.setCustomValidity(
                 noVision.checked && !description.value.trim() ? "Enter a text description of the screenshot." : "",
             );
             return description.checkValidity();
         }
+
         description.addEventListener("input", validateDescription);
         noVision.addEventListener("change", () => {
             container.querySelector("[data-description-label]").hidden = !noVision.checked;
@@ -92,7 +94,9 @@
                 const textarea = document.createElement("textarea");
                 textarea.rows = 2;
                 textarea.value = mark.description || "";
-                textarea.addEventListener("input", () => { mark.description = textarea.value; });
+                textarea.addEventListener("input", () => {
+                    mark.description = textarea.value;
+                });
                 wrapper.appendChild(textarea);
                 areas.appendChild(wrapper);
             }
@@ -113,15 +117,22 @@
             container.querySelector("[data-discard]").hidden = true;
             message.textContent = "";
         }
+
         async function load(file, generation) {
-            if (!file) { reset(); return; }
+            if (!file) {
+                reset();
+                return;
+            }
             try {
                 if (file.size > 5 * 1024 * 1024) throw new Error("Images must be no larger than 5 MiB.");
                 if (!["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"].includes(file.type)) {
                     throw new Error("Choose a BMP, GIF, JPEG, PNG, or WebP image.");
                 }
                 const bitmap = await createImageBitmap(file);
-                if (generation !== state.generation) { bitmap.close(); return; }
+                if (generation !== state.generation) {
+                    bitmap.close();
+                    return;
+                }
                 if (bitmap.width * bitmap.height > 20000000) {
                     bitmap.close();
                     throw new Error("Images must contain no more than 20 million pixels.");
@@ -147,13 +158,17 @@
                 message.textContent = `Could not load screenshot: ${error.message}`;
             }
         }
+
         function select(file) {
             const transfer = new DataTransfer();
             transfer.items.add(file);
             input.files = transfer.files;
             state.pending = load(file, ++state.generation);
         }
-        input.addEventListener("change", () => { state.pending = load(input.files[0], ++state.generation); });
+
+        input.addEventListener("change", () => {
+            state.pending = load(input.files[0], ++state.generation);
+        });
         input.addEventListener("screenshot:reset", reset);
         form.addEventListener("dragover", (event) => {
             if ([...event.dataTransfer.types].includes("Files")) event.preventDefault();
@@ -166,12 +181,17 @@
         });
         form.addEventListener("paste", (event) => {
             const file = [...event.clipboardData.items].find((item) => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
-            if (file) { event.preventDefault(); select(file); }
+            if (file) {
+                event.preventDefault();
+                select(file);
+            }
         });
+
         function point(event) {
             const bounds = canvas.getBoundingClientRect();
             return {x: (event.clientX - bounds.left) * canvas.width / bounds.width, y: (event.clientY - bounds.top) * canvas.height / bounds.height};
         }
+
         canvas.addEventListener("pointerdown", (event) => {
             if (!state.image || event.button !== 0) return;
             const start = point(event);
@@ -182,8 +202,10 @@
                 return;
             }
             message.textContent = "";
-            state.drawing = {type, start, end: start, points: [], text: label.value.trim(),
-                number: state.marks.filter((mark) => mark.type === "box").length + 1};
+            state.drawing = {
+                type, start, end: start, points: [], text: label.value.trim(),
+                number: state.marks.filter((mark) => mark.type === "box").length + 1
+            };
             canvas.setPointerCapture(event.pointerId);
             render();
         });
@@ -200,7 +222,10 @@
             updateAreas();
             render();
         });
-        canvas.addEventListener("pointercancel", () => { state.drawing = null; render(); });
+        canvas.addEventListener("pointercancel", () => {
+            state.drawing = null;
+            render();
+        });
         container.querySelector("[data-undo]").addEventListener("click", () => {
             state.marks.pop();
             updateAreas();
@@ -258,7 +283,10 @@
         }
     }, true);
 
-    function initialize() { document.querySelectorAll(selector).forEach(setup); }
+    function initialize() {
+        document.querySelectorAll(selector).forEach(setup);
+    }
+
     initialize();
     document.addEventListener("flamethrower:content-updated", initialize);
 })();

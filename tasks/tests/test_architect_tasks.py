@@ -52,7 +52,9 @@ class ArchitectTaskProtocolTests(TestCase):
     def test_context_and_query_include_correct_tasks_and_relationships(self):
         context = architect_task_context(self.run.pk)
         data = json.loads(context.split("\n")[3])
-        self.assertEqual({item["id"] for item in data["unfinishedTasks"]}, {self.other.pk, self.abandoned.pk})
+        self.assertEqual(set(data), {"currentTaskId", "currentLinks", "linkTypes"})
+        self.assertIn("search_task/list_tasks", context)
+        self.assertNotIn(self.other.title, context)
         self.assertTrue(any(item["inward"] == "is blocked by" for item in data["linkTypes"]))
         TaskLink.objects.create(link_type=LinkType.objects.get(name="Blocks"), source=self.done, target=self.other)
         response = handle_task_block(self.run.pk, block(QUERY, [
@@ -223,7 +225,8 @@ class ArchitectTaskProtocolIntegrationTests(TransactionTestCase):
         self.assertTrue(all(item["sessionId"] == "task-session" for item in server.prompts))
         prompts = [item["prompt"][0]["text"] for item in server.prompts]
         self.assertEqual(prompts[0], prepared)
-        self.assertIn("Dependency", prompts[0])
+        self.assertIn("search_task/list_tasks", prompts[0])
+        self.assertNotIn('"title": "Dependency"', prompts[0])
         self.assertNotIn("Renamed after preparation", prompts[0])
         self.assertIn("Dependency details", prompts[1])
         self.assertIn("Task not found", prompts[1])

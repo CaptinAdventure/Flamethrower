@@ -2,8 +2,8 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Q
 
-from ..attachments import normalize_image
 from .widgets import SeveritySelect
+from ..attachments import normalize_image
 from ..models import AcpEndpoint, Task
 
 

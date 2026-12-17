@@ -36,7 +36,8 @@ function setup(hash = "") {
         }
     };
     const planEditor = {
-        id: "edit-plan-draft", open: false, closest: () => panels[2], scrollIntoView() {},
+        id: "edit-plan-draft", open: false, closest: () => panels[2], scrollIntoView() {
+        },
     };
     const list = {
         setAttribute() {

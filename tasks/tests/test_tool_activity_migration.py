@@ -1,10 +1,9 @@
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-
 from django.test import SimpleTestCase
+from pathlib import Path
 
 
 class ToolActivityMigrationTests(SimpleTestCase):
