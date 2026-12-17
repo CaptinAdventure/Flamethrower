@@ -14,7 +14,7 @@ from .planning import abandon_architect_plan, architect_check_detail, investigat
 from .project_chat import project_chat_session, project_chat_sessions, project_chat_turns
 from .project_runs import decide_project_link, project_run_detail, project_runs
 from .runs import acknowledge_run, answer_agent_question, cancel_run, override_agent_completion, resolve_permission, run_activity
-from .settings import refresh_task_models, set_brave_mode, set_task_brave_mode, set_task_acp, set_task_model
+from .settings import decide_tooling, project_settings, refresh_task_models, set_brave_mode, set_task_brave_mode, set_task_acp, set_task_model
 from .workflow import (
     accept_recommendation, advance_stage, approve_plan, approve_request,
     finish_task, record_gate, refuse_developer, reopen_task, return_to_developer,

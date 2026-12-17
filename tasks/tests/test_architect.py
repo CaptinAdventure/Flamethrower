@@ -12,7 +12,18 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from .fake_worker import open_test_worker, register_test_presence
 from .test_agent import FakeACPServer
-from ..models import AcpEndpoint, AgentRun, Approval, DeferredTask, PermissionRequest, RunEvent, Task
+from ..models import (
+    AcpEndpoint, AgentQuestion, AgentRun, Approval, ArchitectCheck, ArchitectInvestigation,
+    DeferredTask, LinkType, PermissionRequest, RunEvent, Task, TaskLink,
+)
+
+
+def no_work_report():
+    return (
+        "FLAMETHROWER_NO_WORK\n"
+        + json.dumps({"reason": "**All requirements are already satisfied.**", "evidence": "Existing `feature.py` and recorded verification cover the request."})
+        + "\nEND_FLAMETHROWER_NO_WORK"
+    )
 
 
 class ArchitectWorkflowTests(TestCase):
@@ -243,6 +254,164 @@ class ArchitectWorkflowTests(TestCase):
         self.assertEqual((self.task.stage, self.task.status, self.task.plan), (Task.Stage.ARCHITECT, Task.Status.READY, ""))
         self.assertEqual(self.task.runs.count(), 1)
         worker.assert_called_once_with()
+
+
+class ArchitectNoWorkTests(TestCase):
+    def completed_run(self, task_values=None, run_values=None, report=None):
+        task = Task.objects.create(**{
+            "title": "Feature", "request": "Build it", "plan": "Existing unapproved plan",
+            "stage": Task.Stage.ARCHITECT, "approval_state": Task.ApprovalState.SCOPE_APPROVED,
+            **(task_values or {}),
+        })
+        run = AgentRun.objects.create(**{
+            "task": task, "stage": Task.Stage.ARCHITECT, "task_version": task.version,
+            "work_cycle": task.work_cycle, "request_snapshot": task.request, "plan_snapshot": task.plan,
+            "status": AgentRun.Status.COMPLETED, **(run_values or {}),
+        })
+        RunEvent.objects.create(run=run, kind="message", content=report if report is not None else no_work_report())
+        return task, run
+
+    def test_explicit_report_finishes_once_with_evidence_and_no_invented_approvals(self):
+        from ..automation import continue_automatic_run
+
+        task, run = self.completed_run()
+        with patch("tasks.dependencies.wake_dependents") as wake, self.captureOnCommitCallbacks(execute=True):
+            continue_automatic_run(run.pk)
+            continue_automatic_run(run.pk)
+        task.refresh_from_db()
+        run.refresh_from_db()
+        self.assertEqual((task.status, task.stage, task.stage_version), (Task.Status.DONE, Task.Stage.FINISHED, 1))
+        self.assertEqual((task.approval_state, task.plan), (Task.ApprovalState.SCOPE_APPROVED, "Existing unapproved plan"))
+        self.assertEqual(task.runs.count(), 1)
+        self.assertFalse(task.gate_decisions.exists())
+        self.assertIsNotNone(run.automation_processed_at)
+        approval = task.approvals.get()
+        self.assertEqual(approval.kind, Approval.Kind.FINISH)
+        self.assertIn(f"Architect run #{run.pk}", approval.content)
+        self.assertIn("not independently verified", approval.content)
+        self.assertIn("recorded verification", approval.content)
+        wake.assert_called_once_with(task.pk)
+        page = self.client.get(reverse("task_detail", args=[task.pk]))
+        self.assertContains(page, "No work required")
+        self.assertContains(page, "<strong>All requirements are already satisfied.</strong>", html=True)
+        self.assertContains(page, "<code>feature.py</code>", html=True)
+
+    def test_no_work_protocol_requires_an_unambiguous_report_and_evidence(self):
+        from ..automation import continue_automatic_run
+        from ..recommendations import parse_no_work
+
+        self.assertEqual(parse_no_work(no_work_report())[1], "")
+        self.assertEqual(parse_no_work("The implementation is already done."), (None, ""))
+        invalid = [
+            "FLAMETHROWER_NO_WORK\n{}\nEND_FLAMETHROWER_NO_WORK",
+            "FLAMETHROWER_NO_WORK\n{invalid}\nEND_FLAMETHROWER_NO_WORK",
+            "FLAMETHROWER_NO_WORK\n" + json.dumps({"reason": "Done", "evidence": " "}) + "\nEND_FLAMETHROWER_NO_WORK",
+            no_work_report().replace('"evidence":', '"extra": true, "evidence":'),
+            no_work_report() + "\n" + no_work_report(),
+            no_work_report().replace("END_FLAMETHROWER_NO_WORK", ""),
+            no_work_report() + "\nFLAMETHROWER_ARCHITECT_PLAN\nMore work\nEND_FLAMETHROWER_ARCHITECT_PLAN",
+            "FLAMETHROWER_QUESTION\nProceed?\nEND_FLAMETHROWER_QUESTION\n" + no_work_report(),
+            no_work_report() + "\nFLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE",
+        ]
+        for report in invalid:
+            with self.subTest(report=report):
+                data, error = parse_no_work(report)
+                self.assertIsNone(data)
+                self.assertTrue(error)
+        for report in [*invalid, "The implementation is already done."]:
+            task, run = self.completed_run(report=report)
+            continue_automatic_run(run.pk)
+            task.refresh_from_db()
+            self.assertFalse(task.finished)
+
+    def test_no_work_does_not_bypass_current_run_or_workflow_guards(self):
+        from ..automation import continue_automatic_run
+
+        cases = [
+            ({"version": 1}, {}),
+            ({"work_cycle": 1}, {}),
+            ({"stage": Task.Stage.DEVELOPER}, {}),
+            ({"approval_state": Task.ApprovalState.DRAFT}, {}),
+            ({"approval_state": Task.ApprovalState.PLAN_APPROVED}, {}),
+            ({"status": Task.Status.BLOCKED}, {}),
+            ({"manual_paused": True}, {}),
+            ({"automatic_pause_reason": "Inspect first"}, {}),
+            ({}, {"cancel_requested": True}),
+            ({}, {"status": AgentRun.Status.INTERRUPTED}),
+            ({}, {"stage": Task.Stage.DEVELOPER}),
+        ]
+        for task_changes, run_changes in cases:
+            with self.subTest(task=task_changes, run=run_changes):
+                task, run = self.completed_run()
+                Task.objects.filter(pk=task.pk).update(**task_changes)
+                AgentRun.objects.filter(pk=run.pk).update(**run_changes)
+                continue_automatic_run(run.pk)
+                task.refresh_from_db()
+                self.assertFalse(task.finished)
+                self.assertFalse(task.approvals.filter(kind=Approval.Kind.FINISH).exists())
+        for obstruction in ("newer_run", "question", "permission", "investigation"):
+            with self.subTest(obstruction=obstruction):
+                task, run = self.completed_run()
+                if obstruction == "newer_run":
+                    AgentRun.objects.create(task=task, stage=task.stage, task_version=task.version, status=AgentRun.Status.PENDING)
+                elif obstruction == "question":
+                    AgentQuestion.objects.create(run=run, message="Clarify?", schema={}, source="agent")
+                elif obstruction == "permission":
+                    PermissionRequest.objects.create(run=run, tool_call={}, options=[])
+                else:
+                    check = ArchitectCheck.objects.create(run=run, position=0, title="Check", question="Verify?", context="")
+                    investigation = AgentRun.objects.create(stage=AgentRun.PROJECT, task_version=0, status=AgentRun.Status.RUNNING)
+                    ArchitectInvestigation.objects.create(proposal_check=check, run=investigation)
+                continue_automatic_run(run.pk)
+                task.refresh_from_db()
+                self.assertFalse(task.finished)
+
+    def test_prerequisites_and_unfinished_epic_children_are_not_bypassed(self):
+        from ..automation import continue_automatic_run
+
+        task, run = self.completed_run()
+        prerequisite = Task.objects.create(title="Prerequisite", request="Needed")
+        TaskLink.objects.create(source=prerequisite, target=task, link_type=LinkType.objects.get(is_dependency=True))
+        continue_automatic_run(run.pk)
+        task.refresh_from_db()
+        self.assertFalse(task.finished)
+        for child_status in (Task.Status.READY, Task.Status.DONE, Task.Status.ABANDONED, None):
+            with self.subTest(child_status=child_status):
+                epic, run = self.completed_run(task_values={"kind": Task.Kind.EPIC})
+                if child_status:
+                    Task.objects.create(title="Child", request="Needed", parent=epic, status=child_status)
+                continue_automatic_run(run.pk)
+                epic.refresh_from_db()
+                self.assertEqual(epic.finished, child_status != Task.Status.READY)
+
+    def test_resuming_workflow_processes_the_report_even_with_an_existing_plan(self):
+        from ..automation import continue_automatic_run, continue_automatic_task, workflow_continue_block_reason
+
+        task, run = self.completed_run(task_values={"manual_paused": True})
+        continue_automatic_run(run.pk)
+        task.refresh_from_db()
+        self.assertFalse(task.finished)
+        Task.objects.filter(pk=task.pk).update(manual_paused=False)
+        task.refresh_from_db()
+        self.assertEqual(workflow_continue_block_reason(task, run), "")
+        continue_automatic_task(task.pk)
+        task.refresh_from_db()
+        self.assertTrue(task.finished)
+        self.assertEqual(task.runs.count(), 1)
+
+    def test_reopening_requires_a_fresh_architect_assessment(self):
+        from ..automation import continue_automatic_run, workflow_continue_block_reason
+
+        task, run = self.completed_run(task_values={"plan": ""})
+        continue_automatic_run(run.pk)
+        task.refresh_from_db()
+        self.assertEqual(self.client.post(reverse("reopen_task", args=[task.pk]), {
+            "version": task.version, "stage_version": task.stage_version,
+        }).status_code, 302)
+        task.refresh_from_db()
+        self.assertFalse(task.finished)
+        self.assertEqual((task.stage, task.work_cycle), (Task.Stage.ARCHITECT, run.work_cycle + 1))
+        self.assertEqual(workflow_continue_block_reason(task, run), "")
 
 
 class StructuredArchitectTests(TestCase):
@@ -541,6 +710,23 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         self.assertContains(self.client.get(reverse("project_run_detail", args=[run.pk])), "Architect investigation")
 
     def test_rejected_plan_block_is_retried_once_with_the_reason(self):
+        data = {
+            "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
+            "risks": [], "permissions": [], "verification": [], "alternatives": [],
+            "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"], "unverified": [],
+        }
+        self.assert_report_retry([
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps({**data, "diagrams": [""]}) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
+        ], "at most two non-empty Mermaid sources", "Architect plan block rejected:")
+
+    def test_rejected_no_work_report_retries_the_outcome_instead_of_requesting_a_plan(self):
+        self.assert_report_retry([
+            no_work_report().replace('"evidence":', '"missing":'),
+            no_work_report(),
+        ], "reason and evidence", "Architect no-work block rejected:")
+
+    def assert_report_retry(self, replies, reason, rejection):
         from ..agent import run_agent, save_event
 
         endpoint = AcpEndpoint.objects.create(name="ACP", worker_id="test-12345")
@@ -550,15 +736,6 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
             task=task, stage="architect", task_version=0, request_snapshot="Build it", plan_snapshot="", status="running",
             worker_instance_id=presence.instance_id,
         )
-        data = {
-            "summary": "Summary", "design": "Design", "affected_components": [], "dependencies": [],
-            "risks": [], "permissions": [], "verification": [], "alternatives": [],
-            "diagrams": ["graph TD\n A-->B", "graph TD\n B-->C"], "unverified": [],
-        }
-        replies = [
-            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps({**data, "diagrams": [""]}) + "\nEND_FLAMETHROWER_ARCHITECT_PLAN_JSON",
-            "FLAMETHROWER_ARCHITECT_PLAN_JSON\n" + json.dumps(data) + "END_FLAMETHROWER_ARCHITECT_PLAN_JSON",
-        ]
         prompts = []
         connection = MagicMock()
         connection.initialize = AsyncMock(return_value=SimpleNamespace(
@@ -582,8 +759,9 @@ class ArchitectAnalystProtocolTests(TransactionTestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, AgentRun.Status.COMPLETED, run.error)
         self.assertEqual(len(prompts), 2)
-        self.assertIn("at most two non-empty Mermaid sources", prompts[1])
-        self.assertTrue(run.events.filter(kind="status", content__startswith="Architect plan block rejected:").exists())
+        self.assertIn(reason, prompts[1])
+        self.assertTrue(run.events.filter(kind="status", content__startswith=rejection).exists())
+        self.assertFalse(run.questions.exists())
 
 
 class ArchitectInvestigationSchedulingTests(TransactionTestCase):
@@ -652,6 +830,33 @@ class ArchitectAcpIntegrationTests(TransactionTestCase):
         endpoint = AcpEndpoint.objects.create(name="Integration ACP", worker_id=f"test-{port}")
         register_test_presence(endpoint)
         return endpoint
+
+    def test_acp_no_work_outcome_automatically_finishes_the_task(self):
+        server = FakeACPServer(message=no_work_report())
+        server.start()
+        self.endpoint(server.port)
+        task = Task.objects.create(title="Change", request="Already satisfied")
+        self.assertEqual(self.client.post(reverse("approve_request", args=[task.pk]), {
+            "version": 0, "stage_version": 0,
+        }).status_code, 302)
+        deadline = time.monotonic() + 10
+        while not PermissionRequest.objects.exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        permission = PermissionRequest.objects.get()
+        self.client.post(reverse("resolve_permission", args=[permission.pk]), {"option": "no"})
+        while not Task.objects.filter(pk=task.pk, status=Task.Status.DONE).exists() and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.wait_for_worker(task.runs.first())
+        task.refresh_from_db()
+        run = task.runs.get()
+        self.assertTrue(task.finished, run.error)
+        self.assertEqual((run.status, run.stage), (AgentRun.Status.COMPLETED, Task.Stage.ARCHITECT))
+        self.assertFalse(run.questions.exists())
+        self.assertFalse(task.gate_decisions.exists())
+        self.assertEqual(task.approvals.filter(kind=Approval.Kind.FINISH).count(), 1)
+        self.assertIn("documentation or required verification remains", server.prompt)
+        server.thread.join(timeout=5)
+        self.assertIsNone(server.error)
 
     def test_acp_proposal_can_be_reviewed_and_approved(self):
         message = "FLAMETHROWER_ARCHITECT_PLAN\nImplement the approved request.\nEND_FLAMETHROWER_ARCHITECT_PLAN"

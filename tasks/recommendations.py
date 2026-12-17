@@ -28,6 +28,10 @@ _QUESTION_BLOCK = re.compile(
     re.DOTALL,
 )
 _DEVELOPER_COMPLETE = "FLAMETHROWER_DEVELOPER_COMPLETE\nEND_FLAMETHROWER_DEVELOPER_COMPLETE"
+_NO_WORK_BLOCK = re.compile(
+    r"\s*FLAMETHROWER_NO_WORK\r?\n(.*?)\r?\nEND_FLAMETHROWER_NO_WORK\s*",
+    re.DOTALL,
+)
 
 
 def unique_marker_lines(text, start, end):
@@ -49,6 +53,24 @@ def developer_complete(text):
             and unique_marker_lines(normalized, "FLAMETHROWER_DEVELOPER_COMPLETE", "END_FLAMETHROWER_DEVELOPER_COMPLETE")
             and (normalized == _DEVELOPER_COMPLETE or normalized[-len(_DEVELOPER_COMPLETE) - 1] == "\n")
     )
+
+
+def parse_no_work(text):
+    start, end = "FLAMETHROWER_NO_WORK", "END_FLAMETHROWER_NO_WORK"
+    if start not in text.splitlines() and end not in text.splitlines():
+        return None, ""
+    match = _NO_WORK_BLOCK.fullmatch(text)
+    if not match or not unique_marker_lines(text, start, end):
+        return None, "Use only one no-work block, with no plan, question, or other text outside it."
+    try:
+        data = json.loads(match.group(1))
+    except (ValueError, RecursionError):
+        return None, "No-work report must contain valid JSON."
+    if not isinstance(data, dict) or set(data) != {"reason", "evidence"} or not all(
+            isinstance(value, str) and value.strip() and len(value) <= 20000 for value in data.values()
+    ):
+        return None, "No-work report needs only reason and evidence, each a non-empty string of at most 20000 characters."
+    return {key: value.strip() for key, value in data.items()}, ""
 
 
 def architect_plan(text):

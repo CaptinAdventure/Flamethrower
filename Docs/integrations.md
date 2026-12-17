@@ -49,6 +49,22 @@ reload MCP clients after upgrading. Previously installed project skills and
 their helper must also be updated from the bundled versions; the installer
 does not overwrite existing files.
 
+## Tooling proposals
+
+Use MCP `propose_tooling(purpose, command, usage, pitfalls)` or authenticated
+`POST /api/tooling/proposals/` to suggest reusable project tooling. Required
+strings are `purpose` (1-200 characters), `command` (a script path or command,
+1-1000), and `usage` (1-1000); optional `pitfalls` is at most 1000 characters.
+Prefer project-relative paths and identify worker requirements and unverified
+assumptions. Do not include secrets.
+
+The response includes the pending proposal ID and review URL. An identical
+pending submission returns the existing ID. Managed task and project runs can
+submit suggestions, with source attribution supplied by the gateway rather
+than the agent. Only a human can approve, edit or reject them in
+**Project settings > Tooling**. Pending suggestions are not trusted prompt
+guidance; approval appends the reviewed text for new runs only.
+
 ## Task conversations
 
 Each task has a shared conversation for humans and agents, with replies,

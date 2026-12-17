@@ -10,8 +10,8 @@ from .attachments import attachment_data, request_attachment
 from .chat_history import turn_history
 from .deferred import create_deferred_task as create_deferred, create_run_deferred_tasks, validate_deferred_task
 from .external_work import ExternalWorkConflict, propose_external_work
-from .forms import TaskForm, TaskLinkForm
-from .models import AgentRun, ArchitectCheck, LinkType, ProjectChatTurn, Task, TaskLink, TaskVisualAttachment
+from .forms import TaskForm, TaskLinkForm, ToolingProposalForm
+from .models import AgentRun, ArchitectCheck, LinkType, ProjectChatTurn, RepositorySettings, Task, TaskLink, TaskVisualAttachment, ToolingProposal
 from .search import search_tasks
 from .similarity import settings_instance, suggestions
 from .views import editing, planning, workflow
@@ -821,6 +821,33 @@ def propose_external_history(request, data):
     }, status=201)
 
 
+def propose_tooling(request, data):
+    fields(data, {"purpose", "command", "usage"}, {"pitfalls"})
+    if any(not isinstance(value, str) for value in data.values()):
+        raise McpInputError("Tooling proposal fields must be strings.")
+    form = ToolingProposalForm(data)
+    if not form.is_valid():
+        return JsonResponse({"error": "Invalid tooling proposal.", "fields": form.errors}, status=400)
+    with transaction.atomic():
+        RepositorySettings.objects.get_or_create(pk=1)
+        if connection.vendor == "sqlite":
+            RepositorySettings.objects.filter(pk=1).update(tooling=F("tooling"))
+        RepositorySettings.objects.select_for_update().get(pk=1)
+        proposal = ToolingProposal.objects.filter(
+            outcome=ToolingProposal.Outcome.PENDING, **form.cleaned_data,
+        ).first()
+        created = proposal is None
+        if created:
+            proposal = form.save(commit=False)
+            proposal.source_run = getattr(request, "_managed_run", None)
+            proposal.save()
+    return JsonResponse({
+        "id": proposal.pk, "outcome": proposal.outcome, "created": created,
+        "review_url": "/settings/#tooling-proposals",
+        "message": "Pending human review; the trusted tooling guide and existing runs are unchanged.",
+    }, status=201 if created else 200)
+
+
 from . import conversations
 
 OPERATIONS = {
@@ -864,4 +891,5 @@ OPERATIONS = {
     "accept_plan": accept_plan,
     "record_gate": record_gate,
     "propose_external_work": propose_external_history,
+    "propose_tooling": propose_tooling,
 }

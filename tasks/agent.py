@@ -32,7 +32,8 @@ from .models import ACPUsageSnapshot, AcpEndpoint, AgentQuestion, AgentRun, Perm
 from .network_permissions import matching_fetch_domain
 from .questions import QUESTION_PAUSE, TEXT_SCHEMA, create_question, refresh_wait_state
 from .recommendations import (
-    architect_plan, chat_answer, developer_complete, final_agent_report, parse_architect_plan, project_answer, question_text,
+    architect_plan, chat_answer, developer_complete, final_agent_report, parse_architect_plan, parse_no_work,
+    project_answer, question_text,
 )
 from .tool_activity import sanitize_tool_call
 
@@ -715,8 +716,9 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 parts = re.split(r"\r?\nFLAMETHROWER_CHAT_ANSWER\r?\n", text, maxsplit=1)
                 if len(parts) == 2:
                     question = question_text(parts[0])
+            no_work, no_work_error = parse_no_work(text) if stage == Task.Stage.ARCHITECT else (None, "")
             complete = (
-                bool(architect_plan(text)) if stage == Task.Stage.ARCHITECT else
+                bool(no_work or architect_plan(text)) and not no_work_error if stage == Task.Stage.ARCHITECT else
                 bool(parse_breakdown(text)[0]) if stage == Task.Stage.BREAKDOWN else
                 bool(chat_answer(text) if project_mode == AgentRun.ProjectMode.CHAT else project_answer(text))
                 if stage == AgentRun.PROJECT else
@@ -741,15 +743,20 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
             if not question and complete:
                 break
             plan_error = (
-                parse_architect_plan(text)[1] if stage == Task.Stage.ARCHITECT and not question else
+                no_work_error or parse_architect_plan(text)[1] if stage == Task.Stage.ARCHITECT and not question else
                 parse_breakdown(text)[1] if stage == Task.Stage.BREAKDOWN and not question else ""
             )
             if plan_error:
-                label = "Breakdown" if stage == Task.Stage.BREAKDOWN else "Architect plan"
+                label = "Breakdown" if stage == Task.Stage.BREAKDOWN else "Architect no-work" if no_work_error else "Architect plan"
                 await save_event(run_id, "status", f"{label} block rejected: {plan_error}")
             if plan_error and stage == Task.Stage.ARCHITECT and not format_retried:
                 format_retried = True
                 prompt = (
+                    f"Flamethrower rejected your no-work report: {plan_error}\n"
+                    "Do not investigate more. Resend only one FLAMETHROWER_NO_WORK block with reason and evidence "
+                    "as non-empty JSON strings, no Markdown fence, then END_FLAMETHROWER_NO_WORK on its own line. "
+                    "Use this outcome only if the entire approved request is already satisfied."
+                ) if no_work_error else (
                     f"Flamethrower could not accept your FLAMETHROWER_ARCHITECT_PLAN_JSON block: {plan_error}\n"
                     "Do not change the design or do more investigation. Resend the same plan as exactly one block "
                     "that ends your response: the start marker on its own line, valid JSON in the required format "
@@ -758,7 +765,7 @@ async def run_agent(run_id, prompt, endpoint_id, stage):
                 continue
             message = question or approval_question or (
                     "The agent did not provide a recognized completion or question. "
-                    + (f"Its {'breakdown' if stage == Task.Stage.BREAKDOWN else 'architect plan'} block was rejected: {plan_error} " if plan_error else "")
+                    + (f"Its {label.lower()} block was rejected: {plan_error} " if plan_error else "")
                     + "Its latest response is shown below when available. Review the run activity and provide guidance "
                       "or ask the agent to clarify its blocker before it continues."
             )

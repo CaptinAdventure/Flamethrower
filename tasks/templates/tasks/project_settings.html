@@ -1,0 +1,58 @@
+{% extends "tasks/base.html" %}
+{% block title %}Project settings · Flamethrower{% endblock %}
+{% block content %}
+    <h1>Project settings</h1>
+    <section class="card" id="tooling" aria-labelledby="tooling-heading">
+        <h2 id="tooling-heading">Tooling</h2>
+        <p>Keep reusable commands, script paths and known pitfalls here. Prefer project-relative paths and note worker-specific requirements.
+            Markdown is supported; link to detailed project documentation rather than pasting it.</p>
+        <p>This human-maintained guide is trusted tooling guidance sent to the ACP agent and its provider in every new run's initial prompt.
+            It does not grant permissions, expand task scope or prove that checks passed. Do not include secrets. Existing runs keep their original snapshot.</p>
+        <form method="post" action="{% url 'project_settings' %}#tooling">
+            {% csrf_token %}
+            {{ tooling_form.as_p }}
+            <button type="submit">Save tooling</button>
+        </form>
+    </section>
+    <section class="card" id="tooling-proposals" aria-labelledby="tooling-proposals-heading">
+        <h2 id="tooling-proposals-heading">Pending tooling proposals ({{ tooling_proposals.paginator.count }})</h2>
+        <p>Agents can submit with <code>propose_tooling</code>. Suggestions are untrusted until you review and approve them.
+            Edit an entry before approval; approval appends it to the current guide for future runs only. Nothing here executes a command.</p>
+        {% for row in proposal_rows %}
+            <section aria-labelledby="tooling-proposal-{{ row.proposal.pk }}">
+                <h3 id="tooling-proposal-{{ row.proposal.pk }}">{{ row.proposal.purpose }}</h3>
+                <p class="muted">
+                    {% if row.proposal.source_run %}
+                        Proposed by
+                        {% if row.proposal.source_run.task_id %}
+                            <a href="{% url 'run_activity' row.proposal.source_run.task_id row.proposal.source_run_id %}">task #{{ row.proposal.source_run.task_id }}, run #{{ row.proposal.source_run_id }}</a>
+                        {% else %}
+                            <a href="{% url 'project_run_detail' row.proposal.source_run_id %}">project run #{{ row.proposal.source_run_id }}</a>
+                        {% endif %}
+                    {% else %}
+                        Submitted through MCP/API; no retained source run.
+                    {% endif %}
+                    · {{ row.proposal.created_at }}
+                </p>
+                <form method="post" action="{% url 'decide_tooling' row.proposal.pk %}">
+                    {% csrf_token %}
+                    {{ row.form.as_p }}
+                    <button type="submit">Approve entry</button>
+                </form>
+                <form method="post" action="{% url 'decide_tooling' row.proposal.pk %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="reject">
+                    <button type="submit" class="secondary">Reject</button>
+                </form>
+            </section>
+        {% empty %}
+            <p>No pending tooling proposals.</p>
+        {% endfor %}
+        {% if tooling_proposals.has_previous %}
+            <a href="?proposals_page={{ tooling_proposals.previous_page_number }}#tooling-proposals">Previous proposals</a>
+        {% endif %}
+        {% if tooling_proposals.has_next %}
+            <a href="?proposals_page={{ tooling_proposals.next_page_number }}#tooling-proposals">More proposals</a>
+        {% endif %}
+    </section>
+{% endblock %}

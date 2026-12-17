@@ -30,7 +30,7 @@ EXPECTED_TOOLS = {
     "list_task_runs", "list_task_gate_decisions", "get_gate_text",
     "list_relationship_types", "list_task_links", "link_tasks", "unlink_tasks",
     "approve_task_request", "approve_task_plan", "accept_architect_plan", "record_task_gate",
-    "propose_external_work",
+    "propose_external_work", "propose_tooling",
     "list_task_decisions", "get_task_decision_text", "list_architect_checks", "get_architect_check",
     "list_architect_check_decisions", "list_architect_check_investigations", "get_architect_check_text",
     "join_task_conversation", "list_task_participants", "post_task_comment", "read_task_comments",
@@ -530,6 +530,13 @@ class McpApiTests(TestCase):
 
 
 class McpClientTests(TestCase):
+    def test_propose_tooling_dispatches_the_registered_tool_to_the_proposal_api(self):
+        data = {"purpose": "Build project", "command": "./build.sh", "usage": "Build the approved change", "pitfalls": ""}
+        with patch.object(mcp_stdio, "call_api", return_value={"id": 1, "outcome": "pending"}) as call:
+            result = asyncio.run(mcp_stdio.server.call_tool("propose_tooling", data))
+        call.assert_called_once_with("/api/tooling/proposals/", data, method="POST")
+        self.assertIn('"pending"', result[0].text)
+
     def test_attachment_tools_return_image_and_stage_authorized_bytes(self):
         image = b"\x89PNG\r\n\x1a\nexample"
         response = {"content_type": "image/png", "image_data": base64.b64encode(image).decode()}

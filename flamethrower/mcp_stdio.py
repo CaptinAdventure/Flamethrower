@@ -102,6 +102,18 @@ def call_api(endpoint, data, *, method="POST"):
 
 
 @server.tool()
+def propose_tooling(purpose: str, command: str, usage: str, pitfalls: str = "") -> dict:
+    """Propose reusable tooling for human approval; never edits the trusted guide or executes commands.
+
+    purpose: 1-200 characters. command: script path or exact command, 1-1000 characters.
+    usage: when/how to use it, 1-1000 characters. pitfalls: optional limitations, at most 1000 characters.
+    Prefer project-relative paths; identify worker requirements and distinguish tested use from assumptions.
+    Do not include secrets. Duplicate pending submissions reuse the existing proposal.
+    """
+    return task_operation("propose_tooling", purpose=purpose, command=command, usage=usage, pitfalls=pitfalls)
+
+
+@server.tool()
 def create_deferred_task(title: str, request: str, source_task_id: int | None = None) -> dict:
     """Create an unapproved deferred draft. Managed task runs automatically link it to their current task;
     source_task_id must be omitted or match that task. Otherwise, optionally link it to an existing source task."""

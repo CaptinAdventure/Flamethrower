@@ -1,17 +1,82 @@
 import logging
 from django.contrib import messages
+from django.core.paginator import Paginator
 from django.db import OperationalError, connection, transaction
 from django.db.models import F, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from ..db import is_sqlite_busy
-from ..forms import StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm
-from ..models import AcpEndpoint, AgentRun, RunEvent, Task, WorkerPresence
+from ..forms import ProjectToolingForm, StageForm, TaskAcpForm, TaskMetadataForm, TaskModelForm, ToolingDecisionForm
+from ..models import AcpEndpoint, AgentRun, RepositorySettings, RunEvent, Task, ToolingProposal, WorkerPresence
 
 logger = logging.getLogger(__name__)
+
+
+def _render_project_settings(request, *, tooling_form=None, proposal_id=None, decision_form=None, status=200):
+    if tooling_form is None:
+        configuration, _ = RepositorySettings.objects.get_or_create(pk=1)
+        tooling_form = ProjectToolingForm(instance=configuration)
+    pending = ToolingProposal.objects.filter(outcome=ToolingProposal.Outcome.PENDING).select_related("source_run__task")
+    page_number = request.GET.get("proposals_page")
+    if proposal_id:
+        page_number = (pending.filter(pk__lt=proposal_id).count() // 20) + 1
+    proposals = Paginator(pending, 20).get_page(page_number)
+    rows = [{
+        "proposal": proposal,
+        "form": decision_form if proposal.pk == proposal_id else ToolingDecisionForm(
+            initial={"action": "approve", "entry": proposal.suggested_entry},
+            auto_id=f"proposal_{proposal.pk}_%s",
+        ),
+    } for proposal in proposals]
+    return render(request, "tasks/project_settings.html", {
+        "tooling_form": tooling_form, "proposal_rows": rows, "tooling_proposals": proposals,
+    }, status=status)
+
+
+@require_http_methods(["GET", "POST"])
+def project_settings(request):
+    configuration, _ = RepositorySettings.objects.get_or_create(pk=1)
+    form = ProjectToolingForm(request.POST if request.method == "POST" else None, instance=configuration)
+    if request.method == "POST" and form.is_valid():
+        form.save(commit=False).save(update_fields=["tooling"])
+        messages.success(request, "Tooling saved for new ACP runs. Existing runs were not changed.")
+        return redirect("project_settings")
+    return _render_project_settings(request, tooling_form=form, status=400 if request.method == "POST" else 200)
+
+
+@require_POST
+@transaction.atomic
+def decide_tooling(request, proposal_id):
+    RepositorySettings.objects.get_or_create(pk=1)
+    if connection.vendor == "sqlite":
+        RepositorySettings.objects.filter(pk=1).update(tooling=F("tooling"))
+    configuration = RepositorySettings.objects.select_for_update().get(pk=1)
+    proposal = get_object_or_404(ToolingProposal.objects.select_for_update(), pk=proposal_id)
+    if proposal.outcome != ToolingProposal.Outcome.PENDING:
+        return render(request, "tasks/error.html", {"message": "This tooling proposal was already decided. Reload project settings."}, status=409)
+    form = ToolingDecisionForm(request.POST, auto_id=f"proposal_{proposal.pk}_%s")
+    if form.is_valid():
+        if form.cleaned_data["action"] == "approve":
+            entry = form.cleaned_data["entry"]
+            guide = "\n\n".join(part for part in (configuration.tooling.rstrip(), entry) if part)
+            if len(guide) > RepositorySettings._meta.get_field("tooling").max_length:
+                form.add_error("entry", "The combined tooling guide exceeds 4000 characters. Shorten this entry or edit the guide first.")
+            else:
+                configuration.tooling = guide
+                configuration.save(update_fields=["tooling"])
+                proposal.reviewed_entry = entry
+                proposal.outcome = ToolingProposal.Outcome.APPROVED
+        else:
+            proposal.outcome = ToolingProposal.Outcome.REJECTED
+        if not form.errors:
+            proposal.decided_at = timezone.now()
+            proposal.save(update_fields=["outcome", "reviewed_entry", "decided_at"])
+            messages.success(request, f"Tooling proposal {proposal.get_outcome_display().lower()}. Existing runs were not changed.")
+            return redirect(reverse("project_settings") + "#tooling-proposals")
+    return _render_project_settings(request, proposal_id=proposal.pk, decision_form=form, status=400)
 
 
 def task_settings_context(task, *, metadata_form=None, acp_form=None, model_form=None):

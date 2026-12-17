@@ -20,7 +20,7 @@ from ..mcp_permissions import reported_mcp_kind_mismatch, reported_mcp_tool
 from ..models import AgentRun, RepositorySettings, Task, TaskLinkEvent
 from ..network_permissions import reported_fetch_domain
 from ..questions import QuestionForm, is_completion_review
-from ..recommendations import final_agent_report, format_architect_plan, recommendation_evidence
+from ..recommendations import final_agent_report, format_architect_plan, parse_no_work, recommendation_evidence
 from ..similarity import settings_instance, suggestions
 
 
@@ -333,6 +333,13 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
     for child in children:
         child.dependency_reason = execution_block_reason(child) if child.status == Task.Status.READY else ""
     current_run = runs.first()
+    no_work_report = None
+    if (
+            task.finished and current_run and current_run.stage == Task.Stage.ARCHITECT
+            and current_run.status == AgentRun.Status.COMPLETED and current_run.automation_processed_at
+            and current_run.task_version == task.version and current_run.work_cycle == task.work_cycle
+    ):
+        no_work_report = parse_no_work(final_agent_report(list(current_run.events.all()))["text"])[0]
     pending_acp_reason, pending_acp_holders = "", []
     if current_run and current_run.status == AgentRun.Status.PENDING:
         pending_acp_reason, pending_acp_holders = pending_capacity(current_run)
@@ -424,6 +431,7 @@ def task_detail(request, task_id, gate_form=None, rework_form=None, architect_re
             **stage_initial, "run_id": current_run.pk, "report_hash": current_report["hash"],
         }) if current_report else None,
         "current_report": current_report,
+        "no_work_report": no_work_report,
         "pending_acp_reason": pending_acp_reason,
         "pending_acp_holders": pending_acp_holders,
         "review_summary": review_summary,

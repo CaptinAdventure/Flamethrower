@@ -70,6 +70,7 @@ def checks_plan_context(checks):
 
 
 def investigation_prompt(task, proposal, check, direction):
+    from .agent_prompts import project_tooling_context
     from .conversations import conversation_instructions
 
     return (
@@ -86,6 +87,7 @@ def investigation_prompt(task, proposal, check, direction):
             "FLAMETHROWER_PROJECT_ANSWER\n<findings, evidence, and remaining uncertainties>\n"
             "END_FLAMETHROWER_PROJECT_ANSWER"
             + conversation_instructions(task.pk)
+            + project_tooling_context()
     )
 
 

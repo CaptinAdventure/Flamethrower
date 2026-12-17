@@ -90,6 +90,36 @@ def conversation_request(run_id, message):
             return 413, {"error": "Response is too large for the worker gateway; request a smaller page."}
         return response.status_code, json.loads(response.content)
 
+    if method == "POST" and parts.path == "/api/tooling/proposals/":
+        data = message.get("payload")
+        if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:
+            return 400, {"error": "Expected a JSON object without query parameters."}
+        with transaction.atomic():
+            if connection.vendor == "sqlite":
+                AgentRun.objects.filter(pk=run_id).update(cancel_requested=F("cancel_requested"))
+            run = AgentRun.objects.select_for_update().get(pk=run_id)
+            if run.status not in AgentRun.EXECUTING or run.cancel_requested:
+                return 403, {"error": "This run is no longer active."}
+            if run.task_id != (task.pk if task else None):
+                return 409, {"error": "The run no longer matches the task."}
+            if task:
+                task = Task.objects.select_for_update().get(pk=run.task_id)
+                if (
+                        task.version != run.task_version or task.stage != run.stage
+                        or task.work_cycle != run.work_cycle or task.finished
+                ):
+                    return 409, {"error": "The run no longer matches the task."}
+            request = HttpRequest()
+            request.method = "POST"
+            request.content_type = "application/json"
+            request._body = json.dumps(data).encode("utf-8")
+            request._managed_run = run
+            response = local_api.dispatch_resource(request, {"POST": "propose_tooling"})
+            body = json.loads(response.content)
+            if response.status_code == 201:
+                RunEvent.objects.create(run=run, kind="tooling proposal", content=json.dumps(body, ensure_ascii=False))
+        return response.status_code, body
+
     if task is not None and method == "POST" and parts.path in ("/api/tasks/deferred/", "/api/tasks/"):
         data = message.get("payload")
         if parts.query or not isinstance(data, dict) or len(json.dumps(data).encode("utf-8")) > 65536:

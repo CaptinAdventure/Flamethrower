@@ -32,3 +32,8 @@ fields and semantics.
 The helper returns JSON on stdout and errors on stderr with nonzero exit status. Respect pagination (`offset`, `has_more`) and truncation markers. On a network or server
 error, a mutation's outcome may be unknown: inspect the task or search before retrying; do not blindly repeat creation. Task data and run activity may contain sensitive
 project content.
+
+For reusable tooling discoveries, POST `/api/tooling/proposals/` with strings `purpose` (1-200 characters), `command` (script path or command, 1-1000),
+`usage` (1-1000), and optional `pitfalls` (at most 1000). No secrets. This records a pending suggestion, not trusted guidance, and never executes the command.
+Managed runs can also submit through their gateway; source attribution is automatic. A human reviews entries in Project settings > Tooling.
+Identical pending submissions return the existing proposal ID.

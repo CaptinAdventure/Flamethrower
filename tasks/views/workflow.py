@@ -544,7 +544,9 @@ def reopen_task(request, task_id):
     ).update(
         stage=next_stage, status=Task.Status.READY,
         stage_version=F("stage_version") + 1,
-        **({"work_cycle": F("work_cycle") + 1} if task.kind == Task.Kind.TASK and task.approval_state == Task.ApprovalState.PLAN_APPROVED else {}),
+        **({"work_cycle": F("work_cycle") + 1} if next_stage == Task.Stage.ARCHITECT or (
+            task.kind == Task.Kind.TASK and task.approval_state == Task.ApprovalState.PLAN_APPROVED
+        ) else {}),
         automatic_pause_reason="Task reopened. Review its current state before continuing the workflow.",
         updated_at=timezone.now(),
     )

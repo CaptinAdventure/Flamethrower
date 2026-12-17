@@ -151,6 +151,10 @@ def default_mcp_rules():
 
 class RepositorySettings(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    tooling = models.TextField(
+        blank=True, max_length=4000,
+        help_text="Project-approved commands, reusable script paths, artifact locations and known pitfalls. Maximum 4000 characters.",
+    )
     allow_safe_operations = models.BooleanField(default=False)
     safe_read_paths = models.JSONField(default=list, blank=True)
     allowed_command_prefixes = models.JSONField(default=list, blank=True)
@@ -166,6 +170,35 @@ class RepositorySettings(models.Model):
 
     def __str__(self):
         return "Repository settings"
+
+
+class ToolingProposal(models.Model):
+    class Outcome(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    source_run = models.ForeignKey(
+        "tasks.AgentRun", null=True, blank=True, on_delete=models.SET_NULL, related_name="tooling_proposals",
+    )
+    purpose = models.CharField(max_length=200)
+    command = models.TextField(max_length=1000)
+    usage = models.TextField(max_length=1000)
+    pitfalls = models.TextField(max_length=1000, blank=True)
+    outcome = models.CharField(max_length=16, choices=Outcome.choices, default=Outcome.PENDING)
+    reviewed_entry = models.TextField(max_length=4000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    @property
+    def suggested_entry(self):
+        entry = f"## {self.purpose}\n\nCommand or script:\n{self.command}\n\nUsage:\n{self.usage}"
+        if self.pitfalls:
+            entry += f"\n\nPitfalls:\n{self.pitfalls}"
+        return entry
 
 
 class DismissedSuggestion(models.Model):

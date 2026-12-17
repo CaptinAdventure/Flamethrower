@@ -3,8 +3,8 @@ from django.db.models import F
 from django.utils import timezone
 
 from .acp import AcpUnavailable, create_run
-from .models import AgentQuestion, AgentRun, Approval, GateDecision, RunEvent, Task
-from .recommendations import developer_complete, final_agent_report, recommendation_evidence
+from .models import AgentQuestion, AgentRun, Approval, ArchitectInvestigation, GateDecision, RunEvent, Task
+from .recommendations import developer_complete, final_agent_report, parse_no_work, recommendation_evidence
 
 
 def gate_advance_stage(task):
@@ -41,6 +41,8 @@ def workflow_continue_block_reason(task, current_run):
         and current_run.status == AgentRun.Status.COMPLETED
     )
     if task.stage == Task.Stage.ARCHITECT and task.approval_state == Task.ApprovalState.SCOPE_APPROVED:
+        if matching_run and parse_no_work(final_agent_report(list(current_run.events.all()))["text"])[0]:
+            return ""
         if task.plan.strip() or matching_run:
             return "Review and approve a plan before continuing the workflow."
         return ""
@@ -198,24 +200,28 @@ def continue_automatic_task(task_id):
             _pause(task.pk, "The latest agent run was interrupted. Inspect and acknowledge it before continuing.")
             return
 
-        if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
-            return
         if task.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
             if (
                     current_run and current_run.status == AgentRun.Status.COMPLETED
                     and current_run.stage == task.stage and current_run.task_version == task.version
                     and current_run.work_cycle == task.work_cycle
             ):
-                return
-            run_values = {
-                "stage": task.stage, "task_version": task.version, "work_cycle": task.work_cycle,
-                "request_snapshot": f"{task.title}\n\n{task.request}", "plan_snapshot": task.plan,
-            }
-            try:
-                run_to_launch = create_run(task, **run_values)
-            except AcpUnavailable as error:
-                _pause(task.pk, str(error))
-                return
+                if task.stage == Task.Stage.ARCHITECT and parse_no_work(final_agent_report(list(current_run.events.all()))["text"])[0]:
+                    run_to_process = current_run.pk
+                else:
+                    return
+            else:
+                if task.stage == Task.Stage.ARCHITECT and task.plan.strip():
+                    return
+                run_values = {
+                    "stage": task.stage, "task_version": task.version, "work_cycle": task.work_cycle,
+                    "request_snapshot": f"{task.title}\n\n{task.request}", "plan_snapshot": task.plan,
+                }
+                try:
+                    run_to_launch = create_run(task, **run_values)
+                except AcpUnavailable as error:
+                    _pause(task.pk, str(error))
+                    return
         else:
             gate_already_recorded = (
                     task.stage in (Task.Stage.TESTING, Task.Stage.REVIEW)
@@ -321,6 +327,49 @@ def _return_to_developer(task, run, result, evidence):
     return True
 
 
+def _complete_no_work(task, run, outcome):
+    if (
+            task.stage != Task.Stage.ARCHITECT or task.approval_state != Task.ApprovalState.SCOPE_APPROVED
+            or run.task_version != task.version or run.work_cycle != task.work_cycle
+            or task.runs.first().pk != run.pk or run.cancel_requested
+            or task.runs.filter(status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED)).exists()
+            or ArchitectInvestigation.objects.filter(
+                proposal_check__run__task=task, run__status__in=(*AgentRun.ACTIVE, AgentRun.Status.INTERRUPTED),
+            ).exists()
+            or run.questions.filter(outcome=AgentQuestion.Outcome.PENDING).exists()
+            or run.permissions.filter(resolved=False).exists()
+    ):
+        _pause(task.pk, "The no-work report is not current or a run needs attention. Inspect it before completing the task.")
+        return
+    from .dependencies import blockers, execution_block_reason, wake_dependents
+
+    if task.kind == Task.Kind.TASK:
+        reason = execution_block_reason(task)
+        if reason:
+            _pause(task.pk, reason)
+            return
+    elif blockers(task).exists() or task.children.exclude(status__in=(Task.Status.DONE, Task.Status.ABANDONED)).exists():
+        _pause(task.pk, "Resolve unfinished Epic children and prerequisites before accepting the no-work report.")
+        return
+    changed = Task.objects.filter(
+        pk=task.pk, stage=Task.Stage.ARCHITECT, approval_state=Task.ApprovalState.SCOPE_APPROVED,
+        status=Task.Status.READY, version=task.version, stage_version=task.stage_version,
+    ).update(status=Task.Status.DONE, stage_version=F("stage_version") + 1, updated_at=timezone.now())
+    if not changed:
+        _pause(task.pk, "The task changed before the no-work report could be applied.")
+        return
+    AgentRun.objects.filter(pk=run.pk, automation_processed_at__isnull=True).update(automation_processed_at=timezone.now())
+    Approval.objects.create(
+        task=task, kind=Approval.Kind.FINISH,
+        content=(
+            f"Automatically finished: Architect run #{run.pk} reported no work required "
+            "(agent-reported, not independently verified).\n\n"
+            f"Reason: {outcome['reason']}\n\nEvidence:\n{outcome['evidence']}"
+        ),
+    )
+    transaction.on_commit(lambda task_id=task.pk: wake_dependents(task_id))
+
+
 def continue_automatic_run(run_id):
     should_continue = False
     with transaction.atomic():
@@ -331,6 +380,14 @@ def continue_automatic_run(run_id):
         if task.manual_paused or task.automatic_pause_reason or task.finished or task.status != Task.Status.READY:
             return
         if run.stage in (Task.Stage.ARCHITECT, Task.Stage.BREAKDOWN):
+            if run.stage == Task.Stage.ARCHITECT and run.status == AgentRun.Status.COMPLETED:
+                no_work, error = parse_no_work(final_agent_report(list(run.events.all()))["text"])
+                if error:
+                    _pause(task.pk, error)
+                    return
+                if no_work:
+                    _complete_no_work(task, run, no_work)
+                    return
             if run.status == AgentRun.Status.COMPLETED:
                 AgentRun.objects.filter(pk=run.pk, automation_processed_at__isnull=True).update(
                     automation_processed_at=timezone.now(),

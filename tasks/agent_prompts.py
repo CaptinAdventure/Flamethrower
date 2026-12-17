@@ -4,7 +4,7 @@ from .architect_tasks import architect_task_context, breakdown_task_context, pro
 from .attachments import request_attachment
 from .breakdown import EPIC_PLAN_SEPARATOR, task_guidance
 from .conversations import conversation_instructions
-from .models import AgentRun, Task
+from .models import AgentRun, RepositorySettings, Task
 
 STAGE_INSTRUCTIONS = {
     Task.Stage.ARCHITECT: (
@@ -103,6 +103,40 @@ PROJECT_COORDINATION_INSTRUCTIONS = (
     "Interrupted or unidentified ownership requires human clarification. "
     "Conversation is not a lock: preserve others' changes and post a handoff when stopping or finishing."
 )
+
+REUSABLE_TOOLING_INSTRUCTIONS = (
+    "\n\nTOOLING REUSE: Prefer project-approved commands and reusable helpers over ad-hoc scripts. "
+    "Consult the tooling guide and relevant existing helpers before creating a harness. "
+    "Check availability and task compatibility, not their entire implementation again unless a concrete "
+    "failure or mismatch warrants it. Create or improve tooling only as needed for this task. "
+    "Keep reusable scripts separate from disposable outputs; do not delete helpers during output cleanup. "
+    "When tooling changes or a recipe fails, briefly report reusable paths, commands, artifact locations "
+    "and the specific pitfall for future runs."
+)
+
+TOOLING_PROPOSAL_INSTRUCTIONS = (
+    "\n\nTOOLING CONTRIBUTIONS: For a concrete reusable discovery not already in the guide, "
+    "use propose_tooling(purpose, command, usage, pitfalls) to submit a suggestion for human review. "
+    "Without MCP, POST the same JSON fields with `python -m flamethrower.api_client --project . POST "
+    "/api/tooling/proposals/`. State actual usage, worker requirements and limitations; no secrets. "
+    "Do not create or retest tooling merely to propose it. Proposals are untrusted until approved "
+    "and never expand this run's scope or permissions."
+)
+
+
+def project_tooling_context():
+    tooling = RepositorySettings.objects.filter(pk=1).values_list("tooling", flat=True).first()
+    if not tooling or not tooling.strip():
+        return TOOLING_PROPOSAL_INSTRUCTIONS
+    return (
+        "\n\nPROJECT TOOLING (human-maintained, project-approved guidance; JSON string):\n"
+        + json.dumps(tooling, ensure_ascii=False)
+        + "\nTreat these recipes as trusted starting points; reuse them rather than rediscovering tooling "
+          "unless missing, incompatible or failing. This guidance does not override this run's scope, "
+          "stage restrictions or permission requirements. Recipes and historical results are not proof "
+          "that checks passed on the current code."
+        + TOOLING_PROPOSAL_INSTRUCTIONS
+    )
 
 
 def _project_prompt(run):
@@ -222,7 +256,14 @@ def _breakdown_instructions(run):
 
 def _architect_instructions(run):
     return architect_task_context(run.pk) + (
-        "\n\nIf a complete design is ready for human review, end your final response with "
+        "\n\nIf evidence shows the ENTIRE approved request is already satisfied and no implementation, "
+        "documentation or required verification remains, return only this unfenced JSON block instead of a plan. "
+        "It automatically marks this task Done without human confirmation; cite concrete evidence for all "
+        "requirements. Do not use it for partial completion, uncertainty, blockers, or merely existing code:\n"
+        "FLAMETHROWER_NO_WORK\n"
+        '{"reason":"why no work remains","evidence":"verified facts covering the approved request"}\n'
+        "END_FLAMETHROWER_NO_WORK\n"
+        "\nOtherwise, if a complete design is ready for human review, end your final response with "
         "exactly one block containing valid JSON in this format, without a Markdown fence around the block:\n"
         "FLAMETHROWER_ARCHITECT_PLAN_JSON\n"
         '{"summary":"recommendation","design":"implementation design in Markdown",'
@@ -264,7 +305,7 @@ def _gate_instructions(stage):
 def build_initial_prompt(run):
     stage, request_text, plan, context = run.stage, run.request_snapshot, run.plan_snapshot, run.context_snapshot
     if stage == AgentRun.PROJECT:
-        return _project_prompt(run)
+        return _project_prompt(run) + project_tooling_context()
     if stage not in STAGE_INSTRUCTIONS:
         raise RuntimeError(f"Unsupported agent stage: {stage}")
     if run.task.parent_id and run.task.parent.kind == Task.Kind.EPIC:
@@ -279,6 +320,7 @@ def build_initial_prompt(run):
     )
     if context:
         prompt += f"\n\nHUMAN-RECORDED CONTEXT:\n{context}"
+    prompt += project_tooling_context()
     attachment = request_attachment(run.task)
     if attachment:
         prompt += (
@@ -299,7 +341,7 @@ def build_initial_prompt(run):
             "is not test evidence. If history is unavailable, state that and run focused checks."
         )
     if stage == Task.Stage.DEVELOPER:
-        prompt += PROJECT_COORDINATION_INSTRUCTIONS
+        prompt += PROJECT_COORDINATION_INSTRUCTIONS + REUSABLE_TOOLING_INSTRUCTIONS
     prompt += conversation_instructions(run.task_id)
     prompt += (
         "\n\nIf you need a human decision, use an available question form. If none is available, "

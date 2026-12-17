@@ -58,6 +58,30 @@ the corresponding worker session has stopped, remove the directory manually.
 Protect worker workspaces and do not commit staged screenshots. Only a
 vision-capable ACP/model can interpret them; otherwise provide a text description.
 
+## Project tooling
+
+Open **Settings > Project settings > Tooling** to maintain a compact guide of
+approved build/run commands, reusable harness paths, artifact locations and
+known pitfalls. Prefer project-relative paths and identify worker-specific
+requirements. Link to longer documentation instead of copying it; the guide
+is limited to 4000 characters and can be cleared to stop including it.
+
+The guide is trusted project-owner guidance, included in the recorded initial
+prompt of each new task, project-chat and Architect investigation run. Existing
+runs keep their original snapshot. It is sent to the ACP agent and its provider;
+do not include secrets. It does not expand task scope, grant permissions or
+prove that checks passed. Agents cannot update the trusted guide directly.
+Developer prompts prefer reusing compatible tooling without repeated full
+inspection and preserving reusable helpers separately from disposable outputs.
+
+Agents can submit `propose_tooling` suggestions through MCP or
+`POST /api/tooling/proposals/`. Pending suggestions appear below the guide, with
+their source run when available. Edit and approve an entry to append it to the
+current guide, or reject it without changing trusted guidance. Approval cannot
+exceed the guide's 4000-character limit and never executes the proposed command.
+Repeated identical pending submissions reuse the same proposal. Decisions and
+the approved text are retained even if source run history is later removed.
+
 ## Database maintenance
 
 The **Database** settings page reports the SQLite file and sidecar sizes,

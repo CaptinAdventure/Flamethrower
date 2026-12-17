@@ -1,7 +1,40 @@
 from django import forms
 from pathlib import Path
 
-from ..models import SimilaritySettings
+from ..models import RepositorySettings, SimilaritySettings, ToolingProposal
+
+
+class ProjectToolingForm(forms.ModelForm):
+    class Meta:
+        model = RepositorySettings
+        fields = ["tooling"]
+        labels = {"tooling": "Tooling guide"}
+        widgets = {
+            "tooling": forms.Textarea(attrs={
+                "rows": 14,
+                "placeholder": "Build commands:\nRun commands:\nReusable scripts:\nArtifact locations:\nKnown pitfalls:",
+            }),
+        }
+
+
+class ToolingProposalForm(forms.ModelForm):
+    class Meta:
+        model = ToolingProposal
+        fields = ["purpose", "command", "usage", "pitfalls"]
+
+
+class ToolingDecisionForm(forms.Form):
+    action = forms.ChoiceField(choices=[("approve", "Approve"), ("reject", "Reject")], widget=forms.HiddenInput)
+    entry = forms.CharField(
+        label="Entry to add to the trusted guide", required=False, max_length=4000,
+        widget=forms.Textarea(attrs={"rows": 10}),
+    )
+
+    def clean(self):
+        data = super().clean()
+        if data.get("action") == "approve" and not data.get("entry") and "entry" not in self.errors:
+            self.add_error("entry", "Review and enter the tooling guidance before approving.")
+        return data
 
 
 class SimilaritySettingsForm(forms.ModelForm):
